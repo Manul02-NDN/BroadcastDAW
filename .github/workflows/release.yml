@@ -1,0 +1,76 @@
+name: Build & Release BroadcastDAW
+
+on:
+  push:
+    branches: [ main ]
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Manul02-NDN/lanvid
+          path: _deps/lanvid
+      - id: ver
+        run: |
+          V="$(sed -n 's/^project(BroadcastDAW VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -n 1)"
+          echo "v=$V" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REF_NAME" != "v$V" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match CMakeLists.txt VERSION v$V" >&2
+            exit 1
+          fi
+      - run: brew install cmake ninja
+      - name: Build & Sync CrossLink Audio SDK
+        run: |
+          chmod +x scripts/sync_crosslink_sdk.sh
+          ./scripts/sync_crosslink_sdk.sh "$PWD/_deps/lanvid" "$PWD/third_party/CrossLinkSDK"
+      - name: Configure, Build & Test BroadcastDAW
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCROSSLINK_SDK_DIR="$PWD/third_party/CrossLinkSDK"
+          cmake --build build --parallel
+          ctest --test-dir build --output-on-failure
+      - name: Package macOS DMG & ZIP
+        env:
+          V: ${{ steps.ver.outputs.v }}
+        run: |
+          APP="build/BroadcastDAW_artefacts/RelWithDebInfo/BroadcastDAW.app"
+          codesign --force --deep --sign - "$APP"
+          mkdir -p dist/dmg-stage
+          cp -R "$APP" dist/dmg-stage/
+          ln -s /Applications dist/dmg-stage/Applications
+          hdiutil create -volname "BroadcastDAW v${V}" -srcfolder dist/dmg-stage -ov -format UDZO "dist/BroadcastDAW-v${V}-macOS-arm64.dmg"
+          (cd dist/dmg-stage && ditto -c -k --sequesterRsrc "BroadcastDAW.app" "../BroadcastDAW-v${V}-macOS-arm64.zip")
+          (cd dist && shasum -a 256 "BroadcastDAW-v${V}-macOS-arm64.dmg" "BroadcastDAW-v${V}-macOS-arm64.zip" > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: broadcastdaw-macos
+          path: |
+            dist/BroadcastDAW-v${{ steps.ver.outputs.v }}-macOS-arm64.dmg
+            dist/BroadcastDAW-v${{ steps.ver.outputs.v }}-macOS-arm64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: BroadcastDAW v${{ steps.ver.outputs.v }}
+          body: |
+            Real-time Broadcast Mixing Console & DAW with native **CrossLink Audio SDK** integration (C++20, JUCE 9) — v${{ steps.ver.outputs.v }}.
+
+            ### Assets
+            - **macOS (Apple Silicon):** `BroadcastDAW-v${{ steps.ver.outputs.v }}-macOS-arm64.dmg` & `.zip`
+            - **Checksums:** `SHA256SUMS.txt`
+          fail_on_unmatched_files: true
+          files: |
+            dist/BroadcastDAW-v${{ steps.ver.outputs.v }}-macOS-arm64.dmg
+            dist/BroadcastDAW-v${{ steps.ver.outputs.v }}-macOS-arm64.zip
+            dist/SHA256SUMS.txt
