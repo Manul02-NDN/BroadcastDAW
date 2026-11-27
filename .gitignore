@@ -1,0 +1,13 @@
+# Build directories
+build/
+cmake-build-*/
+
+# Locally built/synced CrossLinkSDK (populated via scripts/sync_crosslink_sdk.sh)
+third_party/CrossLinkSDK/
+
+# OS & IDE files
+.DS_Store
+.vscode/
+.idea/
+*.xcuserstate
+*.xcodeproj/
