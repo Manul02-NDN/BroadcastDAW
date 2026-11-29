@@ -20,7 +20,7 @@ Open-source (AGPLv3) real-time audio mixing and broadcast DAW built with **C++20
 
 1. Sync local CrossLink Audio SDK (if developing CrossLink alongside BroadcastDAW):
    ```bash
-   ./scripts/sync_crosslink_sdk.sh /Users/pasha_mac/LanVid/lanvid
+   ./scripts/sync_crosslink_sdk.sh ~/LanVid/lanvid
    ```
 
 2. Configure, build, and run tests:

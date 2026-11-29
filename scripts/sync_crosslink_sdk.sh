@@ -5,7 +5,7 @@
 set -euo pipefail
 
 DAW_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-LANVID_SRC="${1:-/Users/pasha_mac/LanVid/lanvid}"
+LANVID_SRC="${1:-$HOME/LanVid/lanvid}"
 INSTALL_PREFIX="${2:-$DAW_ROOT/third_party/CrossLinkSDK}"
 BUILD_DIR="$DAW_ROOT/build/_crosslink_sdk_sync"
 

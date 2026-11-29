@@ -21,7 +21,7 @@ set(_CROSSLINK_HINTS
     "${CROSSLINK_SDK_DIR}"
     "${CMAKE_SOURCE_DIR}/third_party/CrossLinkSDK"
     "/usr/local/CrossLinkSDK"
-    "/Users/pasha_mac/LanVid/lanvid/dist/CrossLinkSDK-v1.0.0"
+    "$ENV{HOME}/LanVid/lanvid/dist/CrossLinkSDK-v1.0.0"
 )
 list(PREPEND CMAKE_PREFIX_PATH ${_CROSSLINK_HINTS})
 
