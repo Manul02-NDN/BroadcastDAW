@@ -119,7 +119,7 @@ TEST_CASE("BroadcastMixerGraph: Mix-Minus (N-1) Exclusion & Talkback Isolation (
     mixer.inputParams(2).mute.store(true);
 
     // Exclude Ch 0 (Remote Guest) from Mix-Minus 1 (N-1)
-    mixer.mixMinusParams(0).excludeInputMask.store(1u << 0);
+    mixer.mixMinusParams(0).setExcluded(0, true);
 
     std::vector<float> in0(kN, 0.25f), in1(kN, 0.40f), in2(kN, 0.15f);
     const float* hwInPtrs[3] = {in0.data(), in1.data(), in2.data()};
@@ -305,7 +305,7 @@ TEST_CASE("SceneManager Recall Safe & Full ProjectSession Save/Load Round-Trip",
     engine.mixer().inputParams(1).faderDb.store(-6.0f);
     engine.mixer().inputParams(1).mute.store(false);
     engine.mixer().masterParams().faderDb.store(-1.5f);
-    engine.mixer().mixMinusParams(0).excludeInputMask.store(1u << 1);  // Guest N-1
+    engine.mixer().mixMinusParams(0).setExcluded(1, true);  // Guest N-1
     engine.mixer().talkbackParams().sourceInputCh.store(3);
     engine.mixer().talkbackParams().gainDb.store(2.5f);
     engine.mixer().setLowLatencyMode(true);
@@ -361,7 +361,7 @@ TEST_CASE("SceneManager Recall Safe & Full ProjectSession Save/Load Round-Trip",
     engine.mixer().setInputName(0, "SCRAMBLED");
     engine.mixer().inputParams(0).faderDb.store(-40.0f);
     engine.mixer().inputParams(1).faderDb.store(-40.0f);
-    engine.mixer().mixMinusParams(0).excludeInputMask.store(0);
+    engine.mixer().mixMinusParams(0).excludeMask.clear();
     engine.mixer().setLowLatencyMode(false);
     engine.patchbay().resetToDefaults();
     engine.recorder().setTrackArmed(1, false);
@@ -378,7 +378,7 @@ TEST_CASE("SceneManager Recall Safe & Full ProjectSession Save/Load Round-Trip",
     REQUIRE(engine.mixer().inputParams(0).faderDb.load() == Catch::Approx(1.5f));
     REQUIRE(engine.mixer().inputParams(1).faderDb.load() == Catch::Approx(-6.0f));
     REQUIRE(engine.mixer().masterParams().faderDb.load() == Catch::Approx(-4.0f));
-    REQUIRE(engine.mixer().mixMinusParams(0).excludeInputMask.load() == (1u << 1));
+    REQUIRE(engine.mixer().mixMinusParams(0).isExcluded(1) == true);
     REQUIRE(engine.mixer().talkbackParams().sourceInputCh.load() == 3);
     REQUIRE(engine.mixer().talkbackParams().gainDb.load() == Catch::Approx(2.5f));
     REQUIRE(engine.mixer().isLowLatencyMode() == true);

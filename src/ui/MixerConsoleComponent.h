@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -17,6 +18,7 @@ public:
                           daw::plugins::PluginWindowManager& windowManager);
     ~MixerConsoleComponent() override;
 
+    void rebuildInputStripsIfNeeded();
     void paint(juce::Graphics& g) override;
     void resized() override;
 
@@ -26,9 +28,20 @@ private:
     class MasterMonitorPanel;
 
     void timerCallback() override;
+    void selectBank(int bankIndex);  // -1 = All active channels, 0..7 = 16-ch bank
+    void layoutStrips();
 
     daw::audio::AudioEngine& engine_;
     daw::plugins::PluginWindowManager& windowManager_;
+
+    // Top 128-Channel Console Bank & Layer Bar
+    juce::Label chCountLbl_{{}, "Console Ch:"};
+    juce::ComboBox chCountBox_;
+    juce::TextButton bankAllBtn_{"ALL"};
+    std::array<juce::TextButton, 8> bankBtns_;
+    juce::ToggleButton patchedOnlyToggle_{"Patched Only"};
+    int selectedBank_ = -1;  // -1 = ALL
+    int builtInputCount_ = 0;
 
     juce::Viewport stripsViewport_;
     juce::Component stripsContainer_;

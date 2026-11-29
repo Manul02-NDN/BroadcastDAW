@@ -54,7 +54,9 @@ private:
     daw::dsp::LoudnessSnapshot lastLoudness_{};
 
     // ---- Card 2: Mix-Minus (N-1) & Studio Talkback ----
-    juce::Label mixMinusHeader_{{}, "MIX-MINUS (N-1) & STUDIO TALKBACK"};
+    juce::Label mixMinusHeader_{{}, "MIX-MINUS (N-1, 128 CH) & STUDIO TALKBACK"};
+    juce::ComboBox mmBankBox_;
+    int mmBankOffset_ = 0;
     juce::Label mm1Label_{{}, "MM1 (N-1):"};
     juce::Label mm2Label_{{}, "MM2 (N-1):"};
     juce::TextButton mm1MuteBtn_{"MUTE"};
@@ -102,7 +104,9 @@ private:
     juce::ToggleButton safeMasterBtn_{"Master Safe"};
     juce::ToggleButton safePluginsBtn_{"Plugins Safe"};
     juce::ToggleButton safeRoutingBtn_{"Routing Safe"};
-    juce::Label safeChLabel_{{}, "Ch Recall Safe:"};
+    juce::ComboBox safeBankBox_;
+    int safeBankOffset_ = 0;
+    juce::Label safeChLabel_{{}, "Ch Safe:"};
     std::array<juce::TextButton, 16> safeChBtns_;
 
     // Cached card rects for painting custom gauges/tables

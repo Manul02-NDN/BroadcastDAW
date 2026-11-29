@@ -316,6 +316,14 @@ void MidiControlPanelComponent::refreshDevicesAndMappings() {
             juce::String(engine_.midi().isVirtualOutputActive() ? "BroadcastDAW Virtual Out [ACTIVE]" : "Out [OFF]"),
         juce::dontSendNotification);
 
+    const int prevChSel = std::max(1, targetChBox_.getSelectedId());
+    targetChBox_.clear(juce::dontSendNotification);
+    const int activeCh = engine_.mixer().activeInputCount();
+    for (int i = 0; i < activeCh; ++i) {
+        targetChBox_.addItem("Ch " + juce::String(i + 1) + " (" + juce::String(engine_.mixer().inputName(i)) + ")", i + 1);
+    }
+    targetChBox_.setSelectedId(std::min(prevChSel, activeCh), juce::dontSendNotification);
+
     cachedMappings_ = engine_.midi().mappings();
     mapTable_.updateContent();
     mapTable_.repaint();

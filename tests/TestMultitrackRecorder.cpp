@@ -259,9 +259,9 @@ TEST_CASE("MultitrackRecorder Pre-FX / Post-FX / Post-Fader taps, Cue Markers, a
         return buf.back();
     };
 
-    REQUIRE(readTailSample("Audio/01_TapTrack_0.wav") == Catch::Approx(0.80f).margin(0.02f));  // Pre-FX
-    REQUIRE(readTailSample("Audio/02_TapTrack_1.wav") == Catch::Approx(0.40f).margin(0.02f));  // Post-FX Pre-Fader
-    REQUIRE(readTailSample("Audio/03_TapTrack_2.wav") == Catch::Approx(0.10f).margin(0.02f));  // Post-Fader
+    REQUIRE(readTailSample("Audio/001_TapTrack_0.wav") == Catch::Approx(0.80f).margin(0.02f));  // Pre-FX
+    REQUIRE(readTailSample("Audio/002_TapTrack_1.wav") == Catch::Approx(0.40f).margin(0.02f));  // Post-FX Pre-Fader
+    REQUIRE(readTailSample("Audio/003_TapTrack_2.wav") == Catch::Approx(0.10f).margin(0.02f));  // Post-Fader
 
     // ---- Virtual Soundcheck Playback Test ----
     // Load the recorded session, clear plugins, route Ch 0 (VS Playback) vs Ch 1 (LIVE override)

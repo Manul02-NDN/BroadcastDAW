@@ -71,9 +71,26 @@ public:
     bool sendControlSync(const CL_ControlSyncState& state);
 
     // ---- Real-Time Audio Thread Interface (strictly lock-free & allocation-free) ----
+    // Fractional Clock-Drift Auto-Sync (ASRC): smoothly compensates quartz drift between
+    // CoreAudio Hardware Clock and CrossLink AoIP network clock with zero clicks/dropouts.
+    void setDriftAutoSyncEnabled(bool enabled) noexcept {
+        driftAutoSyncEnabled_.store(enabled, std::memory_order_relaxed);
+    }
+    bool isDriftAutoSyncEnabled() const noexcept {
+        return driftAutoSyncEnabled_.load(std::memory_order_relaxed);
+    }
+    double driftSyncRatio() const noexcept { return rxDriftRatio_.load(std::memory_order_relaxed); }
+
     // Reads up to `numChannels` (<= 64) planar float32 frames from the CrossLink RX ring.
     // Always writes `numFrames` per channel (zero-fills when RX is stopped or underruns).
     void readRxAudioRT(float* const* dstPlanes, uint32_t numChannels, uint32_t numFrames) noexcept;
+
+    // Pure RT-safe drift-compensating ring consumer (also exposed for direct deterministic testing).
+    void readRingWithDriftSyncRT(daw::core::PlanarSpscRingBuffer& ring,
+                                 float* const* dstPlanes,
+                                 uint32_t numChannels,
+                                 uint32_t numFrames,
+                                 uint32_t targetFillFrames) noexcept;
 
     // Writes up to `numChannels` (<= 64) planar float32 frames into the CrossLink TX ring.
     void writeTxAudioRT(const float* const* srcPlanes, uint32_t numChannels, uint32_t numFrames) noexcept;
@@ -116,6 +133,16 @@ private:
     // Lock-free SPSC bridges (always pre-allocated for 64 channels)
     daw::core::PlanarSpscRingBuffer rxRing_;
     daw::core::PlanarSpscRingBuffer txRing_;
+
+    // Pre-allocated RT ASRC Drift Auto-Sync state (zero heap allocations during readRxAudioRT)
+    static constexpr uint32_t kAsrScratchFrames = 4128;
+    std::atomic<bool> driftAutoSyncEnabled_{true};
+    std::atomic<double> rxDriftRatio_{1.0};
+    double rxFracPhase_ = 0.0;
+    double rxDriftIntegral_ = 0.0;
+    std::array<float, kMaxCrossLinkChannels> rxPrevSample_{};
+    std::array<std::vector<float>, kMaxCrossLinkChannels> rxAsrScratch_{};
+    std::array<float*, kMaxCrossLinkChannels> rxAsrPtrs_{};
 
     std::thread ioThread_;
     std::atomic<bool> ioStop_{false};

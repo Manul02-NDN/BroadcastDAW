@@ -28,6 +28,31 @@ struct AudioDeviceOption {
     int maxOutputChannels = 0;
 };
 
+struct AudioDeviceDetail {
+    std::string name;
+    bool isInput = false;
+    bool isOutput = false;
+    bool isActive = false;
+    int numInputChannels = 0;
+    int numOutputChannels = 0;
+    double sampleRate = 48000.0;
+    int bufferSize = 128;
+    double inputLatencyMs = 0.0;
+    double outputLatencyMs = 0.0;
+    std::vector<std::string> inputChannelNames;
+    std::vector<std::string> outputChannelNames;
+};
+
+struct IoSyncReport {
+    int hwInputsDetected = 0;
+    int hwOutputsDetected = 0;
+    int clRxChannels = 0;
+    int clTxChannels = 0;
+    int mixerChannelsSet = 16;
+    double syncedSampleRate = 48000.0;
+    std::string summary;
+};
+
 // Top-level Real-Time Audio Engine uniting:
 //   - Local Hardware Audio (JUCE CoreAudio / ASIO / WASAPI)
 //   - AoIP-Only / Virtual Clock Mode (pure CrossLink network operation without soundcard)
@@ -59,6 +84,28 @@ public:
     std::vector<int> getAvailableBufferSizes() const;
     std::vector<std::string> getHardwareInputChannelNames() const;
     std::vector<std::string> getHardwareOutputChannelNames() const;
+    std::vector<AudioDeviceDetail> getDetailedDeviceList() const;
+    AudioDeviceDetail getActiveDeviceDetail() const;
+
+    // Automatic Device & CrossLink I/O Channel Synchronization (up to 128 channels)
+    void setAutoSyncIoEnabled(bool enabled) noexcept {
+        autoSyncIoEnabled_.store(enabled, std::memory_order_relaxed);
+    }
+    bool isAutoSyncIoEnabled() const noexcept {
+        return autoSyncIoEnabled_.load(std::memory_order_relaxed);
+    }
+    IoSyncReport syncIoWithDevices(bool autoExpandMixerChannels = true,
+                                   bool autoPatchInputs = true,
+                                   bool syncNames = true,
+                                   bool syncSampleRate = true);
+
+    // Live lock-free physical & CrossLink port peak levels [0..1+] for Device Matrix LEDs
+    float hwInputPeak(int ch) const noexcept;
+    float hwOutputPeak(int ch) const noexcept;
+    float clRxPeak(int ch) const noexcept;
+    float clTxPeak(int ch) const noexcept;
+    int detectedHardwareInputCount() const noexcept { return detectedHwInputs_.load(std::memory_order_relaxed); }
+    int detectedHardwareOutputCount() const noexcept { return detectedHwOutputs_.load(std::memory_order_relaxed); }
 
     bool setInputDevice(const std::string& deviceName, std::string* outError = nullptr);
     bool setOutputDevice(const std::string& deviceName, std::string* outError = nullptr);
@@ -124,6 +171,13 @@ private:
 
     // Virtual Clock Thread (AoIP-Only mode)
     std::atomic<bool> aoipOnlyMode_{false};
+    std::atomic<bool> autoSyncIoEnabled_{true};
+    std::atomic<int> detectedHwInputs_{0};
+    std::atomic<int> detectedHwOutputs_{0};
+    std::array<std::atomic<float>, kMaxHwChannels> hwInPeaks_{};
+    std::array<std::atomic<float>, kMaxHwChannels> hwOutPeaks_{};
+    std::array<std::atomic<float>, kMaxCrossLinkIoChannels> clRxPeaks_{};
+    std::array<std::atomic<float>, kMaxCrossLinkIoChannels> clTxPeaks_{};
     std::atomic<bool> virtualClockStop_{false};
     std::thread virtualClockThread_;
     double virtualSampleRate_ = 48000.0;

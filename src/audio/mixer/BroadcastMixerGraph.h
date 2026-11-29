@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "audio/dsp/BroadcastLoudnessMeter.h"
+#include "audio/dsp/ChannelAutoAligner.h"
 #include "audio/dsp/ChannelDsp.h"
 #include "audio/dsp/DelayLine.h"
 #include "audio/io/IoPatchbay.h"
@@ -34,6 +35,7 @@ struct InputChannelParams {
     std::atomic<bool> phaseInvert{false};
     std::atomic<bool> hpfEnabled{false};
     std::atomic<float> hpfFreqHz{80.0f};
+    std::atomic<int> alignDelaySamples{0};  // Per-channel time/phase alignment delay (0..4800 smp)
     std::atomic<float> pan{0.0f};
     std::atomic<float> faderDb{0.0f};
     std::atomic<bool> mute{false};
@@ -73,10 +75,48 @@ struct MonitorBusParams {
     std::atomic<int> monitorSource{static_cast<int>(OutputBusSource::MasterPgm)};
 };
 
+// Lock-free 128-channel atomic bitmask (for Mix-Minus N-1 channel exclusions up to 128 channels)
+struct ChannelBitmask128 {
+    std::array<std::atomic<uint64_t>, 2> words{};
+
+    ChannelBitmask128() { clear(); }
+
+    void clear() noexcept {
+        words[0].store(0, std::memory_order_relaxed);
+        words[1].store(0, std::memory_order_relaxed);
+    }
+    bool isSet(int ch) const noexcept {
+        if (ch < 0 || ch >= kMaxMixerInputs) return false;
+        const size_t w = static_cast<size_t>(ch >> 6);
+        const uint64_t bit = 1ull << (ch & 63);
+        return (words[w].load(std::memory_order_relaxed) & bit) != 0;
+    }
+    void set(int ch, bool enabled) noexcept {
+        if (ch < 0 || ch >= kMaxMixerInputs) return;
+        const size_t w = static_cast<size_t>(ch >> 6);
+        const uint64_t bit = 1ull << (ch & 63);
+        if (enabled) {
+            words[w].fetch_or(bit, std::memory_order_relaxed);
+        } else {
+            words[w].fetch_and(~bit, std::memory_order_relaxed);
+        }
+    }
+    uint64_t loadWord(int w) const noexcept {
+        return (w == 0 || w == 1) ? words[static_cast<size_t>(w)].load(std::memory_order_relaxed) : 0ull;
+    }
+    void storeWord(int w, uint64_t val) noexcept {
+        if (w == 0 || w == 1) words[static_cast<size_t>(w)].store(val, std::memory_order_relaxed);
+    }
+};
+
 struct MixMinusBusParams {
-    std::atomic<uint32_t> excludeInputMask{0};  // Bitmask of input channels (0..31) excluded from N-1 feed
+    ChannelBitmask128 excludeMask{};  // Bitmask of input channels (0..127) excluded from N-1 feed
     std::atomic<float> faderDb{0.0f};
     std::atomic<bool> mute{false};
+
+    // Legacy 32-bit convenience helper
+    void setExcluded(int ch, bool excl) noexcept { excludeMask.set(ch, excl); }
+    bool isExcluded(int ch) const noexcept { return excludeMask.isSet(ch); }
 };
 
 // Talkback destination bitmask (NEVER routed to Master PGM!)
@@ -88,7 +128,7 @@ constexpr uint8_t kTalkbackDestAux4      = 1u << 4;
 
 struct TalkbackParams {
     std::atomic<bool> active{false};
-    std::atomic<int> sourceInputCh{0};  // Input channel index (0..31) tapped pre-fader for Talkback
+    std::atomic<int> sourceInputCh{0};  // Input channel index (0..127) tapped pre-fader for Talkback
     std::atomic<float> gainDb{0.0f};
     std::atomic<uint8_t> destMask{static_cast<uint8_t>(kTalkbackDestMonitor | kTalkbackDestMixMinus1 | kTalkbackDestMixMinus2)};
     std::atomic<bool> autoDimMonitor{true};  // Auto-dim Control Room Monitor (-20 dB) when Talkback is engaged
@@ -217,6 +257,14 @@ public:
     daw::dsp::BroadcastLoudnessMeter& masterLoudnessMeter() noexcept { return masterLoudnessMeter_; }
     const daw::dsp::BroadcastLoudnessMeter& masterLoudnessMeter() const noexcept { return masterLoudnessMeter_; }
 
+    // Audio Channel Time & Phase Auto-Synchronization (128 channels, FFT cross-correlation)
+    daw::dsp::ChannelAutoAligner& autoAligner() noexcept { return autoAligner_; }
+    const daw::dsp::ChannelAutoAligner& autoAligner() const noexcept { return autoAligner_; }
+    void applyAutoAlignResults(const std::vector<daw::dsp::ChannelAlignMeasurement>& results,
+                               bool applyPolarity = true) noexcept;
+    void resetAllAlignmentDelays() noexcept;
+    double sampleRate() const noexcept { return sampleRate_; }
+
     bool isAnySoloActive() const noexcept { return anySoloActive_.load(std::memory_order_relaxed); }
     void clearAllSolos() noexcept;
     void clearAllClips() noexcept;
@@ -301,9 +349,11 @@ private:
     daw::plugins::InsertRack masterRack_{};
 
     std::array<daw::dsp::StereoDelayLine, kMaxMixerInputs> inputPdcDelay_{};
+    std::array<daw::dsp::StereoDelayLine, kMaxMixerInputs> inputAlignDelay_{};
     std::array<daw::dsp::StereoDelayLine, kNumSubgroups> subgroupPdcDelay_{};
     std::array<daw::dsp::StereoDelayLine, kNumAuxBuses> auxPdcDelay_{};
     daw::dsp::StereoDelayLine directMasterPdcDelay_{};
+    daw::dsp::ChannelAutoAligner autoAligner_{};
 
     // Pre-allocated RT working buffers
     std::array<StereoScratch, kMaxMixerInputs> sidechainInputBufs_{};

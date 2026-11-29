@@ -168,6 +168,16 @@ void AudioEngine::audioDeviceAboutToStart(juce::AudioIODevice* device) {
     if (device && sr > 0.0) {
         inLatMs = (static_cast<double>(device->getInputLatencyInSamples() + bs) / sr) * 1000.0;
         outLatMs = (static_cast<double>(device->getOutputLatencyInSamples() + bs) / sr) * 1000.0;
+        const auto inNames = device->getInputChannelNames();
+        const auto outNames = device->getOutputChannelNames();
+        detectedHwInputs_.store(std::min(kMaxHwChannels, inNames.size()), std::memory_order_relaxed);
+        detectedHwOutputs_.store(std::min(kMaxHwChannels, outNames.size()), std::memory_order_relaxed);
+        for (int i = 0; i < std::min(kMaxHwChannels, inNames.size()); ++i) {
+            patchbay_.setHardwareInputAlias(i, inNames[i].toStdString());
+        }
+        for (int i = 0; i < std::min(kMaxHwChannels, outNames.size()); ++i) {
+            patchbay_.setHardwareOutputAlias(i, outNames[i].toStdString());
+        }
     }
     telemetry_.setStreamParams(sr, bs, inLatMs, outLatMs, false);
     telemetry_.setRunning(true);
@@ -200,8 +210,31 @@ void AudioEngine::runAudioBlockRT(const float* const* hwInputs, int numHwInputs,
     const int n = std::min(numSamples, scratchMaxFrames_);
     const auto& patch = patchbay_.acquireSnapshotRT();
 
-    // 1. Pull CrossLink RX channels lock-free from SPSC bridge
+    // 1. Pull CrossLink RX channels lock-free from SPSC bridge (with Drift Auto-Sync ASRC)
     crossLink_.readRxAudioRT(clRxPtrs_.data(), kMaxCrossLinkIoChannels, static_cast<uint32_t>(n));
+
+    // Update live port peak meters for Device Matrix (fast peak decay, zero allocs)
+    auto updatePeaks = [n](const float* const* bufs, int count, auto& atomArr, int maxCh) noexcept {
+        const int lim = std::min(count, maxCh);
+        for (int ch = 0; ch < lim; ++ch) {
+            float pk = 0.0f;
+            if (bufs && bufs[ch]) {
+                const float* p = bufs[ch];
+                for (int i = 0; i < n; i += 4) {
+                    const float a = std::fabs(p[i]);
+                    if (a > pk) pk = a;
+                }
+            }
+            const float prev = atomArr[static_cast<size_t>(ch)].load(std::memory_order_relaxed);
+            atomArr[static_cast<size_t>(ch)].store(std::max(pk, prev * 0.85f), std::memory_order_relaxed);
+        }
+        for (int ch = lim; ch < maxCh; ++ch) {
+            const float prev = atomArr[static_cast<size_t>(ch)].load(std::memory_order_relaxed);
+            if (prev > 1e-5f) atomArr[static_cast<size_t>(ch)].store(prev * 0.85f, std::memory_order_relaxed);
+        }
+    };
+    updatePeaks(hwInputs, numHwInputs, hwInPeaks_, kMaxHwChannels);
+    updatePeaks(clRxPtrs_.data(), kMaxCrossLinkIoChannels, clRxPeaks_, kMaxCrossLinkIoChannels);
 
     // 2. Generate broadcast calibration signal if active
     signalGen_.generate(testSignalScratch_.data(), n);
@@ -216,8 +249,10 @@ void AudioEngine::runAudioBlockRT(const float* const* hwInputs, int numHwInputs,
         clTxPtrs_.data(), kMaxCrossLinkIoChannels,
         n, patch);
 
-    // 4. Push CrossLink TX channels lock-free to SPSC bridge
+    // 4. Push CrossLink TX channels lock-free to SPSC bridge & update output peaks
     crossLink_.writeTxAudioRT(clTxPtrs_.data(), kMaxCrossLinkIoChannels, static_cast<uint32_t>(n));
+    updatePeaks(hwOutputs, numHwOutputs, hwOutPeaks_, kMaxHwChannels);
+    updatePeaks(clTxPtrs_.data(), kMaxCrossLinkIoChannels, clTxPeaks_, kMaxCrossLinkIoChannels);
 
     // Zero any extra samples if hardware ever delivers > scratchMaxFrames_
     if (numSamples > n && hwOutputs != nullptr) {
@@ -314,6 +349,225 @@ std::vector<std::string> AudioEngine::getHardwareOutputChannelNames() const {
         for (const auto& name : dev->getOutputChannelNames()) out.push_back(name.toStdString());
     }
     return out;
+}
+
+float AudioEngine::hwInputPeak(int ch) const noexcept {
+    if (ch < 0 || ch >= kMaxHwChannels) return 0.0f;
+    return hwInPeaks_[static_cast<size_t>(ch)].load(std::memory_order_relaxed);
+}
+
+float AudioEngine::hwOutputPeak(int ch) const noexcept {
+    if (ch < 0 || ch >= kMaxHwChannels) return 0.0f;
+    return hwOutPeaks_[static_cast<size_t>(ch)].load(std::memory_order_relaxed);
+}
+
+float AudioEngine::clRxPeak(int ch) const noexcept {
+    if (ch < 0 || ch >= kMaxCrossLinkIoChannels) return 0.0f;
+    return clRxPeaks_[static_cast<size_t>(ch)].load(std::memory_order_relaxed);
+}
+
+float AudioEngine::clTxPeak(int ch) const noexcept {
+    if (ch < 0 || ch >= kMaxCrossLinkIoChannels) return 0.0f;
+    return clTxPeaks_[static_cast<size_t>(ch)].load(std::memory_order_relaxed);
+}
+
+AudioDeviceDetail AudioEngine::getActiveDeviceDetail() const {
+    std::lock_guard<std::mutex> lk(engineMu_);
+    AudioDeviceDetail d{};
+    const auto snap = telemetry_.snapshot();
+    d.sampleRate = snap.sampleRate;
+    d.bufferSize = snap.bufferSize;
+    d.inputLatencyMs = snap.inputLatencyMs;
+    d.outputLatencyMs = snap.outputLatencyMs;
+    d.isActive = snap.running;
+
+    if (aoipOnlyMode_.load(std::memory_order_acquire)) {
+        d.name = "CrossLink AoIP Virtual Clock";
+        d.isInput = true;
+        d.isOutput = true;
+        d.numInputChannels = crossLink_.config().numRxChannels;
+        d.numOutputChannels = crossLink_.config().numTxChannels;
+        return d;
+    }
+
+    if (auto* dev = deviceManager_.getCurrentAudioDevice()) {
+        const auto setup = deviceManager_.getAudioDeviceSetup();
+        d.name = setup.inputDeviceName.toStdString() + " / " + setup.outputDeviceName.toStdString();
+        const auto inNames = dev->getInputChannelNames();
+        const auto outNames = dev->getOutputChannelNames();
+        d.numInputChannels = inNames.size();
+        d.numOutputChannels = outNames.size();
+        d.isInput = d.numInputChannels > 0;
+        d.isOutput = d.numOutputChannels > 0;
+        for (const auto& nm : inNames) d.inputChannelNames.push_back(nm.toStdString());
+        for (const auto& nm : outNames) d.outputChannelNames.push_back(nm.toStdString());
+    }
+    return d;
+}
+
+std::vector<AudioDeviceDetail> AudioEngine::getDetailedDeviceList() const {
+    std::lock_guard<std::mutex> lk(engineMu_);
+    std::vector<AudioDeviceDetail> list;
+    const auto curIn = deviceManager_.getAudioDeviceSetup().inputDeviceName.toStdString();
+    const auto curOut = deviceManager_.getAudioDeviceSetup().outputDeviceName.toStdString();
+    const bool aoip = aoipOnlyMode_.load(std::memory_order_acquire);
+
+    if (auto* type = deviceManager_.getCurrentDeviceTypeObject()) {
+        type->scanForDevices();
+        const auto inDevs = type->getDeviceNames(true);
+        const auto outDevs = type->getDeviceNames(false);
+
+        auto findOrAdd = [&](const std::string& name) -> AudioDeviceDetail& {
+            for (auto& item : list) {
+                if (item.name == name) return item;
+            }
+            AudioDeviceDetail d{};
+            d.name = name;
+            list.push_back(std::move(d));
+            return list.back();
+        };
+
+        for (const auto& nm : inDevs) {
+            auto& d = findOrAdd(nm.toStdString());
+            d.isInput = true;
+            if (!aoip && d.name == curIn) d.isActive = true;
+        }
+        for (const auto& nm : outDevs) {
+            auto& d = findOrAdd(nm.toStdString());
+            d.isOutput = true;
+            if (!aoip && d.name == curOut) d.isActive = true;
+        }
+
+        if (auto* activeDev = deviceManager_.getCurrentAudioDevice()) {
+            const int inCnt = activeDev->getInputChannelNames().size();
+            const int outCnt = activeDev->getOutputChannelNames().size();
+            const double sr = activeDev->getCurrentSampleRate();
+            const int bs = activeDev->getCurrentBufferSizeSamples();
+            for (auto& d : list) {
+                if (d.name == curIn) {
+                    d.numInputChannels = inCnt;
+                    d.sampleRate = sr;
+                    d.bufferSize = bs;
+                }
+                if (d.name == curOut) {
+                    d.numOutputChannels = outCnt;
+                    d.sampleRate = sr;
+                    d.bufferSize = bs;
+                }
+            }
+        }
+    }
+
+    // Always append CrossLink AoIP virtual device entry for clarity
+    AudioDeviceDetail clDev{};
+    const auto clCfg = crossLink_.config();
+    clDev.name = "CrossLink AoIP Network (" + clCfg.nodeName + ")";
+    clDev.isInput = true;
+    clDev.isOutput = true;
+    clDev.isActive = crossLink_.isRxRunning() || crossLink_.isTxRunning() || aoip;
+    clDev.numInputChannels = clCfg.numRxChannels;
+    clDev.numOutputChannels = clCfg.numTxChannels;
+    clDev.sampleRate = static_cast<double>(clCfg.sampleRate);
+    clDev.bufferSize = 120;
+    list.push_back(std::move(clDev));
+    return list;
+}
+
+IoSyncReport AudioEngine::syncIoWithDevices(bool autoExpandMixerChannels,
+                                            bool autoPatchInputs,
+                                            bool syncNames,
+                                            bool syncSampleRate) {
+    IoSyncReport rep{};
+    const auto inNames = getHardwareInputChannelNames();
+    const auto outNames = getHardwareOutputChannelNames();
+    const bool aoipOnly = aoipOnlyMode_.load(std::memory_order_acquire);
+
+    const int hwIn = aoipOnly ? 0 : std::min(kMaxHwChannels, static_cast<int>(inNames.size()));
+    const int hwOut = aoipOnly ? 0 : std::min(kMaxHwChannels, static_cast<int>(outNames.size()));
+    const auto clCfg = crossLink_.config();
+    const int clRx = crossLink_.isRxRunning() ? std::clamp(clCfg.numRxChannels, 0, kMaxCrossLinkIoChannels)
+                                              : (aoipOnly ? std::clamp(clCfg.numRxChannels, 0, kMaxCrossLinkIoChannels) : 0);
+    const int clTx = crossLink_.isTxRunning() ? std::clamp(clCfg.numTxChannels, 0, kMaxCrossLinkIoChannels)
+                                              : (aoipOnly ? std::clamp(clCfg.numTxChannels, 0, kMaxCrossLinkIoChannels) : 0);
+
+    rep.hwInputsDetected = hwIn;
+    rep.hwOutputsDetected = hwOut;
+    rep.clRxChannels = clRx;
+    rep.clTxChannels = clTx;
+
+    const auto tel = telemetry_.snapshot();
+    double targetSr = tel.sampleRate > 0.0 ? tel.sampleRate : 48000.0;
+    if (syncSampleRate && crossLink_.isRxRunning() && (clCfg.sampleRate == 48000 || clCfg.sampleRate == 96000)) {
+        if (std::abs(targetSr - static_cast<double>(clCfg.sampleRate)) > 1.0) {
+            if (setSampleRate(static_cast<double>(clCfg.sampleRate))) {
+                targetSr = static_cast<double>(clCfg.sampleRate);
+            }
+        }
+    }
+    rep.syncedSampleRate = targetSr;
+
+    // Sync hardware port aliases from CoreAudio
+    if (syncNames) {
+        for (int i = 0; i < hwIn; ++i) {
+            patchbay_.setHardwareInputAlias(i, inNames[static_cast<size_t>(i)]);
+        }
+        for (int i = 0; i < hwOut; ++i) {
+            patchbay_.setHardwareOutputAlias(i, outNames[static_cast<size_t>(i)]);
+        }
+    }
+
+    const int totalNeeded = std::clamp(hwIn + clRx, kDefaultMixerInputs, kMaxMixerInputs);
+    // Snap upward to neat console bank multiples (16, 32, 48, 64, 96, 128)
+    int snapped = kDefaultMixerInputs;
+    for (int preset : {16, 32, 48, 64, 96, 128}) {
+        if (totalNeeded <= preset) {
+            snapped = preset;
+            break;
+        }
+    }
+    if (autoExpandMixerChannels) {
+        mixer_.setActiveInputCount(std::max(mixer_.activeInputCount(), snapped));
+    }
+    rep.mixerChannelsSet = mixer_.activeInputCount();
+
+    if (autoPatchInputs) {
+        int dstCh = 0;
+        for (int i = 0; i < hwIn && dstCh < kMaxMixerInputs; ++i, ++dstCh) {
+            InputPatchEntry e{};
+            e.sourceType = InputSourceType::Hardware;
+            e.leftChannel = static_cast<int16_t>(i);
+            e.stereo = false;
+            patchbay_.setMixerInputPatch(dstCh, e);
+            if (syncNames && !inNames[static_cast<size_t>(i)].empty()) {
+                mixer_.setInputName(dstCh, inNames[static_cast<size_t>(i)]);
+                recorder_.setTrackName(daw::recorder::kRecTrackInputBase + dstCh, inNames[static_cast<size_t>(i)]);
+                if (dstCh < kMaxCrossLinkIoChannels) {
+                    monitorServer_.setChannelName(dstCh, inNames[static_cast<size_t>(i)]);
+                }
+            }
+        }
+        for (int i = 0; i < clRx && dstCh < kMaxMixerInputs; ++i, ++dstCh) {
+            InputPatchEntry e{};
+            e.sourceType = InputSourceType::CrossLinkRx;
+            e.leftChannel = static_cast<int16_t>(i);
+            e.stereo = false;
+            patchbay_.setMixerInputPatch(dstCh, e);
+            if (syncNames) {
+                const auto alias = patchbay_.crossLinkRxAlias(i);
+                const std::string nm = alias.empty() ? ("CL RX " + std::to_string(i + 1)) : alias;
+                mixer_.setInputName(dstCh, nm);
+                recorder_.setTrackName(daw::recorder::kRecTrackInputBase + dstCh, nm);
+                if (dstCh < kMaxCrossLinkIoChannels) {
+                    monitorServer_.setChannelName(dstCh, nm);
+                }
+            }
+        }
+    }
+
+    rep.summary = "Synced " + std::to_string(hwIn) + " HW In + " + std::to_string(clRx) +
+                  " CL RX -> " + std::to_string(rep.mixerChannelsSet) + " Mixer Ch @ " +
+                  std::to_string(static_cast<int>(rep.syncedSampleRate)) + " Hz";
+    return rep;
 }
 
 bool AudioEngine::setInputDevice(const std::string& deviceName, std::string* outError) {

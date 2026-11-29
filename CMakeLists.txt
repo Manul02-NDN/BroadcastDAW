@@ -106,6 +106,7 @@ endif()
 add_library(daw_engine STATIC
     src/crosslink/CrossLinkEngine.cpp
     src/crosslink/CrossLinkMonitorServer.cpp
+    src/audio/dsp/ChannelAutoAligner.cpp
     src/audio/io/IoPatchbay.cpp
     src/audio/io/AudioEngine.cpp
     src/audio/mixer/BroadcastMixerGraph.cpp
@@ -229,6 +230,7 @@ add_executable(daw_tests
     tests/TestMultitrackRecorder.cpp
     tests/TestMidiAndControl.cpp
     tests/TestBroadcastFeatures.cpp
+    tests/Test128ChAndAutoSync.cpp
 )
 
 add_dependencies(daw_tests daw-plugin-scanner)

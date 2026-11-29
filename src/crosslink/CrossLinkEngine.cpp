@@ -59,6 +59,17 @@ void CrossLinkEngine::prepare(double dawSampleRate, uint32_t dawBlockFrames) {
         rxRing_.prepare(kMaxCrossLinkChannels, 16384u);
         txRing_.prepare(kMaxCrossLinkChannels, 16384u);
     }
+
+    if (rxAsrScratch_[0].size() < kAsrScratchFrames) {
+        for (uint32_t ch = 0; ch < kMaxCrossLinkChannels; ++ch) {
+            rxAsrScratch_[ch].assign(kAsrScratchFrames, 0.0f);
+            rxAsrPtrs_[ch] = rxAsrScratch_[ch].data();
+        }
+    }
+    rxFracPhase_ = 0.0;
+    rxDriftIntegral_ = 0.0;
+    rxPrevSample_.fill(0.0f);
+    rxDriftRatio_.store(1.0, std::memory_order_relaxed);
 }
 
 CrossLinkLinkConfig CrossLinkEngine::config() const {
@@ -407,6 +418,83 @@ bool CrossLinkEngine::sendControlSync(const CL_ControlSyncState& state) {
     return sent;
 }
 
+void CrossLinkEngine::readRingWithDriftSyncRT(daw::core::PlanarSpscRingBuffer& ring,
+                                              float* const* dstPlanes,
+                                              uint32_t numChannels,
+                                              uint32_t numFrames,
+                                              uint32_t targetFillFrames) noexcept {
+    if (!dstPlanes || numChannels == 0 || numFrames == 0) return;
+
+    const uint32_t target = std::max<uint32_t>(128u, targetFillFrames);
+    const uint32_t maxKeep = target * 4u;
+    ring.trimToMaxFill(maxKeep);
+
+    const uint32_t avail = ring.availableToRead();
+    const uint32_t activeCh = std::min(numChannels, kMaxCrossLinkChannels);
+
+    // If Drift Auto-Sync is disabled or ring is still warming up / starved, do direct copy.
+    if (!driftAutoSyncEnabled_.load(std::memory_order_relaxed) || avail < numFrames + 4u) {
+        rxDriftRatio_.store(1.0, std::memory_order_relaxed);
+        ring.readPlanar(dstPlanes, numChannels, numFrames);
+        if (avail >= numFrames) {
+            for (uint32_t ch = 0; ch < activeCh; ++ch) {
+                if (dstPlanes[ch]) rxPrevSample_[ch] = dstPlanes[ch][numFrames - 1];
+            }
+        }
+        return;
+    }
+
+    // Smooth PI controller driving fractional read speed ratio in [0.998, 1.002] (+/- 2000 ppm)
+    const double err = static_cast<double>(avail) - static_cast<double>(target);
+    rxDriftIntegral_ = std::clamp(rxDriftIntegral_ + err * 2.0e-7, -0.0018, 0.0018);
+    const double ratio = std::clamp(1.0 + err * 3.0e-6 + rxDriftIntegral_, 0.998, 1.002);
+    rxDriftRatio_.store(ratio, std::memory_order_relaxed);
+
+    // Bit-exact fast path when perfectly locked
+    if (std::abs(ratio - 1.0) < 1e-7 && rxFracPhase_ < 1e-7) {
+        ring.readPlanar(dstPlanes, numChannels, numFrames);
+        for (uint32_t ch = 0; ch < activeCh; ++ch) {
+            if (dstPlanes[ch]) rxPrevSample_[ch] = dstPlanes[ch][numFrames - 1];
+        }
+        return;
+    }
+
+    const double totalAdvance = rxFracPhase_ + static_cast<double>(numFrames) * ratio;
+    const uint32_t rawConsume = static_cast<uint32_t>(std::floor(totalAdvance));
+    const uint32_t consume = std::min({rawConsume, avail, kAsrScratchFrames});
+    if (consume == 0) {
+        ring.readPlanar(dstPlanes, numChannels, numFrames);
+        return;
+    }
+
+    ring.readPlanar(rxAsrPtrs_.data(), activeCh, consume);
+
+    for (uint32_t ch = 0; ch < activeCh; ++ch) {
+        float* dst = dstPlanes[ch];
+        if (!dst) continue;
+        const float* src = rxAsrPtrs_[ch];
+        const float prev0 = rxPrevSample_[ch];
+
+        double pos = rxFracPhase_;
+        for (uint32_t i = 0; i < numFrames; ++i) {
+            const int idx = static_cast<int>(std::floor(pos));
+            const float frac = static_cast<float>(pos - static_cast<double>(idx));
+            const float s0 = (idx <= 0) ? prev0 : src[std::min<uint32_t>(static_cast<uint32_t>(idx - 1), consume - 1)];
+            const float s1 = src[std::min<uint32_t>(static_cast<uint32_t>(std::max(0, idx)), consume - 1)];
+            dst[i] = s0 + frac * (s1 - s0);
+            pos += ratio;
+        }
+        rxPrevSample_[ch] = src[consume - 1];
+    }
+
+    for (uint32_t ch = activeCh; ch < numChannels; ++ch) {
+        if (dstPlanes[ch]) std::memset(dstPlanes[ch], 0, numFrames * sizeof(float));
+    }
+
+    rxFracPhase_ = std::max(0.0, totalAdvance - static_cast<double>(consume));
+    if (rxFracPhase_ >= 1.0) rxFracPhase_ = std::fmod(rxFracPhase_, 1.0);
+}
+
 void CrossLinkEngine::readRxAudioRT(float* const* dstPlanes, uint32_t numChannels, uint32_t numFrames) noexcept {
     if (!dstPlanes || numChannels == 0 || numFrames == 0) return;
 
@@ -417,10 +505,8 @@ void CrossLinkEngine::readRxAudioRT(float* const* dstPlanes, uint32_t numChannel
         return;
     }
 
-    // Cap excess latency if RX ring grew far beyond target during a UI/OS pause.
-    const uint32_t maxKeep = rxTargetFrames_.load(std::memory_order_relaxed) * 3u;
-    rxRing_.trimToMaxFill(maxKeep);
-    rxRing_.readPlanar(dstPlanes, numChannels, numFrames);
+    readRingWithDriftSyncRT(rxRing_, dstPlanes, numChannels, numFrames,
+                            rxTargetFrames_.load(std::memory_order_relaxed));
 }
 
 void CrossLinkEngine::writeTxAudioRT(const float* const* srcPlanes, uint32_t numChannels, uint32_t numFrames) noexcept {
@@ -537,6 +623,9 @@ CrossLinkLinkStats CrossLinkEngine::stats() const {
     out.rxBridgeOverruns = rxRing_.overruns();
     out.txBridgeUnderruns = txRing_.underruns();
     out.txBridgeOverruns = txRing_.overruns();
+    out.driftAutoSyncEnabled = driftAutoSyncEnabled_.load(std::memory_order_relaxed);
+    out.driftSyncRatio = rxDriftRatio_.load(std::memory_order_relaxed);
+    out.driftSyncPpm = (out.driftSyncRatio - 1.0) * 1.0e6;
 
     if (rxHandle_) {
         out.rxBoundPort = cl_receiver_get_local_port(rxHandle_);

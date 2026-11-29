@@ -108,6 +108,7 @@ nlohmann::json ProjectSession::serialize(const daw::audio::AudioEngine& engine,
             {"phaseInvert", p.phaseInvert.load(std::memory_order_relaxed)},
             {"hpfEnabled", p.hpfEnabled.load(std::memory_order_relaxed)},
             {"hpfFreqHz", p.hpfFreqHz.load(std::memory_order_relaxed)},
+            {"alignDelaySamples", p.alignDelaySamples.load(std::memory_order_relaxed)},
             {"pan", p.pan.load(std::memory_order_relaxed)},
             {"faderDb", p.faderDb.load(std::memory_order_relaxed)},
             {"mute", p.mute.load(std::memory_order_relaxed)},
@@ -154,7 +155,8 @@ nlohmann::json ProjectSession::serialize(const daw::audio::AudioEngine& engine,
         const auto& p = mixer.mixMinusParams(mm);
         mmArr.push_back({
             {"name", mixer.mixMinusName(mm)},
-            {"excludeInputMask", p.excludeInputMask.load(std::memory_order_relaxed)},
+            {"excludeMaskLo", p.excludeMask.loadWord(0)},
+            {"excludeMaskHi", p.excludeMask.loadWord(1)},
             {"faderDb", p.faderDb.load(std::memory_order_relaxed)},
             {"mute", p.mute.load(std::memory_order_relaxed)},
         });
@@ -213,7 +215,9 @@ nlohmann::json ProjectSession::serialize(const daw::audio::AudioEngine& engine,
         {"wifiRedundancy", cl.wifiRedundancy},
         {"wifiStaggerUs", cl.wifiStaggerUs},
         {"midiOnlyMode", engine.crossLink().isMidiOnlyMode()},
+        {"driftAutoSyncEnabled", engine.crossLink().isDriftAutoSyncEnabled()},
     };
+    root["autoSyncIoEnabled"] = engine.isAutoSyncIoEnabled();
 
     const auto ms = engine.monitorServer().config();
     root["monitorServer"] = {
@@ -297,6 +301,7 @@ bool ProjectSession::deserialize(const nlohmann::json& root,
                 p.phaseInvert.store(item.value("phaseInvert", false), std::memory_order_relaxed);
                 p.hpfEnabled.store(item.value("hpfEnabled", false), std::memory_order_relaxed);
                 p.hpfFreqHz.store(item.value("hpfFreqHz", 80.0f), std::memory_order_relaxed);
+                p.alignDelaySamples.store(item.value("alignDelaySamples", 0), std::memory_order_relaxed);
                 p.pan.store(item.value("pan", 0.0f), std::memory_order_relaxed);
                 p.faderDb.store(item.value("faderDb", 0.0f), std::memory_order_relaxed);
                 p.mute.store(item.value("mute", false), std::memory_order_relaxed);
@@ -370,7 +375,9 @@ bool ProjectSession::deserialize(const nlohmann::json& root,
                 if (!item.is_object()) continue;
                 if (item.contains("name")) mixer.setMixMinusName(mm, item["name"].get<std::string>());
                 auto& p = mixer.mixMinusParams(mm);
-                p.excludeInputMask.store(item.value("excludeInputMask", 0u), std::memory_order_relaxed);
+                p.excludeMask.storeWord(0, item.value("excludeMaskLo",
+                                                      static_cast<uint64_t>(item.value("excludeInputMask", 0u))));
+                p.excludeMask.storeWord(1, item.value("excludeMaskHi", 0ull));
                 p.faderDb.store(item.value("faderDb", 0.0f), std::memory_order_relaxed);
                 p.mute.store(item.value("mute", false), std::memory_order_relaxed);
             }
@@ -418,12 +425,16 @@ bool ProjectSession::deserialize(const nlohmann::json& root,
     if (root.contains("crossLink") && root["crossLink"].is_object()) {
         const auto& clj = root["crossLink"];
         engine.crossLink().setMidiOnlyMode(clj.value("midiOnlyMode", false));
+        engine.crossLink().setDriftAutoSyncEnabled(clj.value("driftAutoSyncEnabled", true));
         engine.crossLink().setLatencyMs(clj.value("latencyMs", 10u));
         engine.crossLink().setAdaptiveJitter(clj.value("adaptiveJitter", true));
         engine.crossLink().setAudioCodec(clj.value("audioCodec", 0));
         engine.crossLink().setAudioBitrateKbps(clj.value("audioBitrateKbps", 0));
         engine.crossLink().setWifiRedundancy(clj.value("wifiRedundancy", false),
                                              clj.value("wifiStaggerUs", 1500u));
+    }
+    if (root.contains("autoSyncIoEnabled")) {
+        engine.setAutoSyncIoEnabled(root.value("autoSyncIoEnabled", true));
     }
 
     if (root.contains("recorder") && root["recorder"].is_object()) {

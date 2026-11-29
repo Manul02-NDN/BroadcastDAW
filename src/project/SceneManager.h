@@ -34,6 +34,7 @@ struct SavedInputChannelState {
     bool phaseInvert = false;
     bool hpfEnabled = false;
     float hpfFreqHz = 80.0f;
+    int alignDelaySamples = 0;
     float pan = 0.0f;
     float faderDb = 0.0f;
     bool mute = false;
@@ -53,7 +54,8 @@ struct SavedBusState {
 };
 
 struct SavedMixMinusState {
-    uint32_t excludeInputMask = 0;
+    uint64_t excludeMaskLo = 0;
+    uint64_t excludeMaskHi = 0;
     float faderDb = 0.0f;
     bool mute = false;
 };

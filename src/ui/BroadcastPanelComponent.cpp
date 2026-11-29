@@ -52,6 +52,16 @@ BroadcastPanelComponent::BroadcastPanelComponent(daw::audio::AudioEngine& engine
     styleCardHeader(mixMinusHeader_, BroadcastPalette::amber);
     addAndMakeVisible(mixMinusHeader_);
 
+    for (int b = 0; b < 8; ++b) {
+        mmBankBox_.addItem("Ch " + juce::String(b * 16 + 1) + "-" + juce::String((b + 1) * 16), b + 1);
+    }
+    mmBankBox_.setSelectedId(1, juce::dontSendNotification);
+    mmBankBox_.onChange = [this]() {
+        mmBankOffset_ = std::max(0, mmBankBox_.getSelectedId() - 1) * 16;
+        syncMixMinusButtons();
+    };
+    addAndMakeVisible(mmBankBox_);
+
     mm1Label_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
     mm2Label_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
     addAndMakeVisible(mm1Label_);
@@ -76,19 +86,12 @@ BroadcastPanelComponent::BroadcastPanelComponent(daw::audio::AudioEngine& engine
         };
         addAndMakeVisible(fader);
 
-        for (int ch = 0; ch < 16; ++ch) {
-            auto& b = exclBtns[static_cast<size_t>(ch)];
-            styleMiniPill(b, juce::String(ch + 1), BroadcastPalette::red);
-            b.setTooltip("Exclude Ch " + juce::String(ch + 1) + " from Mix-Minus " + juce::String(mmIdx + 1) + " (N-1)");
-            b.onClick = [this, mmIdx, ch, &b]() {
-                auto& atom = engine_.mixer().mixMinusParams(mmIdx).excludeInputMask;
-                uint32_t mask = atom.load(std::memory_order_relaxed);
-                if (b.getToggleState()) {
-                    mask |= (1u << ch);
-                } else {
-                    mask &= ~(1u << ch);
-                }
-                atom.store(mask, std::memory_order_relaxed);
+        for (int slot = 0; slot < 16; ++slot) {
+            auto& b = exclBtns[static_cast<size_t>(slot)];
+            styleMiniPill(b, juce::String(slot + 1), BroadcastPalette::red);
+            b.onClick = [this, mmIdx, slot, &b]() {
+                const int ch = mmBankOffset_ + slot;
+                engine_.mixer().mixMinusParams(mmIdx).setExcluded(ch, b.getToggleState());
             };
             addAndMakeVisible(b);
         }
@@ -305,8 +308,11 @@ BroadcastPanelComponent::BroadcastPanelComponent(daw::audio::AudioEngine& engine
         s.masterSafe = safeMasterBtn_.getToggleState();
         s.pluginsSafe = safePluginsBtn_.getToggleState();
         s.routingSafe = safeRoutingBtn_.getToggleState();
-        for (int ch = 0; ch < 16; ++ch) {
-            s.inputSafe[static_cast<size_t>(ch)] = safeChBtns_[static_cast<size_t>(ch)].getToggleState();
+        for (int slot = 0; slot < 16; ++slot) {
+            const int ch = safeBankOffset_ + slot;
+            if (ch < daw::audio::kMaxMixerInputs) {
+                s.inputSafe[static_cast<size_t>(ch)] = safeChBtns_[static_cast<size_t>(slot)].getToggleState();
+            }
         }
         sceneManager_.setRecallSafe(s);
     };
@@ -318,14 +324,23 @@ BroadcastPanelComponent::BroadcastPanelComponent(daw::audio::AudioEngine& engine
     addAndMakeVisible(safePluginsBtn_);
     addAndMakeVisible(safeRoutingBtn_);
 
+    for (int b = 0; b < 8; ++b) {
+        safeBankBox_.addItem("Ch " + juce::String(b * 16 + 1) + "-" + juce::String((b + 1) * 16), b + 1);
+    }
+    safeBankBox_.setSelectedId(1, juce::dontSendNotification);
+    safeBankBox_.onChange = [this]() {
+        safeBankOffset_ = std::max(0, safeBankBox_.getSelectedId() - 1) * 16;
+        syncRecallSafeButtons();
+    };
+    addAndMakeVisible(safeBankBox_);
+
     safeChLabel_.setFont(juce::Font(juce::FontOptions(11.0f)));
     safeChLabel_.setColour(juce::Label::textColourId, BroadcastPalette::textMuted);
     addAndMakeVisible(safeChLabel_);
 
-    for (int ch = 0; ch < 16; ++ch) {
-        auto& b = safeChBtns_[static_cast<size_t>(ch)];
-        styleMiniPill(b, juce::String(ch + 1), BroadcastPalette::amber);
-        b.setTooltip("Protect Ch " + juce::String(ch + 1) + " from Scene Recall");
+    for (int slot = 0; slot < 16; ++slot) {
+        auto& b = safeChBtns_[static_cast<size_t>(slot)];
+        styleMiniPill(b, juce::String(slot + 1), BroadcastPalette::amber);
         b.onClick = updateRecallSafe;
         addAndMakeVisible(b);
     }
@@ -369,9 +384,12 @@ void BroadcastPanelComponent::syncMixMinusButtons() {
         const auto& p = engine_.mixer().mixMinusParams(mmIdx);
         muteBtn.setToggleState(p.mute.load(std::memory_order_relaxed), juce::dontSendNotification);
         fader.setValue(p.faderDb.load(std::memory_order_relaxed), juce::dontSendNotification);
-        const uint32_t mask = p.excludeInputMask.load(std::memory_order_relaxed);
-        for (int ch = 0; ch < 16; ++ch) {
-            exclBtns[static_cast<size_t>(ch)].setToggleState((mask & (1u << ch)) != 0, juce::dontSendNotification);
+        for (int slot = 0; slot < 16; ++slot) {
+            const int ch = mmBankOffset_ + slot;
+            auto& b = exclBtns[static_cast<size_t>(slot)];
+            b.setButtonText(juce::String(ch + 1));
+            b.setToggleState(p.isExcluded(ch), juce::dontSendNotification);
+            b.setTooltip("Exclude Ch " + juce::String(ch + 1) + " (" + juce::String(engine_.mixer().inputName(ch)) + ") from MM" + juce::String(mmIdx + 1));
         }
     };
     syncOne(0, mm1MuteBtn_, mm1Fader_, mm1ExclBtns_);
@@ -380,8 +398,14 @@ void BroadcastPanelComponent::syncMixMinusButtons() {
 
 void BroadcastPanelComponent::syncTalkbackControls() {
     const auto& tb = engine_.mixer().talkbackParams();
+    tbSrcBox_.clear(juce::dontSendNotification);
+    const int nIn = engine_.mixer().activeInputCount();
+    for (int i = 0; i < nIn; ++i) {
+        tbSrcBox_.addItem("Ch " + juce::String(i + 1) + " (" + juce::String(engine_.mixer().inputName(i)) + ")", i + 1);
+    }
     talkbackBtn_.setToggleState(tb.active.load(std::memory_order_relaxed), juce::dontSendNotification);
-    tbSrcBox_.setSelectedId(tb.sourceInputCh.load(std::memory_order_relaxed) + 1, juce::dontSendNotification);
+    tbSrcBox_.setSelectedId(std::clamp(tb.sourceInputCh.load(std::memory_order_relaxed) + 1, 1, nIn),
+                            juce::dontSendNotification);
     tbGainSlider_.setValue(tb.gainDb.load(std::memory_order_relaxed), juce::dontSendNotification);
     tbAutoDimBtn_.setToggleState(tb.autoDimMonitor.load(std::memory_order_relaxed), juce::dontSendNotification);
     const uint8_t m = tb.destMask.load(std::memory_order_relaxed);
@@ -397,9 +421,13 @@ void BroadcastPanelComponent::syncRecallSafeButtons() {
     safeMasterBtn_.setToggleState(s.masterSafe, juce::dontSendNotification);
     safePluginsBtn_.setToggleState(s.pluginsSafe, juce::dontSendNotification);
     safeRoutingBtn_.setToggleState(s.routingSafe, juce::dontSendNotification);
-    for (int ch = 0; ch < 16; ++ch) {
-        safeChBtns_[static_cast<size_t>(ch)].setToggleState(s.inputSafe[static_cast<size_t>(ch)],
-                                                            juce::dontSendNotification);
+    for (int slot = 0; slot < 16; ++slot) {
+        const int ch = safeBankOffset_ + slot;
+        auto& b = safeChBtns_[static_cast<size_t>(slot)];
+        b.setButtonText(juce::String(ch + 1));
+        b.setToggleState(ch < daw::audio::kMaxMixerInputs && s.inputSafe[static_cast<size_t>(ch)],
+                         juce::dontSendNotification);
+        b.setTooltip("Protect Ch " + juce::String(ch + 1) + " from Scene Recall");
     }
 }
 
@@ -666,7 +694,10 @@ void BroadcastPanelComponent::resized() {
     mixMinusCardRect_ = leftCol;
     {
         auto c = mixMinusCardRect_.reduced(10, 8);
-        mixMinusHeader_.setBounds(c.removeFromTop(22));
+        auto hdrR = c.removeFromTop(24);
+        mmBankBox_.setBounds(hdrR.removeFromRight(105));
+        hdrR.removeFromRight(6);
+        mixMinusHeader_.setBounds(hdrR);
         c.removeFromTop(6);
 
         auto layoutMm = [](juce::Rectangle<int>& areaRef, juce::Label& lbl, juce::TextButton& muteBtn,
@@ -769,8 +800,9 @@ void BroadcastPanelComponent::resized() {
         safeMasterBtn_.setBounds(safeFlagsRow.removeFromLeft(110));
         safePluginsBtn_.setBounds(safeFlagsRow.removeFromLeft(112));
         safeRoutingBtn_.setBounds(safeFlagsRow.removeFromLeft(112));
+        safeBankBox_.setBounds(safeFlagsRow.removeFromRight(105));
 
-        safeChLabel_.setBounds(safeChRow.removeFromLeft(96));
+        safeChLabel_.setBounds(safeChRow.removeFromLeft(62));
         const int bw = std::max(22, safeChRow.getWidth() / 16);
         for (int ch = 0; ch < 16; ++ch) {
             safeChBtns_[static_cast<size_t>(ch)].setBounds(safeChRow.removeFromLeft(bw).reduced(1, 0));

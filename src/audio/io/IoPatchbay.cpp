@@ -97,10 +97,13 @@ const PatchSnapshot& IoPatchbay::acquireSnapshotRT() noexcept {
 void IoPatchbay::setMixerInputPatch(int mixerChannel, const InputPatchEntry& entry) {
     if (mixerChannel < 0 || mixerChannel >= kMaxMixerInputs) return;
     std::lock_guard<std::mutex> lk(editMu_);
+    const int16_t maxSrcCh = (entry.sourceType == InputSourceType::CrossLinkRx)
+                                 ? static_cast<int16_t>(kMaxCrossLinkIoChannels - 1)
+                                 : static_cast<int16_t>(kMaxHwChannels - 1);
     InputPatchEntry clamped = entry;
-    clamped.leftChannel = std::clamp<int16_t>(clamped.leftChannel, 0, kMaxHwChannels - 1);
+    clamped.leftChannel = std::clamp<int16_t>(clamped.leftChannel, 0, maxSrcCh);
     if (clamped.stereo) {
-        clamped.rightChannel = std::clamp<int16_t>(clamped.rightChannel, 0, kMaxHwChannels - 1);
+        clamped.rightChannel = std::clamp<int16_t>(clamped.rightChannel, 0, maxSrcCh);
     } else {
         clamped.rightChannel = -1;
     }
@@ -158,6 +161,70 @@ void IoPatchbay::routeStereoBusToCrossLinkTx(OutputBusSource bus, int leftClTx, 
     }
     if (rightClTx >= 0 && rightClTx < kMaxCrossLinkIoChannels) {
         staging_.clTxOutputs[static_cast<size_t>(rightClTx)] = {bus, 1, true};
+    }
+    publishLocked();
+}
+
+void IoPatchbay::autoPatchDiagonalInputs(int startMixerCh, int count, InputSourceType srcType,
+                                         int startSrcCh, bool stereoPairs) {
+    if (count <= 0) return;
+    std::lock_guard<std::mutex> lk(editMu_);
+    const int maxSrc = (srcType == InputSourceType::CrossLinkRx) ? kMaxCrossLinkIoChannels : kMaxHwChannels;
+    for (int i = 0; i < count; ++i) {
+        const int dstCh = startMixerCh + i;
+        if (dstCh < 0 || dstCh >= kMaxMixerInputs) break;
+        const int srcL = startSrcCh + (stereoPairs ? (i * 2) : i);
+        if (srcL < 0 || srcL >= maxSrc) {
+            staging_.mixerInputs[static_cast<size_t>(dstCh)] = InputPatchEntry{};
+            continue;
+        }
+        InputPatchEntry e{};
+        e.sourceType = srcType;
+        e.leftChannel = static_cast<int16_t>(srcL);
+        if (stereoPairs && srcL + 1 < maxSrc) {
+            e.stereo = true;
+            e.rightChannel = static_cast<int16_t>(srcL + 1);
+        } else {
+            e.stereo = false;
+            e.rightChannel = -1;
+        }
+        staging_.mixerInputs[static_cast<size_t>(dstCh)] = e;
+    }
+    publishLocked();
+}
+
+void IoPatchbay::clearMixerInputRange(int startMixerCh, int count) {
+    if (count <= 0) return;
+    std::lock_guard<std::mutex> lk(editMu_);
+    for (int i = 0; i < count; ++i) {
+        const int ch = startMixerCh + i;
+        if (ch >= 0 && ch < kMaxMixerInputs) {
+            staging_.mixerInputs[static_cast<size_t>(ch)] = InputPatchEntry{};
+        }
+    }
+    publishLocked();
+}
+
+void IoPatchbay::clearHardwareOutputsRange(int startOutCh, int count) {
+    if (count <= 0) return;
+    std::lock_guard<std::mutex> lk(editMu_);
+    for (int i = 0; i < count; ++i) {
+        const int ch = startOutCh + i;
+        if (ch >= 0 && ch < kMaxHwChannels) {
+            staging_.hwOutputs[static_cast<size_t>(ch)] = OutputRouteEntry{};
+        }
+    }
+    publishLocked();
+}
+
+void IoPatchbay::clearCrossLinkTxRange(int startOutCh, int count) {
+    if (count <= 0) return;
+    std::lock_guard<std::mutex> lk(editMu_);
+    for (int i = 0; i < count; ++i) {
+        const int ch = startOutCh + i;
+        if (ch >= 0 && ch < kMaxCrossLinkIoChannels) {
+            staging_.clTxOutputs[static_cast<size_t>(ch)] = OutputRouteEntry{};
+        }
     }
     publishLocked();
 }

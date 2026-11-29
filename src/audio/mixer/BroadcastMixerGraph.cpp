@@ -84,10 +84,12 @@ void BroadcastMixerGraph::prepare(double sampleRate, int maxBlockSize) {
     for (auto& r : auxRacks_) r.prepare(sampleRate_, maxBlockSize_);
     masterRack_.prepare(sampleRate_, maxBlockSize_);
 
-    for (auto& d : inputPdcDelay_) d.prepare();
-    for (auto& d : subgroupPdcDelay_) d.prepare();
-    for (auto& d : auxPdcDelay_) d.prepare();
-    directMasterPdcDelay_.prepare();
+    for (auto& d : inputPdcDelay_) d.prepare(16384);
+    for (auto& d : inputAlignDelay_) d.prepare(daw::dsp::ChannelAutoAligner::kMaxAlignDelaySamples);
+    for (auto& d : subgroupPdcDelay_) d.prepare(16384);
+    for (auto& d : auxPdcDelay_) d.prepare(16384);
+    directMasterPdcDelay_.prepare(16384);
+    autoAligner_.prepare(sampleRate_);
 
     for (auto& mb : channelMidiBufs_) mb.ensureSize(2048);
     for (auto& f : inputMidiPortFilters_) f.store(0, std::memory_order_relaxed);
@@ -194,6 +196,27 @@ void BroadcastMixerGraph::clearAllClips() noexcept {
     for (auto& m : mixMinusMeters_) m.clearClip();
     masterMeter_.clearClip();
     monitorMeter_.clearClip();
+}
+
+void BroadcastMixerGraph::applyAutoAlignResults(
+    const std::vector<daw::dsp::ChannelAlignMeasurement>& results,
+    bool applyPolarity) noexcept {
+    for (const auto& m : results) {
+        if (!m.synced || m.channel < 0 || m.channel >= kMaxMixerInputs) continue;
+        auto& p = inputParams_[static_cast<size_t>(m.channel)];
+        p.alignDelaySamples.store(
+            std::clamp(m.appliedDelaySamples, 0, daw::dsp::ChannelAutoAligner::kMaxAlignDelaySamples),
+            std::memory_order_relaxed);
+        if (applyPolarity) {
+            p.phaseInvert.store(m.polarityInverted, std::memory_order_relaxed);
+        }
+    }
+}
+
+void BroadcastMixerGraph::resetAllAlignmentDelays() noexcept {
+    for (auto& p : inputParams_) {
+        p.alignDelaySamples.store(0, std::memory_order_relaxed);
+    }
 }
 
 void BroadcastMixerGraph::lookupSidechainRT(void* ctx, daw::plugins::SidechainSourceType type, int index,
@@ -432,6 +455,17 @@ uint32_t BroadcastMixerGraph::processRT(const float* const* hwInputs, int numHwI
         inputPdcDelay_[idx].setDelaySamples(inDelayComp);
         inputPdcDelay_[idx].processStereoInPlace(preL, preR, n);
 
+        // Lock-free capture point for ChannelAutoAligner (pre-align & polarity-neutral so repeated runs are absolute)
+        if (autoAligner_.isCapturingRT()) {
+            const bool inv = params.phaseInvert.load(std::memory_order_relaxed);
+            autoAligner_.captureBlockRT(ch, preL, preR, inv, n);
+        }
+
+        // Per-Channel Time/Phase Alignment Delay (Auto-Sync or manual acoustic offset trim)
+        const int alignDelay = params.alignDelaySamples.load(std::memory_order_relaxed);
+        inputAlignDelay_[idx].setDelaySamples(alignDelay);
+        inputAlignDelay_[idx].processStereoInPlace(preL, preR, n);
+
         // Multitrack Record Tap 2: Post-FX / Pre-Fader (with inserts printed, independent of fader rides)
         if (isRecording) {
             rec->pushTrackAudioRT(daw::recorder::kRecTrackInputBase + ch,
@@ -538,6 +572,10 @@ uint32_t BroadcastMixerGraph::processRT(const float* const* hwInputs, int numHwI
                 dmR[i] += postR[i];
             }
         }
+    }
+
+    if (autoAligner_.isCapturingRT()) {
+        autoAligner_.advanceCaptureRT(n);
     }
 
     // 4. Compute Bus-Stage PDC Ceiling across all Subgroups & Aux Buses
@@ -679,15 +717,17 @@ uint32_t BroadcastMixerGraph::processRT(const float* const* hwInputs, int numHwI
         }
     }
 
-    // 6b. Dedicated Broadcast Mix-Minus (N-1) Buses (sum all active post-fader inputs EXCEPT excluded mask + Talkback)
+    // 6b. Dedicated Broadcast Mix-Minus (N-1) Buses (sum all active post-fader inputs EXCEPT 128-ch excluded mask + Talkback)
     for (int mm = 0; mm < kNumMixMinusBuses; ++mm) {
         const size_t idx = static_cast<size_t>(mm);
         auto& params = mixMinusParams_[idx];
         auto& buf = mixMinusBufs_[idx];
 
-        const uint32_t exclMask = params.excludeInputMask.load(std::memory_order_relaxed);
+        const uint64_t exclLo = params.excludeMask.loadWord(0);
+        const uint64_t exclHi = params.excludeMask.loadWord(1);
         for (int ch = 0; ch < numInputs; ++ch) {
-            if ((exclMask & (1u << ch)) != 0) continue;
+            const uint64_t word = (ch < 64) ? exclLo : exclHi;
+            if ((word & (1ull << (ch & 63))) != 0) continue;
             const auto& inOut = directOutBufs_[static_cast<size_t>(ch)];
             for (int i = 0; i < n; ++i) {
                 buf.left[static_cast<size_t>(i)] += inOut.left[static_cast<size_t>(i)];

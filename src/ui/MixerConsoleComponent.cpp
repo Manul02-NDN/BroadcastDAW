@@ -205,9 +205,24 @@ public:
         if (recArmBtn_.getToggleState() != armed) {
             recArmBtn_.setToggleState(armed, juce::dontSendNotification);
         }
+        const bool phase = p.phaseInvert.load(std::memory_order_relaxed);
+        if (phaseBtn_.getToggleState() != phase) {
+            phaseBtn_.setToggleState(phase, juce::dontSendNotification);
+        }
         if (tickInserts) {
             insertRackUi_.tickStatus();
             refreshSourceBadge();
+            const juce::String curName(engine_.mixer().inputName(chIndex_));
+            if (nameLabel_.getText() != curName) {
+                nameLabel_.setText(curName, juce::dontSendNotification);
+            }
+            const int delaySmp = p.alignDelaySamples.load(std::memory_order_relaxed);
+            if (delaySmp > 0) {
+                const double ms = (static_cast<double>(delaySmp) / std::max(1.0, engine_.mixer().sampleRate())) * 1000.0;
+                sourceBtn_.setTooltip("Auto-Synced Delay: +" + juce::String(ms, 2) + " ms (" + juce::String(delaySmp) + " smp)");
+            } else {
+                sourceBtn_.setTooltip("Click to select Input Source (HW 1-128 / CrossLink RX 1-64)");
+            }
         }
     }
 
@@ -311,19 +326,38 @@ private:
         menu.addItem(1, "Off");
         menu.addItem(2, "Test Signal Generator");
 
-        juce::PopupMenu hwMenu;
-        for (int i = 0; i < 16; ++i) hwMenu.addItem(100 + i, "HW In " + juce::String(i + 1) + " (Mono)");
-        for (int i = 0; i < 16; i += 2) {
-            hwMenu.addItem(200 + i, "HW In " + juce::String(i + 1) + "-" + juce::String(i + 2) + " (Stereo)");
+        // 128 Hardware Inputs (banked by 32)
+        juce::PopupMenu hwRoot;
+        for (int b = 0; b < 4; ++b) {
+            juce::PopupMenu bankMenu;
+            const int start = b * 32;
+            for (int i = start; i < start + 32; ++i) {
+                const auto alias = engine_.patchbay().hardwareInputAlias(i);
+                bankMenu.addItem(1000 + i, "HW " + juce::String(i + 1) + " (" + juce::String(alias) + ") [Mono]");
+            }
+            bankMenu.addSeparator();
+            for (int i = start; i < start + 32; i += 2) {
+                bankMenu.addItem(2000 + i, "HW " + juce::String(i + 1) + "-" + juce::String(i + 2) + " [Stereo]");
+            }
+            hwRoot.addSubMenu("HW In " + juce::String(start + 1) + "-" + juce::String(start + 32), bankMenu);
         }
-        menu.addSubMenu("Hardware Input", hwMenu);
+        menu.addSubMenu("Hardware Input (1-128)", hwRoot);
 
-        juce::PopupMenu clMenu;
-        for (int i = 0; i < 32; ++i) clMenu.addItem(300 + i, "CrossLink RX " + juce::String(i + 1) + " (Mono)");
-        for (int i = 0; i < 32; i += 2) {
-            clMenu.addItem(400 + i, "CrossLink RX " + juce::String(i + 1) + "-" + juce::String(i + 2) + " (Stereo)");
+        // 64 CrossLink RX Inputs (banked by 32)
+        juce::PopupMenu clRoot;
+        for (int b = 0; b < 2; ++b) {
+            juce::PopupMenu bankMenu;
+            const int start = b * 32;
+            for (int i = start; i < start + 32; ++i) {
+                bankMenu.addItem(3000 + i, "CrossLink RX " + juce::String(i + 1) + " [Mono]");
+            }
+            bankMenu.addSeparator();
+            for (int i = start; i < start + 32; i += 2) {
+                bankMenu.addItem(4000 + i, "CrossLink RX " + juce::String(i + 1) + "-" + juce::String(i + 2) + " [Stereo]");
+            }
+            clRoot.addSubMenu("CL RX " + juce::String(start + 1) + "-" + juce::String(start + 32), bankMenu);
         }
-        menu.addSubMenu("CrossLink AoIP RX", clMenu);
+        menu.addSubMenu("CrossLink AoIP RX (1-64)", clRoot);
 
         juce::Component::SafePointer<InputStripComponent> safe(this);
         menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&sourceBtn_),
@@ -334,23 +368,23 @@ private:
                                    e.sourceType = daw::audio::InputSourceType::None;
                                } else if (res == 2) {
                                    e.sourceType = daw::audio::InputSourceType::TestGenerator;
-                               } else if (res >= 100 && res < 200) {
+                               } else if (res >= 1000 && res < 2000) {
                                    e.sourceType = daw::audio::InputSourceType::Hardware;
-                                   e.leftChannel = static_cast<int16_t>(res - 100);
+                                   e.leftChannel = static_cast<int16_t>(res - 1000);
                                    e.stereo = false;
-                               } else if (res >= 200 && res < 300) {
+                               } else if (res >= 2000 && res < 3000) {
                                    e.sourceType = daw::audio::InputSourceType::Hardware;
-                                   e.leftChannel = static_cast<int16_t>(res - 200);
-                                   e.rightChannel = static_cast<int16_t>(res - 200 + 1);
+                                   e.leftChannel = static_cast<int16_t>(res - 2000);
+                                   e.rightChannel = static_cast<int16_t>(res - 2000 + 1);
                                    e.stereo = true;
-                               } else if (res >= 300 && res < 400) {
+                               } else if (res >= 3000 && res < 4000) {
                                    e.sourceType = daw::audio::InputSourceType::CrossLinkRx;
-                                   e.leftChannel = static_cast<int16_t>(res - 300);
+                                   e.leftChannel = static_cast<int16_t>(res - 3000);
                                    e.stereo = false;
-                               } else if (res >= 400 && res < 500) {
+                               } else if (res >= 4000 && res < 5000) {
                                    e.sourceType = daw::audio::InputSourceType::CrossLinkRx;
-                                   e.leftChannel = static_cast<int16_t>(res - 400);
-                                   e.rightChannel = static_cast<int16_t>(res - 400 + 1);
+                                   e.leftChannel = static_cast<int16_t>(res - 4000);
+                                   e.rightChannel = static_cast<int16_t>(res - 4000 + 1);
                                    e.stereo = true;
                                }
                                safe->engine_.patchbay().setMixerInputPatch(safe->chIndex_, e);
@@ -784,18 +818,38 @@ private:
 };
 
 // ============================================================================
-// MixerConsoleComponent
+// MixerConsoleComponent (Supports up to 128 simultaneous channels with Console Banks)
 // ============================================================================
 MixerConsoleComponent::MixerConsoleComponent(daw::audio::AudioEngine& engine,
                                              daw::plugins::PluginWindowManager& windowManager)
     : engine_(engine), windowManager_(windowManager) {
-    const int nInputs = engine_.mixer().activeInputCount();
-    inputStrips_.reserve(static_cast<size_t>(nInputs));
-    for (int i = 0; i < nInputs; ++i) {
-        auto strip = std::make_unique<InputStripComponent>(engine_, windowManager_, i);
-        stripsContainer_.addAndMakeVisible(*strip);
-        inputStrips_.push_back(std::move(strip));
+    chCountLbl_.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+    chCountLbl_.setColour(juce::Label::textColourId, BroadcastPalette::textMuted);
+    addAndMakeVisible(chCountLbl_);
+
+    for (int cnt : {16, 32, 48, 64, 96, 128}) {
+        chCountBox_.addItem(juce::String(cnt) + " ch", cnt);
     }
+    chCountBox_.setSelectedId(engine_.mixer().activeInputCount(), juce::dontSendNotification);
+    chCountBox_.onChange = [this]() {
+        const int cnt = std::clamp(chCountBox_.getSelectedId(), 16, daw::audio::kMaxMixerInputs);
+        engine_.mixer().setActiveInputCount(cnt);
+        rebuildInputStripsIfNeeded();
+    };
+    addAndMakeVisible(chCountBox_);
+
+    bankAllBtn_.onClick = [this]() { selectBank(-1); };
+    addAndMakeVisible(bankAllBtn_);
+
+    for (int b = 0; b < 8; ++b) {
+        auto& btn = bankBtns_[static_cast<size_t>(b)];
+        btn.setButtonText(juce::String(b * 16 + 1) + "-" + juce::String((b + 1) * 16));
+        btn.onClick = [this, b]() { selectBank(b); };
+        addAndMakeVisible(btn);
+    }
+
+    patchedOnlyToggle_.onClick = [this]() { layoutStrips(); };
+    addAndMakeVisible(patchedOnlyToggle_);
 
     for (int g = 0; g < daw::audio::kNumSubgroups; ++g) {
         auto strip = std::make_unique<BusStripComponent>(engine_, windowManager_, true, g);
@@ -816,6 +870,8 @@ MixerConsoleComponent::MixerConsoleComponent(daw::audio::AudioEngine& engine,
     masterPanel_ = std::make_unique<MasterMonitorPanel>(engine_, windowManager_);
     addAndMakeVisible(*masterPanel_);
 
+    rebuildInputStripsIfNeeded();
+    selectBank(-1);
     startTimerHz(60);
 }
 
@@ -823,24 +879,70 @@ MixerConsoleComponent::~MixerConsoleComponent() {
     stopTimer();
 }
 
-void MixerConsoleComponent::paint(juce::Graphics& g) {
-    g.fillAll(BroadcastPalette::bgDark);
+void MixerConsoleComponent::rebuildInputStripsIfNeeded() {
+    const int nInputs = engine_.mixer().activeInputCount();
+    if (nInputs == builtInputCount_) return;
+
+    if (chCountBox_.getSelectedId() != nInputs) {
+        chCountBox_.setSelectedId(nInputs, juce::dontSendNotification);
+    }
+
+    while (static_cast<int>(inputStrips_.size()) < nInputs) {
+        const int idx = static_cast<int>(inputStrips_.size());
+        auto strip = std::make_unique<InputStripComponent>(engine_, windowManager_, idx);
+        stripsContainer_.addAndMakeVisible(*strip);
+        inputStrips_.push_back(std::move(strip));
+    }
+    while (static_cast<int>(inputStrips_.size()) > nInputs) {
+        stripsContainer_.removeChildComponent(inputStrips_.back().get());
+        inputStrips_.pop_back();
+    }
+
+    builtInputCount_ = nInputs;
+    for (int b = 0; b < 8; ++b) {
+        bankBtns_[static_cast<size_t>(b)].setEnabled(b * 16 < nInputs);
+    }
+    if (selectedBank_ >= 0 && selectedBank_ * 16 >= nInputs) {
+        selectedBank_ = 0;
+    }
+    selectBank(selectedBank_);
 }
 
-void MixerConsoleComponent::resized() {
-    auto area = getLocalBounds();
-    masterPanel_->setBounds(area.removeFromRight(276));
-    stripsViewport_.setBounds(area);
+void MixerConsoleComponent::selectBank(int bankIndex) {
+    selectedBank_ = bankIndex;
+    auto styleBank = [bankIndex](juce::TextButton& btn, int id) {
+        const bool on = (bankIndex == id);
+        btn.setColour(juce::TextButton::buttonColourId, on ? BroadcastPalette::cyan : BroadcastPalette::stripHeader);
+        btn.setColour(juce::TextButton::textColourOffId, on ? BroadcastPalette::bgDark : BroadcastPalette::textPrimary);
+    };
+    styleBank(bankAllBtn_, -1);
+    for (int b = 0; b < 8; ++b) {
+        styleBank(bankBtns_[static_cast<size_t>(b)], b);
+    }
+    layoutStrips();
+    stripsViewport_.setViewPosition(0, 0);
+}
 
+void MixerConsoleComponent::layoutStrips() {
     constexpr int kInputW = 90;
     constexpr int kBusW = 84;
     constexpr int kGap = 10;
 
-    const int h = std::max(540, area.getHeight() - 14);
+    const int h = std::max(510, stripsViewport_.getHeight() - 14);
+    const bool patchedOnly = patchedOnlyToggle_.getToggleState();
+
     int x = 6;
-    for (auto& s : inputStrips_) {
-        s->setBounds(x, 4, kInputW, h - 8);
-        x += kInputW;
+    for (size_t i = 0; i < inputStrips_.size(); ++i) {
+        const int ch = static_cast<int>(i);
+        bool show = (selectedBank_ < 0) || (ch >= selectedBank_ * 16 && ch < (selectedBank_ + 1) * 16);
+        if (show && patchedOnly) {
+            show = (engine_.patchbay().getMixerInputPatch(ch).sourceType != daw::audio::InputSourceType::None);
+        }
+        inputStrips_[i]->setVisible(show);
+        if (show) {
+            inputStrips_[i]->setBounds(x, 4, kInputW, h - 8);
+            x += kInputW;
+        }
     }
     x += kGap;
     for (auto& s : subgroupStrips_) {
@@ -856,13 +958,57 @@ void MixerConsoleComponent::resized() {
     stripsContainer_.setSize(x, h);
 }
 
+void MixerConsoleComponent::paint(juce::Graphics& g) {
+    g.fillAll(BroadcastPalette::bgDark);
+    auto topBar = getLocalBounds().withTrimmedRight(276).removeFromTop(30);
+    g.setColour(BroadcastPalette::panelBg);
+    g.fillRect(topBar);
+    g.setColour(BroadcastPalette::border);
+    g.drawHorizontalLine(topBar.getBottom() - 1, 0.0f, static_cast<float>(topBar.getRight()));
+}
+
+void MixerConsoleComponent::resized() {
+    auto area = getLocalBounds();
+    masterPanel_->setBounds(area.removeFromRight(276));
+
+    auto topBar = area.removeFromTop(30).reduced(8, 4);
+    chCountLbl_.setBounds(topBar.removeFromLeft(72));
+    chCountBox_.setBounds(topBar.removeFromLeft(76));
+    topBar.removeFromLeft(10);
+    bankAllBtn_.setBounds(topBar.removeFromLeft(44));
+    topBar.removeFromLeft(4);
+    for (int b = 0; b < 8; ++b) {
+        bankBtns_[static_cast<size_t>(b)].setBounds(topBar.removeFromLeft(54));
+        topBar.removeFromLeft(3);
+    }
+    topBar.removeFromLeft(8);
+    patchedOnlyToggle_.setBounds(topBar.removeFromLeft(112));
+
+    stripsViewport_.setBounds(area);
+    layoutStrips();
+}
+
 void MixerConsoleComponent::timerCallback() {
     if (!isShowing()) return;
+    if (engine_.mixer().activeInputCount() != builtInputCount_) {
+        rebuildInputStripsIfNeeded();
+    }
+
     static int tickCount = 0;
-    const bool tickInserts = ((++tickCount % 6) == 0);  // 10 Hz for insert labels/tooltips, 60 Hz for meters
-    for (auto& s : inputStrips_) s->tickMeterAndStates(tickInserts);
-    for (auto& s : subgroupStrips_) s->tickMeterAndStates(tickInserts);
-    for (auto& s : auxStrips_) s->tickMeterAndStates(tickInserts);
+    const bool tickInserts = ((++tickCount % 6) == 0);  // 10 Hz for insert labels/names, 60 Hz for visible meters
+    const auto viewArea = stripsViewport_.getViewArea();
+
+    for (auto& s : inputStrips_) {
+        if (s->isVisible() && s->getBounds().intersects(viewArea)) {
+            s->tickMeterAndStates(tickInserts);
+        }
+    }
+    for (auto& s : subgroupStrips_) {
+        if (s->getBounds().intersects(viewArea)) s->tickMeterAndStates(tickInserts);
+    }
+    for (auto& s : auxStrips_) {
+        if (s->getBounds().intersects(viewArea)) s->tickMeterAndStates(tickInserts);
+    }
     masterPanel_->tickMeters(tickInserts);
 }
 

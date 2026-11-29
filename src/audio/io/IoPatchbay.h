@@ -11,9 +11,9 @@
 
 namespace daw::audio {
 
-constexpr int kMaxHwChannels = 64;
+constexpr int kMaxHwChannels = 128;
 constexpr int kMaxCrossLinkIoChannels = 64;
-constexpr int kMaxMixerInputs = 32;
+constexpr int kMaxMixerInputs = 128;
 constexpr int kDefaultMixerInputs = 16;
 constexpr int kNumSubgroups = 4;
 constexpr int kNumAuxBuses = 4;
@@ -28,12 +28,12 @@ enum class InputSourceType : uint8_t {
 
 struct InputPatchEntry {
     InputSourceType sourceType = InputSourceType::None;
-    int16_t leftChannel = 0;    // 0..63
+    int16_t leftChannel = 0;    // 0..127 (HW) or 0..63 (CrossLink RX)
     int16_t rightChannel = -1;  // -1 when mono
     bool stereo = false;
 };
 
-enum class OutputBusSource : uint8_t {
+enum class OutputBusSource : uint16_t {
     None = 0,
     MasterPgm = 1,
     MonitorCue = 2,
@@ -47,7 +47,7 @@ enum class OutputBusSource : uint8_t {
     Aux4 = 10,
     MixMinus1 = 11,
     MixMinus2 = 12,
-    DirectInputBase = 20  // 20 + inputIndex (0..31)
+    DirectInputBase = 20  // 20 + inputIndex (0..127)
 };
 
 inline OutputBusSource makeDirectInputSource(int inputIndex) noexcept {
@@ -98,9 +98,14 @@ public:
     void setCrossLinkTxRoute(int clTxChannel, const OutputRouteEntry& entry);
     OutputRouteEntry getCrossLinkTxRoute(int clTxChannel) const;
 
-    // Convenience stereo pair routing helpers
+    // Convenience stereo pair routing & batch matrix helpers
     void routeStereoBusToHardware(OutputBusSource bus, int leftHwOut, int rightHwOut);
     void routeStereoBusToCrossLinkTx(OutputBusSource bus, int leftClTx, int rightClTx);
+    void autoPatchDiagonalInputs(int startMixerCh, int count, InputSourceType srcType,
+                                 int startSrcCh, bool stereoPairs = false);
+    void clearMixerInputRange(int startMixerCh, int count);
+    void clearHardwareOutputsRange(int startOutCh, int count);
+    void clearCrossLinkTxRange(int startOutCh, int count);
 
     // ---- Hardware Physical Port Enable & Human-Readable Aliases (non-RT) ----
     void setHardwareInputEnabled(int ch, bool enabled);

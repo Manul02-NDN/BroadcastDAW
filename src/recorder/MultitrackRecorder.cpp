@@ -190,7 +190,7 @@ bool MultitrackRecorder::startRecording(const RecordingSessionConfig& cfg, std::
 
         const std::string tName = sanitizeFilename(trackName(i));
         char prefix[16];
-        std::snprintf(prefix, sizeof(prefix), "%02d_", i + 1);
+        std::snprintf(prefix, sizeof(prefix), "%03d_", i + 1);
         const std::string relName = std::string("Audio/") + prefix + tName + ".wav";
         const fs::path fullPath = sessionDir / relName;
 

@@ -104,6 +104,11 @@ struct CrossLinkLinkStats {
     uint64_t txBridgeUnderruns = 0;
     uint64_t txBridgeOverruns = 0;
 
+    // Fractional Clock-Drift Auto-Sync (ASRC) telemetry
+    bool driftAutoSyncEnabled = true;
+    double driftSyncRatio = 1.0;
+    double driftSyncPpm = 0.0;
+
     // CrossLink MIDI 2.0 over IP telemetry
     uint64_t midiTxEvents = 0;
     uint64_t midiRxEvents = 0;

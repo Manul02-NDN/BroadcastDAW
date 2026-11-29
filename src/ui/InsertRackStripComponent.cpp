@@ -207,21 +207,27 @@ void InsertRackStripComponent::showSlotContextMenu(int slotIndex, juce::Componen
     mixMenu.addItem(14, "0% Dry", true, st.wetDryMix <= 0.01f);
     menu.addSubMenu("Wet / Dry Mix", mixMenu);
 
-    // Sidechain Routing submenu
+    // Sidechain Routing submenu (banked for up to 128 input channels)
     juce::PopupMenu scMenu;
     scMenu.addItem(200, "None", st.supportsSidechain,
                    st.sidechainType == daw::plugins::SidechainSourceType::None);
-    for (int ch = 0; ch < engine_.mixer().activeInputCount(); ++ch) {
-        const bool sel = (st.sidechainType == daw::plugins::SidechainSourceType::InputChannel &&
-                          st.sidechainIndex == ch);
-        scMenu.addItem(210 + ch,
-                       "Input " + juce::String(ch + 1) + " (" + engine_.mixer().inputName(ch) + ")",
-                       st.supportsSidechain, sel);
+    const int activeIn = engine_.mixer().activeInputCount();
+    for (int bankStart = 0; bankStart < activeIn; bankStart += 32) {
+        const int bankEnd = std::min(activeIn, bankStart + 32);
+        juce::PopupMenu bankMenu;
+        for (int ch = bankStart; ch < bankEnd; ++ch) {
+            const bool sel = (st.sidechainType == daw::plugins::SidechainSourceType::InputChannel &&
+                              st.sidechainIndex == ch);
+            bankMenu.addItem(1000 + ch,
+                             "Input " + juce::String(ch + 1) + " (" + engine_.mixer().inputName(ch) + ")",
+                             st.supportsSidechain, sel);
+        }
+        scMenu.addSubMenu("Inputs " + juce::String(bankStart + 1) + "-" + juce::String(bankEnd), bankMenu);
     }
     for (int sg = 0; sg < daw::audio::kNumSubgroups; ++sg) {
         const bool sel = (st.sidechainType == daw::plugins::SidechainSourceType::Subgroup &&
                           st.sidechainIndex == sg);
-        scMenu.addItem(260 + sg, engine_.mixer().subgroupName(sg), st.supportsSidechain, sel);
+        scMenu.addItem(2000 + sg, engine_.mixer().subgroupName(sg), st.supportsSidechain, sel);
     }
     menu.addSubMenu(st.supportsSidechain ? "Sidechain Source" : "Sidechain (Not Supported)", scMenu);
 
@@ -253,10 +259,10 @@ void InsertRackStripComponent::showSlotContextMenu(int slotIndex, juce::Componen
                                s->setWetDryMix(vals[res - 10]);
                            } else if (res == 200) {
                                s->setSidechainSource(daw::plugins::SidechainSourceType::None, 0);
-                           } else if (res >= 210 && res < 260) {
-                               s->setSidechainSource(daw::plugins::SidechainSourceType::InputChannel, res - 210);
-                           } else if (res >= 260 && res < 270) {
-                               s->setSidechainSource(daw::plugins::SidechainSourceType::Subgroup, res - 260);
+                           } else if (res >= 1000 && res < 1000 + daw::audio::kMaxMixerInputs) {
+                               s->setSidechainSource(daw::plugins::SidechainSourceType::InputChannel, res - 1000);
+                           } else if (res >= 2000 && res < 2000 + daw::audio::kNumSubgroups) {
+                               s->setSidechainSource(daw::plugins::SidechainSourceType::Subgroup, res - 2000);
                            } else if (res == 20) {
                                safe->windowManager_.closeWindow(safe->windowKeyForSlot(slotIndex));
                                safe->windowManager_.closeWindow(safe->windowKeyForSlot(slotIndex - 1));

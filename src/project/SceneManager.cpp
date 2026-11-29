@@ -84,6 +84,7 @@ BroadcastScene SceneManager::snapshotMixer(const std::string& name, int presetId
         dst.phaseInvert = p.phaseInvert.load(std::memory_order_relaxed);
         dst.hpfEnabled = p.hpfEnabled.load(std::memory_order_relaxed);
         dst.hpfFreqHz = p.hpfFreqHz.load(std::memory_order_relaxed);
+        dst.alignDelaySamples = p.alignDelaySamples.load(std::memory_order_relaxed);
         dst.pan = p.pan.load(std::memory_order_relaxed);
         dst.faderDb = p.faderDb.load(std::memory_order_relaxed);
         dst.mute = p.mute.load(std::memory_order_relaxed);
@@ -119,7 +120,8 @@ BroadcastScene SceneManager::snapshotMixer(const std::string& name, int presetId
     for (int mm = 0; mm < daw::audio::kNumMixMinusBuses; ++mm) {
         const auto& p = mixer.mixMinusParams(mm);
         auto& dst = sc.mixMinus[static_cast<size_t>(mm)];
-        dst.excludeInputMask = p.excludeInputMask.load(std::memory_order_relaxed);
+        dst.excludeMaskLo = p.excludeMask.loadWord(0);
+        dst.excludeMaskHi = p.excludeMask.loadWord(1);
         dst.faderDb = p.faderDb.load(std::memory_order_relaxed);
         dst.mute = p.mute.load(std::memory_order_relaxed);
     }
@@ -174,6 +176,7 @@ bool SceneManager::recallScene(int index,
         p.phaseInvert.store(src.phaseInvert, std::memory_order_relaxed);
         p.hpfEnabled.store(src.hpfEnabled, std::memory_order_relaxed);
         p.hpfFreqHz.store(src.hpfFreqHz, std::memory_order_relaxed);
+        p.alignDelaySamples.store(src.alignDelaySamples, std::memory_order_relaxed);
         p.pan.store(src.pan, std::memory_order_relaxed);
         p.faderDb.store(src.faderDb, std::memory_order_relaxed);
         p.mute.store(src.mute, std::memory_order_relaxed);
@@ -226,7 +229,8 @@ bool SceneManager::recallScene(int index,
         const auto& src = sc.mixMinus[static_cast<size_t>(mm)];
         auto& p = mixer.mixMinusParams(mm);
         if (!safe.routingSafe) {
-            p.excludeInputMask.store(src.excludeInputMask, std::memory_order_relaxed);
+            p.excludeMask.storeWord(0, src.excludeMaskLo);
+            p.excludeMask.storeWord(1, src.excludeMaskHi);
         }
         p.faderDb.store(src.faderDb, std::memory_order_relaxed);
         p.mute.store(src.mute, std::memory_order_relaxed);
@@ -345,6 +349,7 @@ nlohmann::json SceneManager::toJson() const {
                 {"phaseInvert", ch.phaseInvert},
                 {"hpfEnabled", ch.hpfEnabled},
                 {"hpfFreqHz", ch.hpfFreqHz},
+                {"alignDelaySamples", ch.alignDelaySamples},
                 {"pan", ch.pan},
                 {"faderDb", ch.faderDb},
                 {"mute", ch.mute},
@@ -384,7 +389,8 @@ nlohmann::json SceneManager::toJson() const {
         nlohmann::json mms = nlohmann::json::array();
         for (const auto& m : sc.mixMinus) {
             mms.push_back({
-                {"excludeInputMask", m.excludeInputMask},
+                {"excludeMaskLo", m.excludeMaskLo},
+                {"excludeMaskHi", m.excludeMaskHi},
                 {"faderDb", m.faderDb},
                 {"mute", m.mute},
             });
@@ -440,6 +446,7 @@ bool SceneManager::fromJson(const nlohmann::json& j) {
                     dst.phaseInvert = item.value("phaseInvert", false);
                     dst.hpfEnabled = item.value("hpfEnabled", false);
                     dst.hpfFreqHz = item.value("hpfFreqHz", 80.0f);
+                    dst.alignDelaySamples = item.value("alignDelaySamples", 0);
                     dst.pan = item.value("pan", 0.0f);
                     dst.faderDb = item.value("faderDb", 0.0f);
                     dst.mute = item.value("mute", false);
@@ -485,7 +492,9 @@ bool SceneManager::fromJson(const nlohmann::json& j) {
                 for (size_t i = 0; i < cnt; ++i) {
                     const auto& item = sj["mixMinus"][i];
                     auto& dst = sc.mixMinus[i];
-                    dst.excludeInputMask = item.value("excludeInputMask", 0u);
+                    dst.excludeMaskLo = item.value("excludeMaskLo",
+                                                   static_cast<uint64_t>(item.value("excludeInputMask", 0u)));
+                    dst.excludeMaskHi = item.value("excludeMaskHi", 0ull);
                     dst.faderDb = item.value("faderDb", 0.0f);
                     dst.mute = item.value("mute", false);
                 }

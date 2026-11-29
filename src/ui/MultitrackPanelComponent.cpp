@@ -75,6 +75,7 @@ public:
 
     void syncFromEngine() {
         const auto& rec = engine_.recorder();
+        nameLabel_.setText(rec.trackName(trackIdx_), juce::dontSendNotification);
         armBtn_.setToggleState(rec.isTrackArmed(trackIdx_), juce::dontSendNotification);
         tapBox_.setSelectedId(static_cast<int>(rec.trackTapPoint(trackIdx_)) + 1, juce::dontSendNotification);
         stereoToggle_.setToggleState(rec.isTrackStereo(trackIdx_), juce::dontSendNotification);
@@ -302,6 +303,12 @@ void MultitrackPanelComponent::rebuildTrackRows() {
 }
 
 void MultitrackPanelComponent::refreshTrackRows() {
+    const size_t expectedRows = static_cast<size_t>(engine_.mixer().activeInputCount() +
+                                                    daw::audio::kNumSubgroups + daw::audio::kNumAuxBuses + 1);
+    if (trackRows_.size() != expectedRows) {
+        rebuildTrackRows();
+        resized();
+    }
     for (auto& r : trackRows_) r->syncFromEngine();
 }
 

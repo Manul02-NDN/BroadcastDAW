@@ -77,6 +77,17 @@ public:
         return s;
     }
 
+    // Non-destructive read for secondary displays (e.g., I/O Patchbay matrix signal LEDs).
+    Snapshot peek() const noexcept {
+        Snapshot s;
+        s.peakL = peakL_.load(std::memory_order_relaxed);
+        s.peakR = peakR_.load(std::memory_order_relaxed);
+        s.rmsL = rmsL_.load(std::memory_order_relaxed);
+        s.rmsR = rmsR_.load(std::memory_order_relaxed);
+        s.clipped = clipped_.load(std::memory_order_relaxed);
+        return s;
+    }
+
     void clearClip() noexcept { clipped_.store(false, std::memory_order_relaxed); }
 
     void reset() noexcept {
