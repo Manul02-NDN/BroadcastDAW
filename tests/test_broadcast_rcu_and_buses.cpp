@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -51,7 +52,8 @@ double peak_dbfs(const int32_t *x, uint32_t n) {
 int main() {
     /* ================ 1. 500 Hot RCU Routing Switches During 256-Channel Stream ================ */
     {
-        Engine e;
+        auto ep = std::make_unique<Engine>();
+        Engine &e = *ep;
         SessionConfig c;
         c.clock = ClockMode::Manual;
         c.crosslink = false;
@@ -132,7 +134,8 @@ int main() {
 
     /* ================ 2. ON AIR + PFL / AFL / Solo Isolation ================ */
     {
-        Engine e;
+        auto ep = std::make_unique<Engine>();
+        Engine &e = *ep;
         SessionConfig c;
         c.clock = ClockMode::Manual;
         c.crosslink = false;
@@ -202,7 +205,8 @@ int main() {
 
     /* ================ 3. Mix-Minus (N-1) 1..8 Self-Voice Suppression < -120 dBFS ================ */
     {
-        Engine e;
+        auto ep = std::make_unique<Engine>();
+        Engine &e = *ep;
         SessionConfig c;
         c.clock = ClockMode::Manual;
         c.crosslink = false;

@@ -18,6 +18,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <vector>
 
 namespace daw::dsp {
 
@@ -71,6 +72,7 @@ public:
     static constexpr uint32_t kHistBins = 8000u;   /* [-70.00, +10.00) LUFS @ 0.01 LU step */
     static constexpr uint32_t kHistoryPoints = 300u; /* 5 minutes @ 1 Hz */
 
+    LoudnessMeterR128();
     void prepare(double sample_rate);
     void reset();
     void process_stereo(const float *l, const float *r, uint32_t n, uint32_t reset_gen);
@@ -114,15 +116,15 @@ private:
     uint32_t sub_w_ = 0u;
     uint64_t sub_total_ = 0u;
 
-    /* O(1) fixed-memory Integrated Loudness dual-gate histogram (0.01 LU bins) */
-    std::array<uint64_t, kHistBins> hist_i_cnt_{};
-    std::array<double, kHistBins> hist_i_sum_{};
+    /* O(1) fixed-memory Integrated Loudness dual-gate histogram (0.01 LU bins, pre-allocated in ctor) */
+    std::vector<uint64_t> hist_i_cnt_;
+    std::vector<double> hist_i_sum_;
     double i_abs_sum_ = 0.0;
     uint64_t i_abs_cnt_ = 0u;
     uint32_t i_max_bin_ = 0u;
 
-    /* O(1) fixed-memory LRA (EBU Tech 3342) 3.0 s Short-Term histogram (0.01 LU bins) */
-    std::array<uint64_t, kHistBins> hist_lra_cnt_{};
+    /* O(1) fixed-memory LRA (EBU Tech 3342) 3.0 s Short-Term histogram (0.01 LU bins, pre-allocated in ctor) */
+    std::vector<uint64_t> hist_lra_cnt_;
     double lra_abs_sum_ = 0.0;
     uint64_t lra_abs_cnt_ = 0u;
     uint32_t lra_max_bin_ = 0u;

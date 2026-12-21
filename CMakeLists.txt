@@ -23,6 +23,8 @@ if(MSVC)
     # C4324: alignas(64) padding of the SHM / ring structures is intended (cache-line separation)
     set(DAW_WARN /W4 /permissive- /utf-8 /arch:AVX2 /wd4324)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
+    # Match macOS/Linux 8 MiB main-thread stack size across all executables and tests
+    add_link_options(/STACK:8388608)
 else()
     set(DAW_WARN -Wall -Wextra -Wpedantic)
 endif()

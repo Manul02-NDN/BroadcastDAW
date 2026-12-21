@@ -162,6 +162,11 @@ float TruePeakDetector4x::process_block(const float *x, uint32_t n) {
     return blk_max;
 }
 
+LoudnessMeterR128::LoudnessMeterR128()
+    : hist_i_cnt_(kHistBins, 0u),
+      hist_i_sum_(kHistBins, 0.0),
+      hist_lra_cnt_(kHistBins, 0u) {}
+
 void LoudnessMeterR128::prepare(double sample_rate) {
     fs_ = sample_rate > 1000.0 ? sample_rate : 48000.0;
     hop_100ms_ = std::max<uint32_t>(1u, static_cast<uint32_t>(std::llround(fs_ * 0.100)));
@@ -216,13 +221,13 @@ void LoudnessMeterR128::reset() {
     sub_w_ = 0u;
     sub_total_ = 0u;
 
-    hist_i_cnt_.fill(0u);
-    hist_i_sum_.fill(0.0);
+    std::fill(hist_i_cnt_.begin(), hist_i_cnt_.end(), 0u);
+    std::fill(hist_i_sum_.begin(), hist_i_sum_.end(), 0.0);
     i_abs_sum_ = 0.0;
     i_abs_cnt_ = 0u;
     i_max_bin_ = 0u;
 
-    hist_lra_cnt_.fill(0u);
+    std::fill(hist_lra_cnt_.begin(), hist_lra_cnt_.end(), 0u);
     lra_abs_sum_ = 0.0;
     lra_abs_cnt_ = 0u;
     lra_max_bin_ = 0u;
@@ -255,12 +260,12 @@ void LoudnessMeterR128::process_stereo(const float *l, const float *r, uint32_t 
         sub_100ms_.fill(0.0);
         sub_w_ = 0u;
         sub_total_ = 0u;
-        hist_i_cnt_.fill(0u);
-        hist_i_sum_.fill(0.0);
+        std::fill(hist_i_cnt_.begin(), hist_i_cnt_.end(), 0u);
+        std::fill(hist_i_sum_.begin(), hist_i_sum_.end(), 0.0);
         i_abs_sum_ = 0.0;
         i_abs_cnt_ = 0u;
         i_max_bin_ = 0u;
-        hist_lra_cnt_.fill(0u);
+        std::fill(hist_lra_cnt_.begin(), hist_lra_cnt_.end(), 0u);
         lra_abs_sum_ = 0.0;
         lra_abs_cnt_ = 0u;
         lra_max_bin_ = 0u;
