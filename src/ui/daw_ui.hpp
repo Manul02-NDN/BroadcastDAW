@@ -50,7 +50,7 @@ struct Control {
     std::function<bool()> active;
 };
 
-enum class View : uint8_t { Overview = 0, Bank = 1, Dca = 2, Stems = 3, Aux = 4, MixMinus = 5, Masters = 6, Dsp = 7, Automix = 8 };
+enum class View : uint8_t { Overview = 0, Bank = 1, Dca = 2, Stems = 3, Aux = 4, MixMinus = 5, Masters = 6, Dsp = 7, Automix = 8, Mastering = 9 };
 
 constexpr uint32_t kBankSize = 32u;
 constexpr uint32_t kBanks = kMaxTracks / kBankSize;
@@ -91,6 +91,7 @@ public:
     uint32_t eq_band_selected() const { return eq_band_; }
     bool dsp_bus_mode() const { return dsp_bus_mode_; }
     uint32_t dsp_bus_index() const { return dsp_bus_idx_; }
+    bool mastering_clean_mode() const { return mast_clean_mode_; }
     std::string pill_text() const;      /* the Link Pill's text as drawn */
     uint32_t pill_state() const { return st_.link.engine_state; }
     std::vector<uint32_t> visible_tracks() const; /* the channel strips of the current view */
@@ -105,12 +106,14 @@ private:
     void build_bus_strip(uint32_t b, float x, float cw);
     void build_dsp_inspector(float mx0, float mw);
     void build_automix_matrix(float mx0, float mw);
+    void build_mastering_view(float mx0, float mw);
     void draw_hud(Canvas &c);
     void draw_overview(Canvas &c);
     void draw_strips(Canvas &c);
     void draw_buses(Canvas &c);
     void draw_dsp_inspector(Canvas &c);
     void draw_automix_matrix(Canvas &c);
+    void draw_mastering_view(Canvas &c);
     void draw_side(Canvas &c);
     void draw_control(Canvas &c, const Control &k);
     std::vector<uint32_t> view_buses() const;
@@ -130,6 +133,7 @@ private:
     uint32_t eq_band_ = 0u;  /* selected band (0..7) in Channel DSP Inspector */
     bool dsp_bus_mode_ = false; /* false = Channel DSP, true = Stereo Bus Glue */
     uint32_t dsp_bus_idx_ = 0u; /* 0 = PGM, 1 = Clean, 2..9 = Stems 1..8 */
+    bool mast_clean_mode_ = false; /* false = PGM Master, true = Clean Feed (M&E) */
     Rect eq_graph_rect_{};
     dsp::ChannelDspSnapshot dsp_clip_{};
     uint64_t dsp_clip_gen_ = 0u;

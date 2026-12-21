@@ -39,7 +39,7 @@ public:
 
 bool is_nav_or_special(const std::string &id) {
     return id == "onair" || id == "bank.next" || id == "bank.prev" || id.rfind("view.", 0) == 0 ||
-           id.rfind("insp.mode.", 0) == 0 || id.rfind("insp.band.", 0) == 0;
+           id.rfind("insp.mode.", 0) == 0 || id.rfind("insp.band.", 0) == 0 || id.rfind("mast.feed.", 0) == 0;
 }
 
 std::string counterpart(const std::string &id, const ui::DawUi &u) {
@@ -68,6 +68,10 @@ std::string counterpart(const std::string &id, const ui::DawUi &u) {
         { "insp.preset.0", "insp.preset.1" }, { "insp.preset.1", "insp.preset.0" },
         { "insp.preset.2", "insp.preset.0" }, { "insp.preset.3", "insp.preset.0" },
         { "insp.preset.4", "insp.preset.0" }, { "insp.preset.5", "insp.preset.0" },
+        { "mast.feed.pgm", "mast.feed.clean" }, { "mast.feed.clean", "mast.feed.pgm" },
+        { "mast.preset.0", "mast.preset.1" }, { "mast.preset.1", "mast.preset.0" },
+        { "mast.preset.2", "mast.preset.0" }, { "mast.preset.3", "mast.preset.0" },
+        { "mast.av.zero", "mast.av.dly.plus" },
     };
     if (auto it = fixed.find(id); it != fixed.end()) return it->second;
     if (id.rfind("insp.band.", 0) == 0) {
@@ -392,6 +396,23 @@ int main() {
         pressed.insert("view.automix");
         sweep_current_view();
         u.draw(cv);
+    }
+
+    /* Phase 8: Mastering, EBU R128, 4-Band Finalizer, 4x Spatial FX & ChronoAnchor A/V Sync View */
+    {
+        const std::string fp0 = u.fingerprint(false);
+        u.press("view.mastering");
+        ++presses;
+        if (u.view() != ui::View::Mastering || u.fingerprint(false) == fp0) dead.insert("view.mastering");
+        pressed.insert("view.mastering");
+        sweep_current_view();
+        u.draw(cv);
+
+        /* Switch to Clean Feed (M&E) mastering sub-mode and verify Clean Feed Finalizer controls too */
+        test_control("mast.feed.clean");
+        sweep_current_view("clean_feed");
+        u.draw(cv);
+        test_control("mast.feed.pgm");
     }
 
     {

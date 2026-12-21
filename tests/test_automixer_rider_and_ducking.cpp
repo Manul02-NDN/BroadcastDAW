@@ -353,6 +353,58 @@ int main() {
               "64-ch Full DSP + 256-ch Mix @ 48-sample (1 ms) block: mean=" + std::to_string(mean_us) +
               " us, p50=" + std::to_string(p50_us) + " us, p99=" + std::to_string(p99_us) +
               " us (budget < " + std::to_string(kBudgetUs) + " us), rt_alloc=" + std::to_string(rt_alloc));
+
+        /* =========================================================================================
+         * (e) v4.3 Full Console Mastering Benchmark @ 48 samples (1.000 ms, budget < 330 us):
+         *     64-ch Full DSP + 256-ch Mix + 4 Active Stereo Spatial FX + PGM & Clean 4-Band LR4
+         *     Finalizer + 4x True-Peak Limiter + Dual EBU R128 Analyzer
+         * ========================================================================================= */
+        for (uint32_t fx = 0; fx < kFx; ++fx) {
+            e.fx_params(fx).on = true;
+            e.fx_params(fx).duck_on = true;
+        }
+        e.edit([](RoutingPlan &p) {
+            for (uint32_t t = 0; t < 16u; ++t) {
+                p.ch[t].aux_on |= static_cast<uint16_t>((1u << 12u) | (1u << 13u) | (1u << 14u) | (1u << 15u));
+            }
+            for (uint32_t fx = 0; fx < kFx; ++fx) {
+                p.bus[kBusFx0 + fx].to_pgm = true;
+                p.bus[kBusFx0 + fx].to_clean = (fx >= 2u);
+            }
+        });
+        for (bool cf : { false, true }) {
+            auto &fp = e.finalizer_params(cf);
+            fp.apply_preset(dsp::LoudnessPreset::Stream);
+            fp.multiband_on = true;
+            fp.lufs_assist_on = true;
+            fp.limiter_on = true;
+        }
+        e.av_delay_ms = 80.0f;
+
+        for (uint32_t w = 0; w < 250u; ++w) e.process(ip.data(), kMaxIo, op.data(), 8u, kBlk, 0);
+
+        std::vector<double> v43_us(kIters);
+        AllocProbe::count() = 0u;
+        for (uint32_t it = 0; it < kIters; ++it) {
+            const int64_t t0 = mono_ns();
+            e.process(ip.data(), kMaxIo, op.data(), 8u, kBlk, 0);
+            v43_us[it] = static_cast<double>(mono_ns() - t0) * 0.001;
+        }
+        const uint64_t v43_alloc = AllocProbe::count().load();
+        std::sort(v43_us.begin(), v43_us.end());
+        const double v43_mean = std::accumulate(v43_us.begin(), v43_us.end(), 0.0) / static_cast<double>(kIters);
+        const double v43_p50  = v43_us[kIters / 2u];
+        const double v43_p99  = v43_us[(kIters * 99u) / 100u];
+        const double v43_max  = v43_us.back();
+
+        std::printf("BENCHMARK_V43_FULL_CONSOLE rate=48000 block=48 (1.000 ms) iters=%u mean_us=%.2f p50_us=%.2f p99_us=%.2f max_us=%.2f core_pct=%.2f%% rt_alloc=%llu\n",
+                    kIters, v43_mean, v43_p50, v43_p99, v43_max, v43_mean * 0.1, static_cast<unsigned long long>(v43_alloc));
+        constexpr double kBudgetV43Us = kIsAsan ? 4500.0 : 330.0;
+        const bool v43_ok = kIsAsan ? (v43_p50 < kBudgetV43Us) : (v43_p50 < kBudgetV43Us && v43_mean < kBudgetV43Us);
+        check(v43_alloc == 0u && v43_ok,
+              "v4.3 Full Console (64 DSP + 256 Mix + 4 Spatial FX + 2x 4-Band LR4/4xTP + 2x R128) @ 1 ms: mean=" +
+              std::to_string(v43_mean) + " us, p50=" + std::to_string(v43_p50) + " us, p99=" + std::to_string(v43_p99) +
+              " us (budget < " + std::to_string(kBudgetV43Us) + " us), rt_alloc=" + std::to_string(v43_alloc));
         e.stop();
     }
 

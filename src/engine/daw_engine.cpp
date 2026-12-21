@@ -136,6 +136,7 @@ std::string bus_name(uint32_t b) {
     if (b >= kBusMm0 && b < kBusMm0 + kMixMinus) return "N-1 " + std::to_string(b - kBusMm0 + 1u);
     if (b >= kBusAux0 && b < kBusAux0 + kAux) return "AUX " + std::to_string(b - kBusAux0 + 1u);
     if (b >= kBusStem0 && b < kBusStem0 + kStems) return kStemNames[b - kBusStem0];
+    if (b >= kBusFx0 && b < kBusFx0 + kFx) return "FX " + std::to_string(b - kBusFx0 + 1u);
     return "?";
 }
 
@@ -161,6 +162,7 @@ Engine::Engine() {
     raise_file_limit();
     for (auto &t : tracks_) t = std::make_unique<Track>();
     for (auto &b : buses_) b = std::make_unique<BusParams>();
+    for (uint32_t i = 0; i < kFx; ++i) fx_params_[i].reset(i);
     for (auto &r : bus_rec_) r.init(kRecRingFrames);
     {
         std::lock_guard<std::mutex> g(route_m_);
@@ -347,6 +349,69 @@ void Engine::set_stem_assign(uint32_t s, bool to_pgm, bool to_clean) {
     edit([&](RoutingPlan &p) { p.bus[kBusStem0 + s].to_pgm = to_pgm; p.bus[kBusStem0 + s].to_clean = to_clean; });
 }
 
+void Engine::set_fx_assign(uint32_t fx, bool to_pgm, bool to_clean) {
+    if (fx >= kFx) return;
+    edit([&](RoutingPlan &p) { p.bus[kBusFx0 + fx].to_pgm = to_pgm; p.bus[kBusFx0 + fx].to_clean = to_clean; });
+}
+
+std::string Engine::resolved_av_shm_slot() const {
+    const SessionConfig c = config();
+    if (!c.av_shm_slot.empty()) return c.av_shm_slot;
+    if (c.cl_slot.empty() || c.cl_slot == "CrossLink_DAW_Direct") return av::kChronoAvDefaultSlot;
+    return std::string("BroadcastDAW_ChronoAV_") + c.cl_slot;
+}
+
+void Engine::AvStereoDelay::init(uint32_t cap_pow2, uint32_t xfade_len) {
+    mask = cap_pow2 - 1u;
+    wp = 0u;
+    cur_dly = 0u;
+    prev_dly = 0u;
+    xf_left = 0u;
+    xf_len = std::max<uint32_t>(16u, xfade_len);
+    buf_l.assign(cap_pow2, 0.0f);
+    buf_r.assign(cap_pow2, 0.0f);
+}
+
+void Engine::AvStereoDelay::process(float *l, float *r, uint32_t n, uint32_t want_dly, bool cold_snap) {
+    if (mask == 0u || n == 0u) return;
+    const uint32_t clamped = std::min(want_dly, mask - 4u);
+    if (cold_snap) {
+        cur_dly = clamped;
+        prev_dly = clamped;
+        xf_left = 0u;
+    } else if (clamped != cur_dly && xf_left == 0u) {
+        prev_dly = cur_dly;
+        cur_dly = clamped;
+        xf_left = xf_len;
+    }
+    if (cur_dly == 0u && xf_left == 0u) {
+        for (uint32_t i = 0u; i < n; ++i) {
+            buf_l[wp] = l[i];
+            buf_r[wp] = r[i];
+            wp = (wp + 1u) & mask;
+        }
+        return;
+    }
+    for (uint32_t i = 0u; i < n; ++i) {
+        buf_l[wp] = l[i];
+        buf_r[wp] = r[i];
+        const uint32_t rp_c = (wp + mask + 1u - cur_dly) & mask;
+        float yl = buf_l[rp_c];
+        float yr = buf_r[rp_c];
+        if (xf_left > 0u) {
+            const uint32_t rp_o = (wp + mask + 1u - prev_dly) & mask;
+            const float t = 1.0f - static_cast<float>(xf_left - 1u) / static_cast<float>(xf_len);
+            const float w = 0.5f - 0.5f * std::cos(3.14159265358979f * t);
+            yl = buf_l[rp_o] * (1.0f - w) + yl * w;
+            yr = buf_r[rp_o] * (1.0f - w) + yr * w;
+            --xf_left;
+        }
+        l[i] = yl;
+        r[i] = yr;
+        wp = (wp + 1u) & mask;
+    }
+}
+
 bool Engine::set_vsc(uint32_t t, bool on) {
     if (t >= kMaxTracks || !guard("soundcheck")) return false;
     edit([&](RoutingPlan &p) { p.ch[t].vsc = on; });
@@ -387,7 +452,21 @@ bool Engine::reset_tracks() {
         b->duck_on = false;
         b->duck_bus = 0u;
     }
-    edit([](RoutingPlan &p) { for (auto &r : p.ch) r = ChanRoute{}; });
+    fin_pgm_params_.reset();
+    fin_clean_params_.reset();
+    for (uint32_t i = 0; i < kFx; ++i) fx_params_[i].reset(i);
+    cue_mono = false;
+    cue_dim = false;
+    av_delay_ms = 0.0f;
+    av_auto_sync = false;
+    reset_all_loudness();
+    edit([](RoutingPlan &p) {
+        for (auto &r : p.ch) r = ChanRoute{};
+        for (uint32_t fx = 0; fx < kFx; ++fx) {
+            p.bus[kBusFx0 + fx].to_pgm = true;
+            p.bus[kBusFx0 + fx].to_clean = false;
+        }
+    });
     return true;
 }
 
@@ -513,6 +592,19 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
     }
     automixer_.prepare(c.sample_rate);
     ducker_.prepare(c.sample_rate);
+    fin_pgm_.prepare(c.sample_rate);
+    fin_clean_.prepare(c.sample_rate);
+    r128_pgm_.prepare(c.sample_rate);
+    r128_clean_.prepare(c.sample_rate);
+    for (auto &fx : fx_dsp_) fx.prepare(c.sample_rate);
+    const uint32_t xfl = c.sample_rate >= 96000u ? 480u : 240u;
+    av_dly_pgm_.init(131072u, xfl);
+    av_dly_clean_.init(131072u, xfl);
+    av_eff_samples_.store(0u, std::memory_order_relaxed);
+    av_base_lat_ns_.store(0, std::memory_order_relaxed);
+    av_total_lat_ns_.store(0, std::memory_order_relaxed);
+    av_vid_lat_ns_.store(0, std::memory_order_relaxed);
+    av_sample_seq_ = 0u;
     hs_latched_b_.fill(false);
     hs_bad_samps_.fill(0u);
     hs_mix_.fill(0.0f);
@@ -558,6 +650,18 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
         if (!cl_.open(c.cl_slot)) { err = "CrossLink slot '" + c.cl_slot + "' could not be mapped"; return false; }
         update_routing();
     }
+    av_slot_active_ = resolved_av_shm_slot();
+    if (c.av_shm && av_shm_.open_slot(av_slot_active_.c_str(), true)) {
+        av::ChronoAvShmBlock *ab = av_shm_.block();
+        ab->sample_rate.store(c.sample_rate, std::memory_order_release);
+#if defined(_WIN32)
+        const uint32_t pid = static_cast<uint32_t>(GetCurrentProcessId());
+#else
+        const uint32_t pid = static_cast<uint32_t>(::getpid());
+#endif
+        ab->producer_pid.store(pid, std::memory_order_release);
+        ab->producer_heartbeat_ns.store(mono_ns(), std::memory_order_release);
+    }
     quit_ = false;
     running_ = true;
     disk_th_ = std::thread([this]() { disk_main(); });
@@ -598,6 +702,10 @@ void Engine::stop() {
     if (disk_th_.joinable()) disk_th_.join();
     cl_.idle();
     cl_.close();
+    if (av_shm_.is_open()) {
+        av_shm_.block()->producer_pid.store(0u, std::memory_order_release);
+        av_shm_.close();
+    }
     {
         std::lock_guard<std::mutex> g(route_m_);
         running_ = false;
@@ -1784,6 +1892,62 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
     auto out_of = [&](uint32_t b, uint32_t side) { return buf(accOut(b, side)); };
     auto zero_if_unused = [&](uint32_t b) { if (used[b] == 0u) { std::memset(buf(b), 0, n * sizeof(float)); used[b] = 1u; } };
 
+    /* 4 x Stereo Spatial FX Buses (fed from selected Aux 1..16; returns to Stems, PGM, Clean, Cue & Musician Aux/IEM) */
+    for (uint32_t fx = 0; fx < kFx; ++fx) {
+        const uint32_t b = kBusFx0 + fx;
+        BusParams &bp = *buses_[b];
+        const dsp::SpatialFxParams &fp = fx_params_[fx];
+        float *ol = out_of(b, 0), *orr = out_of(b, 1);
+        if (!fp.on.load(std::memory_order_relaxed)) {
+            std::memset(ol, 0, n * sizeof(float));
+            std::memset(orr, 0, n * sizeof(float));
+            bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
+            bp.ml.publish(0.0f, 0.0f, false);
+            bp.mr.publish(0.0f, 0.0f, false);
+            continue;
+        }
+        const uint32_t src_aux = fp.src_aux.load(std::memory_order_relaxed) % kAux;
+        zero_if_unused(kAccAux + src_aux);
+        const uint8_t dsrc = fp.duck_src.load(std::memory_order_relaxed);
+        const float ext_duck_gr = (dsrc >= 1u && dsrc <= dsp::kDuckBuses) ? ducker_.bus_gr_db(dsrc - 1u) : 0.0f;
+        fx_dsp_[fx].process(fp, buf(kAccAux + src_aux), ol, orr, n, ext_duck_gr);
+        cue_bus(b, ol, orr, false);
+        const bool unit = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
+        apply(ol, unit);
+        apply(orr, unit);
+        cue_bus(b, ol, orr, true);
+        meter2(bp, ol, orr);
+
+        const uint8_t to_st = fp.to_stem.load(std::memory_order_relaxed);
+        if (to_st >= 1u && to_st <= kStems) {
+            acc(accStem(to_st - 1u, 0, 0), ol, 1.0f, nullptr);
+            acc(accStem(to_st - 1u, 0, 1), orr, 1.0f, nullptr);
+        }
+        const BusRoute &q = P.bus[b];
+        const bool fx_xf = xf && bus_chg_[b] != 0u;
+        const BusRoute &qo = fx_xf ? PO.bus[b] : q;
+        auto send_fx = [&](const BusRoute &qq, const float *w) {
+            if (qq.to_pgm) { acc(accPgm(0, 0), ol, 1.0f, w); acc(accPgm(0, 1), orr, 1.0f, w); }
+            if (qq.to_clean) { acc(kAccClean, ol, 1.0f, w); acc(kAccClean + 1u, orr, 1.0f, w); }
+        };
+        if (fx_xf && (q.to_pgm != qo.to_pgm || q.to_clean != qo.to_clean)) {
+            send_fx(qo, wout_.data());
+            send_fx(q, win_.data());
+        } else {
+            send_fx(q, nullptr);
+        }
+        /* Musician Aux / IEM return sends (skip src_aux to prevent self-feedback) */
+        const uint16_t amask = fp.to_aux_mask.load(std::memory_order_relaxed);
+        if (amask != 0u) {
+            const float ag = 0.5f * db_to_gain(fp.to_aux_db.load(std::memory_order_relaxed));
+            for (uint32_t i = 0; i < n; ++i) out_r_[i] = (ol[i] + orr[i]) * ag;
+            for (uint32_t k = 0; k < kAux; ++k) {
+                if (k == src_aux || ((amask >> k) & 1u) == 0u) continue;
+                acc(kAccAux + k, out_r_.data(), 1.0f, nullptr);
+            }
+        }
+    }
+
     /* stems: level, then into the PGM partitions / Clean per their assignment */
     for (uint32_t s = 0; s < kStems; ++s) {
         const uint32_t b = kBusStem0 + s;
@@ -1873,6 +2037,9 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         }
         apply(pl, unit);
         apply(pr, unit);
+        /* v4.3 Broadcast Master Finalizer (4-Band LR4 + LUFS Target Assist + 4x True-Peak Lookahead Limiter) */
+        fin_pgm_.process_stereo(fin_pgm_params_, pl, pr, n);
+        r128_pgm_.process_stereo(pl, pr, n, r128_reset_pgm_.load(std::memory_order_relaxed));
         cue_bus(kBusPgm, pl, pr, true);
         master_l.publish(0.0f, 0.0f, false);
         {
@@ -1927,10 +2094,13 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         const bool unit = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
         apply(ol, unit);
         apply(orr, unit);
+        /* v4.3 Clean Feed Master Finalizer + ITU-R BS.1770-4 / EBU R128 + 4x True-Peak */
+        fin_clean_.process_stereo(fin_clean_params_, ol, orr, n);
+        r128_clean_.process_stereo(ol, orr, n, r128_reset_clean_.load(std::memory_order_relaxed));
         cue_bus(b, ol, orr, true);
         meter2(bp, ol, orr);
     }
-    /* Aux / IEM */
+    /* Aux / IEM (strictly zero A/V lip-sync delay for live musician monitoring) */
     for (uint32_t k = 0; k < kAux; ++k) {
         const uint32_t b = kBusAux0 + k;
         BusParams &bp = *buses_[b];
@@ -1943,7 +2113,7 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         cue_bus(b, o, nullptr, true);
         meter2(bp, o, nullptr);
     }
-    /* Cue: the cued signals, or PGM when nothing is cued */
+    /* Cue: cued signals, or pre-A/V-delay PGM (0 samples added A/V delay + Cue Mono Check & Cue Dim -20 dB) */
     {
         const uint32_t b = kBusCue;
         BusParams &bp = *buses_[b];
@@ -1955,10 +2125,107 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             std::memcpy(ol, out_of(kBusPgm, 0), n * sizeof(float));
             std::memcpy(orr, out_of(kBusPgm, 1), n * sizeof(float));
         }
-        const bool unit = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
+        if (cue_mono.load(std::memory_order_relaxed)) {
+            for (uint32_t i = 0; i < n; ++i) {
+                const float m = 0.5f * (ol[i] + orr[i]);
+                ol[i] = m;
+                orr[i] = m;
+            }
+        }
+        float cue_target = bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed));
+        if (cue_dim.load(std::memory_order_relaxed)) cue_target *= 0.10f; /* exact -20.0 dB engineering dim */
+        const bool unit = bus_gain(b, cue_target);
         apply(ol, unit);
         apply(orr, unit);
         meter2(bp, ol, orr);
+    }
+    /* v4.3 Master A/V Lip-Sync Delay (0..1000 ms on PGM & Clean ONLY) + BroadcastDAW_ChronoAV_v1 20-ch SHM Bridge */
+    {
+        const uint32_t lim_lat = fin_pgm_.latency_samples(fin_pgm_params_);
+        const int64_t base_ns = static_cast<int64_t>(std::llround(1e9 * static_cast<double>(lim_lat) / static_cast<double>(rt_rate_)));
+        const bool auto_sync = av_auto_sync.load(std::memory_order_relaxed);
+        int64_t vid_ns = 0;
+        if (av_shm_.is_open()) vid_ns = av_shm_.block()->video_pipeline_latency_ns.load(std::memory_order_acquire);
+
+        uint32_t want_av_samps = 0u;
+        if (auto_sync && vid_ns > 0) {
+            const int64_t need_ns = std::clamp<int64_t>(vid_ns - base_ns, 0, 1000000000LL);
+            want_av_samps = static_cast<uint32_t>(std::llround(static_cast<double>(need_ns) * static_cast<double>(rt_rate_) * 1e-9));
+            av_delay_ms.store(static_cast<float>(1000.0 * static_cast<double>(want_av_samps) / static_cast<double>(rt_rate_)), std::memory_order_relaxed);
+        } else {
+            const float req_ms = std::clamp(av_delay_ms.load(std::memory_order_relaxed), 0.0f, 1000.0f);
+            want_av_samps = static_cast<uint32_t>(std::llround(static_cast<double>(req_ms) * 0.001 * static_cast<double>(rt_rate_)));
+        }
+        const bool cold_snap = (rt_blocks_.load(std::memory_order_relaxed) == 0u);
+        av_dly_pgm_.process(out_of(kBusPgm, 0), out_of(kBusPgm, 1), n, want_av_samps, cold_snap);
+        av_dly_clean_.process(out_of(kBusClean, 0), out_of(kBusClean, 1), n, want_av_samps, cold_snap);
+
+        const uint32_t eff_samps = av_dly_pgm_.cur_dly;
+        const int64_t av_ns = static_cast<int64_t>(std::llround(1e9 * static_cast<double>(eff_samps) / static_cast<double>(rt_rate_)));
+        const int64_t tot_ns = base_ns + av_ns;
+        av_eff_samples_.store(eff_samps, std::memory_order_relaxed);
+        av_base_lat_ns_.store(base_ns, std::memory_order_relaxed);
+        av_total_lat_ns_.store(tot_ns, std::memory_order_relaxed);
+        av_vid_lat_ns_.store(vid_ns, std::memory_order_relaxed);
+
+        if (av_shm_.is_open()) {
+            av::ChronoAvShmBlock *ab = av_shm_.block();
+            const float *pgm_l = out_of(kBusPgm, 0), *pgm_r = out_of(kBusPgm, 1);
+            const float *cln_l = out_of(kBusClean, 0), *cln_r = out_of(kBusClean, 1);
+            const float *st_l[kStems], *st_r[kStems];
+            for (uint32_t s = 0; s < kStems; ++s) {
+                st_l[s] = out_of(kBusStem0 + s, 0);
+                st_r[s] = out_of(kBusStem0 + s, 1);
+            }
+            const uint64_t wp0 = ab->write_pos.load(std::memory_order_relaxed);
+            for (uint32_t i = 0; i < n; ++i) {
+                float *dst = ab->pcm[(wp0 + i) & (av::kChronoAvRingFrames - 1u)];
+                dst[0] = pgm_l[i];
+                dst[1] = pgm_r[i];
+                dst[2] = cln_l[i];
+                dst[3] = cln_r[i];
+                for (uint32_t s = 0; s < kStems; ++s) {
+                    dst[4u + s * 2u]      = st_l[s][i];
+                    dst[4u + s * 2u + 1u] = st_r[s][i];
+                }
+            }
+            ab->write_pos.store(wp0 + n, std::memory_order_release);
+            av_sample_seq_ += n;
+            const int64_t pts = (t_ns != 0) ? t_ns : mono_ns();
+            ab->producer_heartbeat_ns.store(pts, std::memory_order_relaxed);
+
+            const dsp::LoudnessSnapshot lp = r128_pgm_.snapshot();
+            const dsp::LoudnessSnapshot lc = r128_clean_.snapshot();
+            av::ChronoAvTelemetry tm{};
+            tm.sample_seq_64 = av_sample_seq_;
+            tm.audio_pts_ns = pts;
+            tm.base_audio_latency_ns = base_ns;
+            tm.av_delay_ns = av_ns;
+            tm.total_audio_latency_ns = tot_ns;
+            tm.av_delay_samples = eff_samps;
+            tm.sample_rate = rt_rate_;
+            tm.on_air = onair ? 1u : 0u;
+            tm.auto_lip_sync = auto_sync ? 1u : 0u;
+            tm.pgm_lufs_m = lp.momentary_lufs;
+            tm.pgm_lufs_s = lp.short_term_lufs;
+            tm.pgm_lufs_i = lp.integrated_lufs;
+            tm.pgm_lra_lu = lp.lra_lu;
+            tm.pgm_true_peak_dbtp = lp.true_peak_dbtp;
+            tm.pgm_max_true_peak_dbtp = lp.max_true_peak_dbtp;
+            tm.pgm_corr = lp.corr_lr;
+            tm.pgm_limiter_gr_db = fin_pgm_.limiter_gr_db();
+            tm.clean_lufs_m = lc.momentary_lufs;
+            tm.clean_lufs_s = lc.short_term_lufs;
+            tm.clean_lufs_i = lc.integrated_lufs;
+            tm.clean_lra_lu = lc.lra_lu;
+            tm.clean_true_peak_dbtp = lc.true_peak_dbtp;
+            tm.clean_max_true_peak_dbtp = lc.max_true_peak_dbtp;
+            tm.clean_corr = lc.corr_lr;
+            tm.clean_limiter_gr_db = fin_clean_.limiter_gr_db();
+            tm.target_lufs = fin_pgm_params_.target_lufs.load(std::memory_order_relaxed);
+            tm.ceiling_dbtp = fin_pgm_params_.ceiling_dbtp.load(std::memory_order_relaxed);
+            av::chrono_av_publish_telem(ab, tm);
+        }
     }
     /* bus outputs -> destinations (crossfaded when the destination changed) */
     for (uint32_t b = 0; b < kBusCount; ++b) {
@@ -2076,6 +2343,22 @@ EngineStatus Engine::status() const {
         std::lock_guard<std::mutex> g(rec_m_);
         s.rec = rec_status_;
     }
+    s.pgm_loudness = r128_pgm_.snapshot();
+    s.clean_loudness = r128_clean_.snapshot();
+    s.pgm_limiter_gr_db = fin_pgm_.limiter_gr_db();
+    s.clean_limiter_gr_db = fin_clean_.limiter_gr_db();
+    s.pgm_assist_db = fin_pgm_.assist_gain_db();
+    s.clean_assist_db = fin_clean_.assist_gain_db();
+    s.av_shm_open = av_shm_.is_open();
+    s.av_shm_slot = av_slot_active_;
+    s.av_delay_samples = av_eff_samples_.load(std::memory_order_relaxed);
+    s.av_delay_ms = c.sample_rate != 0u ? (1000.0 * static_cast<double>(s.av_delay_samples) / static_cast<double>(c.sample_rate))
+                                        : static_cast<double>(av_delay_ms.load(std::memory_order_relaxed));
+    s.total_audio_latency_ms = static_cast<double>(av_total_lat_ns_.load(std::memory_order_relaxed)) * 1e-6;
+    const int64_t vid_ns = av_vid_lat_ns_.load(std::memory_order_relaxed);
+    s.video_latency_ms = static_cast<double>(vid_ns) * 1e-6;
+    s.av_offset_ms = vid_ns > 0 ? (s.total_audio_latency_ms - s.video_latency_ms) : s.av_delay_ms;
+    s.av_auto_sync = av_auto_sync.load(std::memory_order_relaxed);
     return s;
 }
 

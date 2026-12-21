@@ -204,7 +204,7 @@ std::vector<uint32_t> DawUi::view_buses() const {
     if (view_ == View::Stems) for (uint32_t s = 0; s < kStems; ++s) v.push_back(kBusStem0 + s);
     if (view_ == View::Aux) for (uint32_t k = 0; k < kAux; ++k) v.push_back(kBusAux0 + k);
     if (view_ == View::MixMinus) for (uint32_t k = 0; k < kMixMinus; ++k) v.push_back(kBusMm0 + k);
-    if (view_ == View::Masters) v = { kBusPgm, kBusClean, kBusCue };
+    if (view_ == View::Masters) v = { kBusPgm, kBusClean, kBusCue, kBusFx0, kBusFx0 + 1u, kBusFx0 + 2u, kBusFx0 + 3u };
     return v;
 }
 
@@ -356,31 +356,33 @@ void DawUi::build() {
     add("cue.clear", "CLEAR CUE", Kind::Button, { px, by, pw, bh }, [this]() { e_.clear_cue(); say("cue cleared: Cue follows PGM"); },
         [this]() { return e_.cue_active(); });
 
-    /* ================= navigation row (DCA Spill + DSP Rack + Automix/Duck Matrix) ================= */
+    /* ================= navigation row (DCA Spill + DSP Rack + Automix/Duck + Mastering/FX/AV) ================= */
     const float ny = 100, nh = 22;
-    add("view.overview", "OVERVIEW 256", Kind::Segment, { 12, ny, 90, nh }, [this]() { set_view(View::Overview); }, [this]() { return view_ == View::Overview; });
-    add("bank.prev", "◀", Kind::Button, { 105, ny, 22, nh }, [this]() { set_view(View::Bank, (bank_ + kBanks - 1u) % kBanks); });
-    add("view.bank", "CH", Kind::Segment, { 129, ny, 82, nh }, [this]() { set_view(View::Bank, bank_); }, [this]() { return view_ == View::Bank; });
-    add("bank.next", "▶", Kind::Button, { 213, ny, 22, nh }, [this]() { set_view(View::Bank, (bank_ + 1u) % kBanks); });
+    add("view.overview", "OVERVIEW 256", Kind::Segment, { 12, ny, 88, nh }, [this]() { set_view(View::Overview); }, [this]() { return view_ == View::Overview; });
+    add("bank.prev", "◀", Kind::Button, { 102, ny, 20, nh }, [this]() { set_view(View::Bank, (bank_ + kBanks - 1u) % kBanks); });
+    add("view.bank", "CH", Kind::Segment, { 124, ny, 80, nh }, [this]() { set_view(View::Bank, bank_); }, [this]() { return view_ == View::Bank; });
+    add("bank.next", "▶", Kind::Button, { 206, ny, 20, nh }, [this]() { set_view(View::Bank, (bank_ + 1u) % kBanks); });
     for (uint32_t d = 0; d < kDca; ++d)
-        add("view.dca." + std::to_string(d + 1u), std::to_string(d + 1u), Kind::Segment, { 274 + d * 25.f, ny, 23, nh }, [this, d]() { set_view(View::Dca, d); },
+        add("view.dca." + std::to_string(d + 1u), std::to_string(d + 1u), Kind::Segment, { 262 + static_cast<float>(d) * 24.f, ny, 22, nh },
+            [this, d]() { set_view(View::Dca, d); },
             [this, d]() { return view_ == View::Dca && dca_sel_ == d; });
-    add("view.stems", "STEMS", Kind::Segment, { 678, ny, 54, nh }, [this]() { set_view(View::Stems); }, [this]() { return view_ == View::Stems; });
-    add("view.aux", "AUX/IEM", Kind::Segment, { 735, ny, 60, nh }, [this]() { set_view(View::Aux); }, [this]() { return view_ == View::Aux; });
-    add("view.mm", "N-1", Kind::Segment, { 798, ny, 40, nh }, [this]() { set_view(View::MixMinus); }, [this]() { return view_ == View::MixMinus; });
-    add("view.masters", "MASTERS", Kind::Segment, { 841, ny, 66, nh }, [this]() { set_view(View::Masters); }, [this]() { return view_ == View::Masters; });
-    add("view.dsp", "DSP RACK", Kind::Segment, { 910, ny, 72, nh }, [this]() { set_view(View::Dsp); }, [this]() { return view_ == View::Dsp; });
-    add("view.automix", "AUTOMIX/DUCK", Kind::Segment, { 985, ny, 96, nh }, [this]() { set_view(View::Automix); }, [this]() { return view_ == View::Automix; });
+    add("view.stems", "STEMS", Kind::Segment, { 650, ny, 48, nh }, [this]() { set_view(View::Stems); }, [this]() { return view_ == View::Stems; });
+    add("view.aux", "AUX/IEM", Kind::Segment, { 700, ny, 56, nh }, [this]() { set_view(View::Aux); }, [this]() { return view_ == View::Aux; });
+    add("view.mm", "N-1", Kind::Segment, { 758, ny, 34, nh }, [this]() { set_view(View::MixMinus); }, [this]() { return view_ == View::MixMinus; });
+    add("view.masters", "MASTERS", Kind::Segment, { 794, ny, 60, nh }, [this]() { set_view(View::Masters); }, [this]() { return view_ == View::Masters; });
+    add("view.dsp", "DSP RACK", Kind::Segment, { 856, ny, 66, nh }, [this]() { set_view(View::Dsp); }, [this]() { return view_ == View::Dsp; });
+    add("view.automix", "AUTOMIX/DUCK", Kind::Segment, { 924, ny, 88, nh }, [this]() { set_view(View::Automix); }, [this]() { return view_ == View::Automix; });
+    add("view.mastering", "MASTER & FX", Kind::Segment, { 1014, ny, 84, nh }, [this]() { set_view(View::Mastering); }, [this]() { return view_ == View::Mastering; });
     if (view_ == View::Bank || view_ == View::Dca) {
-        add("auxsel.minus", "◀", Kind::Button, { 1086, ny, 20, nh }, [this]() { aux_sel_ = (aux_sel_ + kAux - 1u) % kAux; ++view_epoch_; });
-        add("auxsel.plus", "▶", Kind::Button, { 1156, ny, 20, nh }, [this]() { aux_sel_ = (aux_sel_ + 1u) % kAux; ++view_epoch_; });
+        add("auxsel.minus", "◀", Kind::Button, { 1102, ny, 18, nh }, [this]() { aux_sel_ = (aux_sel_ + kAux - 1u) % kAux; ++view_epoch_; });
+        add("auxsel.plus", "▶", Kind::Button, { 1168, ny, 18, nh }, [this]() { aux_sel_ = (aux_sel_ + 1u) % kAux; ++view_epoch_; });
     }
     if (view_ == View::Dca) {
         DcaParams *d = &e_.dca(dca_sel_);
-        add("dca.minus", "−", Kind::Button, { 1182, ny, 22, nh }, [this, d]() { fader_step(d->level_db, false); e_.touch(); });
-        add("dca.zero", "0 dB", Kind::Button, { 1206, ny, 36, nh }, [this, d]() { d->level_db = 0.0f; e_.touch(); });
-        add("dca.plus", "+", Kind::Button, { 1244, ny, 22, nh }, [this, d]() { fader_step(d->level_db, true); e_.touch(); });
-        add("dca.mute", "MUTE", Kind::Toggle, { 1268, ny, 44, nh }, [this, d]() { d->mute = !d->mute.load(); e_.touch(); }, [d]() { return d->mute.load(); });
+        add("dca.minus", "−", Kind::Button, { 1190, ny, 20, nh }, [this, d]() { fader_step(d->level_db, false); e_.touch(); });
+        add("dca.zero", "0 dB", Kind::Button, { 1212, ny, 34, nh }, [this, d]() { d->level_db = 0.0f; e_.touch(); });
+        add("dca.plus", "+", Kind::Button, { 1248, ny, 20, nh }, [this, d]() { fader_step(d->level_db, true); e_.touch(); });
+        add("dca.mute", "MUTE", Kind::Toggle, { 1270, ny, 42, nh }, [this, d]() { d->mute = !d->mute.load(); e_.touch(); }, [d]() { return d->mute.load(); });
     }
 
     /* ================= main area ================= */
@@ -404,6 +406,8 @@ void DawUi::build() {
         build_dsp_inspector(mx0, mw);
     } else if (view_ == View::Automix) {
         build_automix_matrix(mx0, mw);
+    } else if (view_ == View::Mastering) {
+        build_mastering_view(mx0, mw);
     } else {
         const std::vector<uint32_t> buses = view_buses();
         const float sw = mw / static_cast<float>(std::max<size_t>(buses.size(), 8u));
@@ -1017,6 +1021,171 @@ void DawUi::build_automix_matrix(float mx0, float mw) {
     }
 }
 
+void DawUi::build_mastering_view(float mx0, float mw) {
+    auto add_pm = [&](const std::string &base, float x, float y, std::atomic<float> &a, float step, float lo, float hi) {
+        std::atomic<float> *pa = &a;
+        add(base + ".minus", "−", Kind::Button, { x, y, 22, 19 }, [this, pa, step, lo, hi]() { bump(*pa, -step, lo, hi); e_.touch(); });
+        add(base + ".plus", "+", Kind::Button, { x + 24, y, 22, 19 }, [this, pa, step, lo, hi]() { bump(*pa, step, lo, hi); e_.touch(); });
+    };
+
+    const float top_y = kStripTop + 4.0f;
+    /* Top Selector Row: PGM vs Clean Feed + 4 Platform Presets + Reset Integrated + Cue Mono / Cue Dim */
+    add("mast.feed.pgm", "PGM MASTER", Kind::Segment, { mx0, top_y, 108, 22 }, [this]() {
+        mast_clean_mode_ = false;
+        ++view_epoch_;
+        build();
+    }, [this]() { return !mast_clean_mode_; });
+    add("mast.feed.clean", "CLEAN FEED (M&E)", Kind::Segment, { mx0 + 110, top_y, 128, 22 }, [this]() {
+        mast_clean_mode_ = true;
+        ++view_epoch_;
+        build();
+    }, [this]() { return mast_clean_mode_; });
+
+    dsp::MasterFinalizerParams *fp = &e_.finalizer_params(mast_clean_mode_);
+    static const char *const kPNames[4] = { "Stream -14/-1", "EBU TV -23/-1", "ATSC -24/-2", "Podcast -16/-1" };
+    for (uint32_t i = 0; i < 4u; ++i) {
+        add("mast.preset." + std::to_string(i), kPNames[i], Kind::Segment,
+            { mx0 + 248.0f + static_cast<float>(i) * 116.0f, top_y, 112, 22 },
+            [this, fp, i]() {
+                fp->apply_preset(static_cast<dsp::LoudnessPreset>(i));
+                e_.touch();
+            },
+            [fp, i]() { return fp->preset.load(std::memory_order_relaxed) == i; });
+    }
+    add("mast.r128.reset", "RESET INT / TP", Kind::Button, { mx0 + 718.0f, top_y, 112, 22 }, [this]() {
+        e_.reset_loudness_integrated(mast_clean_mode_);
+        say(mast_clean_mode_ ? "Clean Feed Integrated / LRA / Max TP reset" : "PGM Integrated / LRA / Max TP reset");
+    });
+    add("mast.cue.mono", "CUE MONO", Kind::Toggle, { mx0 + mw - 210.0f, top_y, 96, 22 }, [this]() {
+        e_.cue_mono = !e_.cue_mono.load();
+        e_.touch();
+    }, [this]() { return e_.cue_mono.load(); });
+    add("mast.cue.dim", "CUE DIM -20dB", Kind::Toggle, { mx0 + mw - 110.0f, top_y, 110, 22 }, [this]() {
+        e_.cue_dim = !e_.cue_dim.load();
+        e_.touch();
+    }, [this]() { return e_.cue_dim.load(); });
+
+    /* Right-Top Panel: 4-Band Phase-Coherent LR4 Finalizer + LUFS Assist + 4x True-Peak Brickwall Limiter */
+    const float left_w = 510.0f;
+    const float fx0 = mx0 + left_w + 10.0f;
+    const float fw = mw - left_w - 10.0f;
+    const float py = top_y + 30.0f;
+
+    add("mast.mb.on", "4-BAND LR4", Kind::Toggle, { fx0 + 8, py + 6, 98, 22 },
+        [this, fp]() { fp->multiband_on = !fp->multiband_on.load(); e_.touch(); },
+        [fp]() { return fp->multiband_on.load(); });
+    add_pm("mast.xover.0", fx0 + 184, py + 7, fp->xover_hz[0], 10.0f, 35.0f, 600.0f);
+    add_pm("mast.xover.1", fx0 + 318, py + 7, fp->xover_hz[1], 100.0f, 300.0f, 4500.0f);
+    add_pm("mast.xover.2", fx0 + 456, py + 7, fp->xover_hz[2], 250.0f, 2000.0f, 16000.0f);
+
+    static const char *const kBNames[4] = { "LOW", "LO-MID", "HI-MID", "AIR" };
+    const float bw = (fw - 28.0f) / 4.0f;
+    const float by0 = py + 34.0f;
+    for (uint32_t b = 0; b < dsp::kFinalizerBands; ++b) {
+        const float bx = fx0 + 8.0f + static_cast<float>(b) * (bw + 4.0f);
+        dsp::FinalizerBandParams *bp = &fp->bands[b];
+        const std::string s = std::to_string(b);
+        add("mast.band.on." + s, kBNames[b], Kind::Toggle, { bx + 4, by0 + 4, 72, 20 },
+            [this, bp]() { bp->comp_on = !bp->comp_on.load(); e_.touch(); },
+            [bp]() { return bp->comp_on.load(); });
+        add_pm("mast.band.thr." + s, bx + bw - 52.0f, by0 + 30.0f, bp->thresh_db, 1.5f, -48.0f, 0.0f);
+        add_pm("mast.band.rat." + s, bx + bw - 52.0f, by0 + 52.0f, bp->ratio,     0.5f, 1.0f, 10.0f);
+        add_pm("mast.band.mk." + s,  bx + bw - 52.0f, by0 + 74.0f, bp->makeup_db, 1.0f, -12.0f, 12.0f);
+    }
+
+    /* LUFS Target Assist + 4x True-Peak Lookahead Brickwall Limiter row */
+    const float ly = by0 + 106.0f;
+    add("mast.assist.on", "LUFS ASSIST", Kind::Toggle, { fx0 + 8, ly + 6, 102, 22 },
+        [this, fp]() { fp->lufs_assist_on = !fp->lufs_assist_on.load(); e_.touch(); },
+        [fp]() { return fp->lufs_assist_on.load(); });
+    add_pm("mast.target", fx0 + 210, ly + 7, fp->target_lufs, 1.0f, -36.0f, -6.0f);
+
+    add("mast.lim.on", "4x TP LIMITER", Kind::Toggle, { fx0 + 272, ly + 6, 114, 22 },
+        [this, fp]() { fp->limiter_on = !fp->limiter_on.load(); e_.touch(); },
+        [fp]() { return fp->limiter_on.load(); });
+    add_pm("mast.lim.ceil",  fx0 + 492, ly + 7,  fp->ceiling_dbtp,       0.2f, -6.0f, -0.1f);
+    add_pm("mast.lim.drive", fx0 + 210, ly + 32, fp->limiter_drive_db,   1.0f, -12.0f, 18.0f);
+    add_pm("mast.lim.rel",   fx0 + 492, ly + 32, fp->limiter_release_ms, 20.0f, 20.0f, 500.0f);
+
+    /* ChronoAnchor A/V Master Lip-Sync & BroadcastDAW_ChronoAV_v1 SHM Panel */
+    const float avy = ly + 64.0f;
+    add("mast.av.auto", "AUTO LIP-SYNC (SHM)", Kind::Toggle, { fx0 + 8, avy + 6, 152, 22 }, [this]() {
+        e_.av_auto_sync = !e_.av_auto_sync.load();
+        e_.touch();
+    }, [this]() { return e_.av_auto_sync.load(); });
+    add_pm("mast.av.dly", fx0 + 296, avy + 7, e_.av_delay_ms, 5.0f, 0.0f, 1000.0f);
+    add("mast.av.zero", "0 ms", Kind::Button, { fx0 + 346, avy + 6, 48, 21 }, [this]() {
+        e_.av_delay_ms = 0.0f;
+        e_.touch();
+    });
+
+    /* Bottom Full-Width Rack: 4 x Stereo Spatial FX Buses (Plate / Hall / Room / Tap-Tempo Delay + Tail Ducking) */
+    const float fxy = py + 296.0f;
+    const float fxcw = (mw - 24.0f) / static_cast<float>(kFx);
+    for (uint32_t i = 0; i < kFx; ++i) {
+        const float x = mx0 + static_cast<float>(i) * (fxcw + 8.0f);
+        dsp::SpatialFxParams *fxp = &e_.fx_params(i);
+        BusParams *fbp = &e_.bus(kBusFx0 + i);
+        const std::string s = std::to_string(i);
+
+        add("fx.on." + s, "FX " + std::to_string(i + 1u), Kind::Toggle, { x + 6, fxy + 6, 56, 22 },
+            [this, fxp]() { fxp->on = !fxp->on.load(); e_.touch(); },
+            [fxp]() { return fxp->on.load(); });
+        add("fx.type." + s, "TYPE", Kind::Button, { x + 66, fxy + 6, 134, 22 }, [this, fxp]() {
+            fxp->type = static_cast<uint8_t>((fxp->type.load() + 1u) % 4u);
+            e_.touch();
+        });
+        add("fx.src." + s, "AUX", Kind::Button, { x + 204, fxy + 6, fxcw - 210.0f, 22 }, [this, fxp]() {
+            fxp->src_aux = static_cast<uint8_t>((fxp->src_aux.load() + 1u) % kAux);
+            e_.touch();
+        });
+
+        /* Routing switches: -> PGM, -> CLEAN, -> STEM, -> IEM 1 */
+        add("fx.pgm." + s, "→PGM", Kind::Toggle, { x + 6, fxy + 32, 58, 20 }, [this, i]() {
+            const BusRoute br = e_.bus_route(kBusFx0 + i);
+            e_.set_fx_assign(i, !br.to_pgm, br.to_clean);
+        }, [this, i]() { return plan_.bus[kBusFx0 + i].to_pgm; });
+        add("fx.clean." + s, "→CLN", Kind::Toggle, { x + 66, fxy + 32, 58, 20 }, [this, i]() {
+            const BusRoute br = e_.bus_route(kBusFx0 + i);
+            e_.set_fx_assign(i, br.to_pgm, !br.to_clean);
+        }, [this, i]() { return plan_.bus[kBusFx0 + i].to_clean; });
+        add("fx.stem." + s, "STEM —", Kind::Button, { x + 126, fxy + 32, 92, 20 }, [this, fxp]() {
+            fxp->to_stem = static_cast<uint8_t>((fxp->to_stem.load() + 1u) % (kStems + 1u));
+            e_.touch();
+        });
+        add("fx.iem." + s, "→IEM1", Kind::Toggle, { x + 220, fxy + 32, fxcw - 226.0f, 20 }, [this, fxp]() {
+            fxp->to_aux_mask = static_cast<uint16_t>(fxp->to_aux_mask.load() ^ 1u);
+            e_.touch();
+        }, [fxp]() { return (fxp->to_aux_mask.load() & 1u) != 0u; });
+
+        const float rx = x + fxcw - 54.0f;
+        add_pm("fx.lvl." + s, rx, fxy + 58,  fbp->level_db,     1.5f, -60.0f, 12.0f);
+        add_pm("fx.pre." + s, rx, fxy + 80,  fxp->predelay_ms,  4.0f, 0.0f, 120.0f);
+        add_pm("fx.dec." + s, rx, fxy + 102, fxp->decay_rt60_s, 0.2f, 0.3f, 6.0f);
+        add_pm("fx.dmp." + s, rx, fxy + 124, fxp->hf_damp,      0.08f, 0.05f, 0.92f);
+        add_pm("fx.bpm." + s, rx, fxy + 146, fxp->bpm,          5.0f, 40.0f, 240.0f);
+        add("fx.sub." + s, "1/8D", Kind::Button, { x + 6, fxy + 168, 62, 20 }, [this, fxp]() {
+            fxp->subdiv = static_cast<uint8_t>((fxp->subdiv.load() + 1u) % 4u);
+            e_.touch();
+        });
+        add("fx.pp." + s, "PING-PONG", Kind::Toggle, { x + 72, fxy + 168, 92, 20 }, [this, fxp]() {
+            fxp->ping_pong = !fxp->ping_pong.load();
+            e_.touch();
+        }, [fxp]() { return fxp->ping_pong.load(); });
+        add_pm("fx.fb." + s, rx, fxy + 168, fxp->feedback, 0.06f, 0.0f, 0.88f);
+
+        /* Built-in FX Tail Auto-Ducking controls */
+        add("fx.duck.on." + s, "TAIL DUCK", Kind::Toggle, { x + 6, fxy + 194, 86, 20 },
+            [this, fxp]() { fxp->duck_on = !fxp->duck_on.load(); e_.touch(); },
+            [fxp]() { return fxp->duck_on.load(); });
+        add("fx.duck.src." + s, "Key:Dry", Kind::Button, { x + 96, fxy + 194, 82, 20 }, [this, fxp]() {
+            fxp->duck_src = static_cast<uint8_t>((fxp->duck_src.load() + 1u) % (dsp::kDuckBuses + 1u));
+            e_.touch();
+        });
+        add_pm("fx.duck.dep." + s, rx, fxy + 194, fxp->duck_depth_db, 2.0f, -18.0f, 0.0f);
+    }
+}
+
 bool DawUi::click(float x, float y) {
     for (auto it = controls_.rbegin(); it != controls_.rend(); ++it) {
         if (it->rect.contains(x, y)) {
@@ -1117,6 +1286,7 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put(eq_band_);
     putb(dsp_bus_mode_);
     put(dsp_bus_idx_);
+    putb(mast_clean_mode_);
     put(dsp_clip_gen_);
     put_str(focus_);
     put(node_mode_);
@@ -1268,6 +1438,60 @@ std::string DawUi::fingerprint(bool with_epochs) const {
         putf(dp.hold_ms.load(std::memory_order_relaxed));
         putf(dp.release_ms.load(std::memory_order_relaxed));
     }
+    /* v4.3 Mastering, R128, Cue Monitor, 4x Spatial FX & ChronoAnchor A/V Sync */
+    putb(e_.cue_mono.load(std::memory_order_relaxed));
+    putb(e_.cue_dim.load(std::memory_order_relaxed));
+    putf(e_.av_delay_ms.load(std::memory_order_relaxed));
+    putb(e_.av_auto_sync.load(std::memory_order_relaxed));
+    put(e_.loudness_reset_gen(false));
+    put(e_.loudness_reset_gen(true));
+    for (int cf = 0; cf < 2; ++cf) {
+        const auto &fp = e_.finalizer_params(cf != 0);
+        putb(fp.multiband_on.load(std::memory_order_relaxed));
+        for (int xk = 0; xk < 3; ++xk) putf(fp.xover_hz[xk].load(std::memory_order_relaxed));
+        for (uint32_t fb = 0; fb < dsp::kFinalizerBands; ++fb) {
+            const auto &bd = fp.bands[fb];
+            putb(bd.comp_on.load(std::memory_order_relaxed));
+            putf(bd.thresh_db.load(std::memory_order_relaxed));
+            putf(bd.ratio.load(std::memory_order_relaxed));
+            putf(bd.attack_ms.load(std::memory_order_relaxed));
+            putf(bd.release_ms.load(std::memory_order_relaxed));
+            putf(bd.makeup_db.load(std::memory_order_relaxed));
+        }
+        putb(fp.lufs_assist_on.load(std::memory_order_relaxed));
+        putf(fp.target_lufs.load(std::memory_order_relaxed));
+        putb(fp.limiter_on.load(std::memory_order_relaxed));
+        putf(fp.ceiling_dbtp.load(std::memory_order_relaxed));
+        putf(fp.limiter_drive_db.load(std::memory_order_relaxed));
+        putf(fp.limiter_release_ms.load(std::memory_order_relaxed));
+        put(fp.preset.load(std::memory_order_relaxed));
+    }
+    for (uint32_t fx = 0; fx < kFx; ++fx) {
+        const auto &fxp = e_.fx_params(fx);
+        putb(fxp.on.load(std::memory_order_relaxed));
+        put(fxp.type.load(std::memory_order_relaxed));
+        put(fxp.src_aux.load(std::memory_order_relaxed));
+        putf(fxp.predelay_ms.load(std::memory_order_relaxed));
+        putf(fxp.decay_rt60_s.load(std::memory_order_relaxed));
+        putf(fxp.size.load(std::memory_order_relaxed));
+        putf(fxp.diffusion.load(std::memory_order_relaxed));
+        putf(fxp.hf_damp.load(std::memory_order_relaxed));
+        putf(fxp.lf_damp.load(std::memory_order_relaxed));
+        putf(fxp.low_cut_hz.load(std::memory_order_relaxed));
+        putf(fxp.high_cut_hz.load(std::memory_order_relaxed));
+        putf(fxp.bpm.load(std::memory_order_relaxed));
+        put(fxp.subdiv.load(std::memory_order_relaxed));
+        putb(fxp.ping_pong.load(std::memory_order_relaxed));
+        putf(fxp.feedback.load(std::memory_order_relaxed));
+        putb(fxp.duck_on.load(std::memory_order_relaxed));
+        put(fxp.duck_src.load(std::memory_order_relaxed));
+        putf(fxp.duck_thresh_db.load(std::memory_order_relaxed));
+        putf(fxp.duck_depth_db.load(std::memory_order_relaxed));
+        putf(fxp.duck_release_ms.load(std::memory_order_relaxed));
+        put(fxp.to_stem.load(std::memory_order_relaxed));
+        put(fxp.to_aux_mask.load(std::memory_order_relaxed));
+        putf(fxp.to_aux_db.load(std::memory_order_relaxed));
+    }
     return out;
 }
 
@@ -1372,6 +1596,18 @@ void DawUi::draw_control(Canvas &c, const Control &k) {
         label = r == 0u ? "—" : (r == 1u ? "K" : "T");
     } else if (starts(id, "duck.stem.bus.")) {
         label = "D" + std::to_string(e_.bus(kBusStem0 + id_num(id, 14)).duck_bus.load() + 1u);
+    } else if (starts(id, "fx.type.")) {
+        label = dsp::fx_type_name(static_cast<dsp::FxType>(e_.fx_params(id_num(id, 8)).type.load()));
+    } else if (starts(id, "fx.src.")) {
+        label = "IN: AUX " + std::to_string(e_.fx_params(id_num(id, 7)).src_aux.load() + 1u);
+    } else if (starts(id, "fx.stem.")) {
+        const uint8_t st = e_.fx_params(id_num(id, 8)).to_stem.load();
+        label = st == 0u ? "STEM —" : ("→" + std::string(kStemNames[st - 1u]));
+    } else if (starts(id, "fx.sub.")) {
+        label = dsp::delay_subdiv_name(static_cast<dsp::DelaySubdiv>(e_.fx_params(id_num(id, 7)).subdiv.load()));
+    } else if (starts(id, "fx.duck.src.")) {
+        const uint8_t ds = e_.fx_params(id_num(id, 12)).duck_src.load();
+        label = ds == 0u ? "Key: Dry" : ("Key: DUCK " + std::to_string(ds));
     }
     if (id == "onair" && on) {
         /* the ON AIR lamp: solid red, white text */
@@ -1393,44 +1629,59 @@ void DawUi::draw_hud(Canvas &c) {
     c.text({ 214, 36, 162, 16 }, std::string(ts) + (st_.running ? "" : " · engine off"), Font::Small, st_.transport == TransportState::Recording ? kRed : kDim);
     c.text({ 742, 12, 48, 40 }, std::to_string(session_.block), Font::Mono, kText, Align::Center);
     /* CrossLink Link Pill (60 Hz) */
-    /* CrossLink Link Pill (60 Hz) + Live Broadcast Disk Remaining & Hot-Spare Monitor */
-    const float hud_span = std::max(280.0f, w_ - 246.0f - 964.0f);
-    const float disk_w = 166.0f;
-    const Rect pill{ 964.0f, 10.0f, hud_span - disk_w - 6.0f, 44.0f };
+    /* CrossLink Link Pill (60 Hz) + Live EBU R128 / True-Peak / A/V Sync Radar + Disk Remaining Monitor */
+    const float hud_span = std::max(388.0f, w_ - 246.0f - 962.0f);
+    const float r128_w = 138.0f;
+    const float disk_w = 118.0f;
+    const Rect pill{ 962.0f, 10.0f, std::max(120.0f, hud_span - r128_w - disk_w - 10.0f), 44.0f };
     const Color pc = st_.cl_open ? pill_color(st_.link.engine_state) : kDim;
     c.fill(pill, kMeterBg);
     c.fill({ pill.x, pill.y, 8, pill.h }, pc);
     c.stroke(pill, pc, 1.5f);
-    c.text({ pill.x + 14, pill.y + 2, pill.w - 18, 20 }, std::string("CrossLink  ") + link_state_label(st_.cl_open ? st_.link.engine_state : CL_LINK_OFFLINE), Font::Bold, pc);
+    c.text({ pill.x + 12, pill.y + 2, pill.w - 16, 20 }, std::string("CrossLink ") + link_state_label(st_.cl_open ? st_.link.engine_state : CL_LINK_OFFLINE), Font::Bold, pc);
     std::string sub = pill_text();
     const size_t k = sub.find("  ·  ");
     sub = k == std::string::npos ? std::string("slot ") + st_.cl_slot : sub.substr(k + 5);
-    c.text({ pill.x + 14, pill.y + 22, pill.w - 18, 18 }, sub, Font::Mono, kText);
+    c.text({ pill.x + 12, pill.y + 22, pill.w - 16, 18 }, sub, Font::Mono, kText);
+
+    /* Live ITU-R BS.1770-4 / EBU R128 (LUFS-S / I · dBTP) & ChronoAnchor A/V Δ ms Radar Badge */
+    const Rect lpill{ pill.x + pill.w + 5.0f, 10.0f, r128_w, 44.0f };
+    const dsp::LoudnessSnapshot &ls = st_.pgm_loudness;
+    const float ceil_tp = e_.finalizer_params(false).ceiling_dbtp.load(std::memory_order_relaxed);
+    const bool tp_over = (ls.true_peak_dbtp > ceil_tp + 0.05f) || (ls.max_true_peak_dbtp > ceil_tp + 0.05f);
+    const bool tp_hot = !tp_over && (ls.true_peak_dbtp > ceil_tp - 0.35f);
+    const Color lc = tp_over ? kRed : (tp_hot ? kAmber : kAccent);
+    c.fill(lpill, kMeterBg);
+    c.fill({ lpill.x, lpill.y, 5, lpill.h }, lc);
+    c.stroke(lpill, lc, 1.5f);
+    const std::string s_txt = ls.short_term_lufs <= -99.0f ? "--.-" : f1("%.1f", ls.short_term_lufs);
+    const std::string i_txt = ls.integrated_lufs <= -99.0f ? "--.-" : f1("%.1f", ls.integrated_lufs);
+    const std::string tp_txt = ls.true_peak_dbtp <= -99.0f ? "--.-" : f1("%+.1f", ls.true_peak_dbtp);
+    c.text({ lpill.x + 8, lpill.y + 3, lpill.w - 10, 18 }, "S " + s_txt + " I " + i_txt + " LU", Font::Bold, lc);
+    c.text({ lpill.x + 8, lpill.y + 23, lpill.w - 10, 18 }, "TP " + tp_txt + f1(" · AV%+.0fms", st_.av_offset_ms), Font::Mono, tp_over ? kRed : kText);
 
     /* Disk Free GiB & Remaining Recording Time HH:MM:SS Badge (Yellow < 10 min, Red < 2 min) */
-    const Rect dpill{ pill.x + pill.w + 6.0f, 10.0f, disk_w, 44.0f };
+    const Rect dpill{ lpill.x + lpill.w + 5.0f, 10.0f, disk_w, 44.0f };
     const RecorderStatus &rs = st_.rec;
     const Color dc = (rs.disk_warn == 2u || st_.failover_alerts > 0u) ? kRed : (rs.disk_warn == 1u ? kAmber : kGreen);
     c.fill(dpill, kMeterBg);
-    c.fill({ dpill.x, dpill.y, 6, dpill.h }, dc);
+    c.fill({ dpill.x, dpill.y, 5, dpill.h }, dc);
     c.stroke(dpill, dc, 1.5f);
     const double gib = static_cast<double>(rs.disk_free_bytes) / (1024.0 * 1024.0 * 1024.0);
-    std::string dline1 = f1("DISK %.1f GiB", gib);
-    if (st_.failover_alerts > 0u) dline1 += " · SPARE!";
-    else if (rs.disk_warn == 2u) dline1 += " · <2m!";
-    else if (rs.disk_warn == 1u) dline1 += " · <10m";
-    c.text({ dpill.x + 10, dpill.y + 3, dpill.w - 14, 18 }, dline1, Font::Bold, dc);
-    const std::string dline2 = rs.channels > 0u
-        ? ("REM " + hms(rs.disk_rem_sec) + " (" + std::to_string(rs.channels) + "ch)")
-        : std::string("REM --:--:-- (0 arm)");
-    c.text({ dpill.x + 10, dpill.y + 23, dpill.w - 14, 18 }, dline2, Font::Mono, kText);
+    std::string dline1 = f1("DSK %.1fG", gib);
+    if (st_.failover_alerts > 0u) dline1 += " SPR!";
+    else if (rs.disk_warn == 2u) dline1 += " <2m!";
+    else if (rs.disk_warn == 1u) dline1 += " <10m";
+    c.text({ dpill.x + 8, dpill.y + 3, dpill.w - 10, 18 }, dline1, Font::Bold, dc);
+    const std::string dline2 = rs.channels > 0u ? ("R " + hms(rs.disk_rem_sec)) : std::string("REM --:--:--");
+    c.text({ dpill.x + 8, dpill.y + 23, dpill.w - 10, 18 }, dline2, Font::Mono, kText);
 
     /* row 2 / navigation labels */
     c.text({ 438, 70, 82, 24 }, "CL IN→CH", Font::Small, kDim, Align::Right);
     c.text({ 694, 70, 76, 24 }, "CH→CL OUT", Font::Small, kDim, Align::Right);
-    c.text({ 240, 100, 32, 22 }, "DCA", Font::Small, kDim, Align::Right);
+    c.text({ 228, 100, 32, 22 }, "DCA", Font::Small, kDim, Align::Right);
     if (view_ == View::Bank || view_ == View::Dca)
-        c.text({ 1108, 100, 46, 22 }, "AUX " + std::to_string(aux_sel_ + 1u), Font::Bold, kText, Align::Center);
+        c.text({ 1122, 100, 44, 22 }, "AUX " + std::to_string(aux_sel_ + 1u), Font::Bold, kText, Align::Center);
     if (view_ == View::Dca)
         c.text({ 1314, 100, 46, 22 }, db_text(e_.dca(dca_sel_).level_db.load()), Font::Mono, kAccent);
 }
@@ -1732,6 +1983,184 @@ void DawUi::draw_automix_matrix(Canvas &c) {
     }
 }
 
+void DawUi::draw_mastering_view(Canvas &c) {
+    const float mx0 = 12.0f, mw = w_ - 252.0f - mx0;
+    const float top_y = kStripTop + 4.0f;
+    const float left_w = 510.0f;
+    const float fx0 = mx0 + left_w + 10.0f;
+    const float fw = mw - left_w - 10.0f;
+    const float py = top_y + 30.0f;
+
+    const dsp::LoudnessSnapshot &ls = mast_clean_mode_ ? st_.clean_loudness : st_.pgm_loudness;
+    const dsp::MasterFinalizerParams &fp = e_.finalizer_params(mast_clean_mode_);
+    const dsp::MasterFinalizer &fdsp = e_.finalizer_dsp(mast_clean_mode_);
+    const float target_lufs = fp.target_lufs.load(std::memory_order_relaxed);
+    const float ceil_tp = fp.ceiling_dbtp.load(std::memory_order_relaxed);
+
+    /* ---------------- Left Panel: ITU-R BS.1770-4 / EBU R128 + 4x True-Peak + 5-Min History + Phase ---------------- */
+    const Rect lbox{ mx0, py, left_w, 286.0f };
+    c.fill(lbox, kPanel);
+    c.stroke(lbox, kLine);
+    c.text({ lbox.x + 10, lbox.y + 6, lbox.w - 20, 18 },
+           std::string("ITU-R BS.1770-4 / EBU R128  ·  ") + (mast_clean_mode_ ? "CLEAN FEED (M&E)" : "PROGRAM MASTER (PGM)"),
+           Font::Bold, kText);
+
+    /* 4 Vertical Bar Meters: M, S, I, dBTP (-60 .. +3 scale) */
+    auto norm60 = [](float db) { return std::clamp((db + 60.0f) / 63.0f, 0.0f, 1.0f); };
+    const float vals[4] = { ls.momentary_lufs, ls.short_term_lufs, ls.integrated_lufs, ls.true_peak_dbtp };
+    const char *mnames[4] = { "M 400ms", "S 3.0s", "INT", "4x TP" };
+    for (int m = 0; m < 4; ++m) {
+        const float bx = lbox.x + 14.0f + static_cast<float>(m) * 44.0f;
+        const Rect br{ bx, lbox.y + 30.0f, 30.0f, 152.0f };
+        c.fill(br, kMeterBg);
+        const float nv = norm60(vals[m]);
+        const bool over = (m == 3) ? (vals[m] > ceil_tp + 0.05f) : (vals[m] > target_lufs + 1.5f);
+        const Color mc = over ? kRed : (m == 3 ? kYellow : kGreen);
+        c.fill({ br.x, br.y + br.h * (1.0f - nv), br.w, br.h * nv }, mc);
+        /* Target / Ceiling marker tick */
+        const float ref_n = norm60(m == 3 ? ceil_tp : target_lufs);
+        const float ry = br.y + br.h * (1.0f - ref_n);
+        c.line(br.x, ry, br.x + br.w, ry, kAccent, 2.0f);
+        c.stroke(br, kLine);
+        c.text({ bx - 5, br.y + br.h + 3, 40, 14 }, mnames[m], Font::Small, kDim, Align::Center);
+        const std::string vtxt = vals[m] <= -99.0f ? "--.-" : f1("%.1f", vals[m]);
+        c.text({ bx - 6, br.y + br.h + 17, 42, 16 }, vtxt, Font::Mono, over ? kRed : kText, Align::Center);
+    }
+
+    /* Numeric Readouts (LRA, Delta Target LU, Max True-Peak Hold) + 5-Min Short-Term History Plot */
+    const float delta_lu = ls.integrated_lufs <= -99.0f ? 0.0f : (ls.integrated_lufs - target_lufs);
+    c.text({ lbox.x + 196, lbox.y + 28, 304, 18 },
+           f1("LRA %.1f LU", ls.lra_lu) + "  ·  " +
+           (ls.integrated_lufs <= -99.0f ? std::string("Δ --.- LU") : f1("Δ %+.1f LU", delta_lu)) + "  ·  " +
+           (ls.max_true_peak_dbtp <= -99.0f ? std::string("MaxTP --.-") : f1("MaxTP %+.2f", ls.max_true_peak_dbtp)),
+           Font::Mono, (ls.max_true_peak_dbtp > ceil_tp + 0.05f) ? kRed : kAccent);
+
+    const Rect hgr{ lbox.x + 196.0f, lbox.y + 50.0f, lbox.w - 206.0f, 150.0f };
+    c.fill(hgr, kMeterBg);
+    const float tgt_y = hgr.y + hgr.h * (1.0f - norm60(target_lufs));
+    c.line(hgr.x, tgt_y, hgr.x + hgr.w, tgt_y, kLine, 1.0f);
+    std::array<float, dsp::LoudnessMeterR128::kHistoryPoints> hist{};
+    const uint32_t hcnt = e_.loudness_meter(mast_clean_mode_).copy_history(hist.data(), static_cast<uint32_t>(hist.size()));
+    if (hcnt >= 2u) {
+        for (uint32_t i = 1u; i < hcnt; ++i) {
+            const float x0 = hgr.x + (static_cast<float>(i - 1u) / static_cast<float>(hist.size() - 1u)) * hgr.w;
+            const float x1 = hgr.x + (static_cast<float>(i) / static_cast<float>(hist.size() - 1u)) * hgr.w;
+            const float y0 = hgr.y + hgr.h * (1.0f - norm60(hist[i - 1u]));
+            const float y1 = hgr.y + hgr.h * (1.0f - norm60(hist[i]));
+            c.line(x0, y0, x1, y1, kGreen, 1.5f);
+        }
+    } else {
+        c.text({ hgr.x + 8, hgr.y + 64, hgr.w - 16, 20 }, "5-Min Loudness History (1 Hz Short-Term LUFS)", Font::Small, kDim, Align::Center);
+    }
+    c.stroke(hgr, kLine);
+
+    /* Stereo Phase Correlometer (-1 .. 0 .. +1) */
+    const Rect cgr{ lbox.x + 14.0f, lbox.y + 242.0f, lbox.w - 28.0f, 18.0f };
+    c.fill(cgr, kMeterBg);
+    const float cx_mid = cgr.x + cgr.w * 0.5f;
+    const float cx_val = cx_mid + std::clamp(ls.corr_lr, -1.0f, 1.0f) * (cgr.w * 0.5f);
+    const Color cc = ls.corr_lr < 0.0f ? kRed : kGreen;
+    c.fill({ std::min(cx_mid, cx_val), cgr.y + 2, std::max(2.0f, std::fabs(cx_val - cx_mid)), cgr.h - 4 }, cc);
+    c.line(cx_mid, cgr.y, cx_mid, cgr.y + cgr.h, kText, 1.0f);
+    c.stroke(cgr, kLine);
+    c.text({ cgr.x, cgr.y + 20, cgr.w, 16 }, f1("STEREO PHASE CORRELATION  %+.2f   (-1 Out-of-Phase  |  0 Wide  |  +1 Mono-Safe)", ls.corr_lr),
+           Font::Small, ls.corr_lr < 0.0f ? kRed : kDim, Align::Center);
+
+    /* ---------------- Right-Top Panel: 4-Band LR4 Finalizer & 4x True-Peak Brickwall Limiter ---------------- */
+    const Rect fbox{ fx0, py, fw, 198.0f };
+    c.fill(fbox, kPanel);
+    c.stroke(fbox, kLine);
+    c.text({ fx0 + 114, py + 8, 68, 18 }, f1("F1 %.0fHz", fp.xover_hz[0].load()), Font::Mono, kText);
+    c.text({ fx0 + 236, py + 8, 80, 18 }, f1("F2 %.0fHz", fp.xover_hz[1].load()), Font::Mono, kText);
+    c.text({ fx0 + 370, py + 8, 84, 18 }, f1("F3 %.0fHz", fp.xover_hz[2].load()), Font::Mono, kText);
+
+    const float bw = (fw - 28.0f) / 4.0f;
+    const float by0 = py + 34.0f;
+    for (uint32_t b = 0; b < dsp::kFinalizerBands; ++b) {
+        const float bx = fx0 + 8.0f + static_cast<float>(b) * (bw + 4.0f);
+        const auto &bp = fp.bands[b];
+        c.fill({ bx, by0, bw, 98.0f }, kPanel2);
+        c.stroke({ bx, by0, bw, 98.0f }, kLine);
+        const float gr = std::clamp(-fdsp.band_gr_db(b), 0.0f, 18.0f);
+        const Rect gbar{ bx + 80.0f, by0 + 6.0f, std::max(24.0f, bw - 86.0f), 16.0f };
+        c.fill(gbar, kMeterBg);
+        c.fill({ gbar.x, gbar.y, gbar.w * (gr / 18.0f), gbar.h }, kAmber);
+        c.text({ gbar.x + 2, gbar.y, gbar.w - 4, 16 }, f1("%.1f", fdsp.band_gr_db(b)), Font::Mono, kText, Align::Right);
+        c.text({ bx + 4, by0 + 30, bw - 58, 18 }, f1("Thr %.1f", bp.thresh_db.load()), Font::Small, kText);
+        c.text({ bx + 4, by0 + 52, bw - 58, 18 }, f1("Rat %.1f:1", bp.ratio.load()), Font::Small, kText);
+        c.text({ bx + 4, by0 + 74, bw - 58, 18 }, f1("Mk %+.1f", bp.makeup_db.load()), Font::Small, kText);
+    }
+
+    const float ly = by0 + 106.0f;
+    c.text({ fx0 + 114, ly + 8, 94, 18 }, f1("Tgt %.1f LU", target_lufs), Font::Mono, kAccent);
+    c.text({ fx0 + 392, ly + 8, 96, 18 }, f1("Ceil %.1f TP", ceil_tp), Font::Mono, kYellow);
+    c.text({ fx0 + 114, ly + 33, 94, 18 }, f1("Drv %+.1fdB", fp.limiter_drive_db.load()), Font::Mono, kText);
+    c.text({ fx0 + 392, ly + 33, 96, 18 }, f1("Rel %.0fms", fp.limiter_release_ms.load()), Font::Mono, kText);
+    const Rect lim_m{ fx0 + 546.0f, ly + 8.0f, std::max(40.0f, fw - 556.0f), 42.0f };
+    c.fill(lim_m, kMeterBg);
+    const float lgr = std::clamp(-fdsp.limiter_gr_db(), 0.0f, 18.0f);
+    c.fill({ lim_m.x, lim_m.y, lim_m.w * (lgr / 18.0f), lim_m.h }, kRed);
+    c.stroke(lim_m, kLine);
+    c.text({ lim_m.x + 6, lim_m.y + 4, lim_m.w - 12, 16 }, f1("Lim GR %+.1f dB", fdsp.limiter_gr_db()), Font::Mono, kText);
+    c.text({ lim_m.x + 6, lim_m.y + 22, lim_m.w - 12, 16 }, f1("Assist %+.1f dB", fdsp.assist_gain_db()), Font::Mono, kAccent);
+
+    /* ---------------- ChronoAnchor A/V Lip-Sync & SHM Video Bridge Box ---------------- */
+    const float avy = ly + 64.0f;
+    const Rect avbox{ fx0, avy, fw, 82.0f };
+    c.fill(avbox, kPanel);
+    c.stroke(avbox, kLine);
+    c.text({ fx0 + 166, avy + 8, 126, 18 }, f1("A/V %.1f ms", st_.av_delay_ms), Font::Bold, kAccent);
+    c.text({ fx0 + 402, avy + 8, fw - 410.0f, 18 },
+           std::string("SHM: ") + (st_.av_shm_open ? st_.av_shm_slot : "closed"), Font::Mono, st_.av_shm_open ? kGreen : kDim);
+    c.text({ fx0 + 10, avy + 34, fw - 20.0f, 18 },
+           f1("Total Audio Latency: %.2f ms (", st_.total_audio_latency_ms) +
+           std::to_string(st_.av_delay_samples) + " samps A/V)" +
+           f1("  ·  Video Pipeline: %.2f ms", st_.video_latency_ms) +
+           f1("  ·  Lip-Sync Δ: %+.2f ms", st_.av_offset_ms),
+           Font::Mono, std::fabs(st_.av_offset_ms) <= 1.0 ? kGreen : kYellow);
+    c.text({ fx0 + 10, avy + 56, fw - 20.0f, 16 },
+           "20-ch SHM (PGM L/R + Clean L/R + 8 Stems) · Cue Bus & Musician Aux/IEM bypass A/V Delay (0.00 ms added)",
+           Font::Small, kDim);
+
+    /* ---------------- Bottom Rack: 4 x Stereo Spatial FX Buses ---------------- */
+    const float fxy = py + 296.0f;
+    const float fxcw = (mw - 24.0f) / static_cast<float>(kFx);
+    const char *flabels[5] = { "Return dB", "Pre-Dly ms", "Decay RT60", "HF Damp", "Tap BPM" };
+    for (uint32_t i = 0; i < kFx; ++i) {
+        const float x = mx0 + static_cast<float>(i) * (fxcw + 8.0f);
+        const auto &fxp = e_.fx_params(i);
+        const auto &fbp = e_.bus(kBusFx0 + i);
+        c.fill({ x, fxy, fxcw, 244.0f }, kPanel);
+        c.stroke({ x, fxy, fxcw, 244.0f }, kLine);
+
+        const float fvals[5] = {
+            fbp.level_db.load(), fxp.predelay_ms.load(), fxp.decay_rt60_s.load(),
+            fxp.hf_damp.load(), fxp.bpm.load()
+        };
+        for (int r = 0; r < 5; ++r) {
+            const float ry = fxy + 58.0f + static_cast<float>(r) * 22.0f;
+            c.text({ x + 8, ry, 86, 18 }, flabels[r], Font::Small, kDim);
+            c.text({ x + 96, ry, fxcw - 156.0f, 18 }, f1(r == 2 || r == 3 ? "%.2f" : "%.1f", fvals[r]), Font::Mono, kText, Align::Right);
+        }
+        c.text({ x + 166, fxy + 168, fxcw - 224.0f, 18 }, f1("FB %.0f%%", fxp.feedback.load() * 100.0f), Font::Mono, kText, Align::Right);
+        c.text({ x + 180, fxy + 194, fxcw - 238.0f, 18 }, f1("%.0fdB", fxp.duck_depth_db.load()), Font::Mono, kText, Align::Right);
+
+        /* Stereo FX Return Meter + Tail Auto-Ducking GR Bar */
+        const Rect m1{ x + 8, fxy + 220, (fxcw - 24.0f) * 0.55f, 14 };
+        c.fill(m1, kMeterBg);
+        const float pk = std::max(bus_m_[kBusFx0 + i][0], bus_m_[kBusFx0 + i][1]);
+        c.fill({ m1.x, m1.y, m1.w * meter_pos(pk), m1.h }, meter_color(pk));
+        c.stroke(m1, kLine);
+
+        const Rect m2{ m1.x + m1.w + 8.0f, fxy + 220, (fxcw - 24.0f) * 0.45f, 14 };
+        c.fill(m2, kMeterBg);
+        const float tgr = std::clamp(-e_.fx_dsp(i).tail_duck_gr_db(), 0.0f, 18.0f);
+        c.fill({ m2.x, m2.y, m2.w * (tgr / 18.0f), m2.h }, kAmber);
+        c.stroke(m2, kLine);
+        c.text({ m2.x + 3, m2.y - 1, m2.w - 6, 15 }, f1("Duck %+.1f", e_.fx_dsp(i).tail_duck_gr_db()), Font::Small, kText);
+    }
+}
+
 void DawUi::draw_side(Canvas &c) {
     const float px = w_ - 232, pw = 220;
     c.fill({ px - 6, 100, pw + 12, h_ - 136 }, kPanel);
@@ -1791,6 +2220,7 @@ void DawUi::draw(Canvas &c) {
     else if (view_ == View::Bank || view_ == View::Dca) draw_strips(c);
     else if (view_ == View::Dsp) draw_dsp_inspector(c);
     else if (view_ == View::Automix) draw_automix_matrix(c);
+    else if (view_ == View::Mastering) draw_mastering_view(c);
     else draw_buses(c);
     draw_side(c);
     for (const auto &k : controls_) draw_control(c, k);

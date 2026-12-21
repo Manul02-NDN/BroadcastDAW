@@ -40,7 +40,7 @@ if [ -n "$hits" ]; then say "FAIL third_party sources in the build:"; say "$hits
 
 # 3 binaries
 bins=0
-for f in $(find "$BLD" -type f -perm -u+x \( -name 'broadcastdaw_cli' -o -name 'daw_testwav' -o -name 'test_daw_*' -o -path '*BroadcastDAW.app/Contents/MacOS/*' \) 2>/dev/null); do
+for f in $(find "$BLD" -type f -perm -u+x \( -name 'broadcastdaw_cli' -o -name 'daw_testwav' -o -name 'daw_av_probe' -o -name 'test_*' -o -path '*BroadcastDAW.app/Contents/MacOS/*' \) 2>/dev/null); do
     bins=$((bins + 1))
     libs=$(otool -L "$f" 2>/dev/null | tail -n +2 | awk '{print $1}')
     bad=$(printf '%s\n' "$libs" | grep -v -E '^(/usr/lib/|/System/Library/)' | grep -v -E '^@rpath/libclang_rt\.(asan|ubsan)' | grep .)

@@ -37,6 +37,7 @@ void stat_line(const char *tag, const Engine &e, uint64_t alloc_rt) {
                 "disk_underruns=%llu rec_overruns=%llu cl_rx_underruns=%llu cl_tx_overruns=%llu dev_xruns=%llu late=%llu rec_frames=%llu files=%u "
                 "disk_max_ms=%.1f chunk_max_ms=%.2f preroll_w=%.2f mirror=%d/%llu disk_free_gib=%.2f disk_rem_s=%.0f "
                 "pgm_rms=%.1f clean_rms=%.1f mm1_rms=%.1f amx_pwr=%.1f duck1_gr=%.1f "
+                "lufs_s=%.2f lufs_i=%.2f dbtp=%.2f max_dbtp=%.2f lim_gr=%.2f av_dly_ms=%.2f av_delta_ms=%+.2f "
                 "dsp=%.1f cpu=%.1f ram=%.1f rt_alloc=%llu rec_path=\"%s\"\n",
                 tag, static_cast<double>(s.position) / (s.sample_rate ? s.sample_rate : 1u),
                 s.transport == TransportState::Recording ? "REC" : (s.transport == TransportState::Playing ? "PLAY" : "STOP"),
@@ -49,6 +50,8 @@ void stat_line(const char *tag, const Engine &e, uint64_t alloc_rt) {
                 static_cast<double>(s.rec.disk_free_bytes) / (1024.0 * 1024.0 * 1024.0), s.rec.disk_rem_sec,
                 gain_to_db(e.master_l.rms.load()), gain_to_db(e.bus(kBusClean).ml.rms.load()), gain_to_db(e.bus(kBusMm0).ml.rms.load()),
                 e.automixer().group_power_db(0), e.ducker().bus_gr_db(0),
+                s.pgm_loudness.short_term_lufs, s.pgm_loudness.integrated_lufs, s.pgm_loudness.true_peak_dbtp, s.pgm_loudness.max_true_peak_dbtp,
+                s.pgm_limiter_gr_db, s.av_delay_ms, s.av_offset_ms,
                 s.dsp_load_pct, s.cpu_pct, s.ram_mb, static_cast<unsigned long long>(alloc_rt), e.last_recording().c_str());
     std::fflush(stdout);
 }
@@ -60,7 +63,8 @@ int main(int argc, char **argv) {
     uint32_t io = 256u;
     double seconds = 10.0;
     int start_delay = 0, log_ms = 1000;
-    bool dsp_live32 = false, cl_passthru = false;
+    bool dsp_live32 = false, cl_passthru = false, master_stream = false, fx_live = false, av_auto = false;
+    double av_dly_ms = -1.0;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
         auto next = [&]() -> const char * { return i + 1 < argc ? argv[++i] : ""; };
@@ -70,6 +74,8 @@ int main(int argc, char **argv) {
         else if (eq(a, "--device")) c.device = next();
         else if (eq(a, "--shm-name")) c.cl_slot = next();
         else if (eq(a, "--no-crosslink")) c.crosslink = false;
+        else if (eq(a, "--av-shm-name")) c.av_shm_slot = next();
+        else if (eq(a, "--no-av-shm")) c.av_shm = false;
         else if (eq(a, "--play")) play_dir = next();
         else if (eq(a, "--record")) rec_dir = next();
         else if (eq(a, "--rec-format")) { const char *v = next(); c.rec_format = eq(v, "mono") ? RecFormat::MonoPerTrack : RecFormat::PolyWav; }
@@ -85,6 +91,10 @@ int main(int argc, char **argv) {
         else if (eq(a, "--direction")) direction = next();
         else if (eq(a, "--dsp-live32")) dsp_live32 = true;
         else if (eq(a, "--cl-passthru")) cl_passthru = true;
+        else if (eq(a, "--master-stream")) master_stream = true;
+        else if (eq(a, "--fx-live")) fx_live = true;
+        else if (eq(a, "--av-auto-sync")) av_auto = std::atoi(next()) != 0;
+        else if (eq(a, "--av-delay-ms")) av_dly_ms = std::atof(next());
         else { std::fprintf(stderr, "unknown option %s\n", a); return 2; }
     }
     (void)direction;
@@ -145,6 +155,36 @@ int main(int argc, char **argv) {
         e.bus(kBusClean).comp.thresh_db = -14.0f;
         e.update_routing();
     }
+    if (fx_live) {
+        /* Enable FX 1 (Vocal Lush Plate on Aux 13) + FX 3 (Ambience Room on Aux 15) with Tail Auto-Ducking */
+        e.fx_params(0).on = true;
+        e.fx_params(0).type = static_cast<uint8_t>(dsp::FxType::VocalPlate);
+        e.fx_params(0).duck_on = true;
+        e.bus(kBusFx0 + 0u).level_db = -8.0f;
+        e.fx_params(2).on = true;
+        e.fx_params(2).type = static_cast<uint8_t>(dsp::FxType::AmbienceRoom);
+        e.fx_params(2).duck_on = true;
+        e.bus(kBusFx0 + 2u).level_db = -10.0f;
+        e.set_fx_assign(2u, true, true); /* Room ambience into both PGM and Clean M&E */
+        for (uint32_t i = 0; i < 16u && i < io; ++i) e.track(i).aux_db[12] = -9.0f;
+        for (uint32_t i = 16u; i < 28u && i < io; ++i) e.track(i).aux_db[14] = -10.0f;
+        e.edit([io](RoutingPlan &p) {
+            for (uint32_t i = 0; i < 16u && i < io; ++i) p.ch[i].aux_on |= static_cast<uint16_t>(1u << 12u);
+            for (uint32_t i = 16u; i < 28u && i < io; ++i) p.ch[i].aux_on |= static_cast<uint16_t>(1u << 14u);
+        });
+    }
+    if (master_stream) {
+        /* Engage Stream (-14.0 LUFS / -1.0 dBTP) Mastering: 4-Band LR4 Finalizer + LUFS Target Assist + 4x True-Peak Limiter */
+        for (bool cf : { false, true }) {
+            auto &fp = e.finalizer_params(cf);
+            fp.apply_preset(dsp::LoudnessPreset::Stream);
+            fp.multiband_on = true;
+            fp.lufs_assist_on = true;
+            fp.limiter_on = true;
+        }
+    }
+    if (av_dly_ms >= 0.0) e.av_delay_ms = static_cast<float>(av_dly_ms);
+    if (av_auto) e.av_auto_sync = true;
     const auto m = e.active_cl_mask();
     std::printf("DAW_INFO slot=%s rate=%u block=%u clock=%s mask=%016llx%016llx%016llx%016llx\n", c.cl_slot.c_str(), c.sample_rate, c.block,
                 c.clock == ClockMode::Hybrid ? "hybrid" : "pure", static_cast<unsigned long long>(m[3]), static_cast<unsigned long long>(m[2]),

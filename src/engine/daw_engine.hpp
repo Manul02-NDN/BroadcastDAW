@@ -34,7 +34,11 @@
 #define DAW_ENGINE_HPP
 
 #include "core/daw_core.hpp"
+#include "daw/daw_av_shm.h"
 #include "dsp/channel_strip.hpp"
+#include "dsp/loudness_r128.hpp"
+#include "dsp/master_finalizer.hpp"
+#include "dsp/spatial_fx.hpp"
 #include "io/audio_device.hpp"
 #include "io/crosslink_direct.hpp"
 
@@ -50,7 +54,7 @@
 
 namespace daw {
 
-constexpr uint32_t kStems = 8u, kAux = 16u, kMixMinus = 8u, kDca = 16u, kPlanSlots = 8u;
+constexpr uint32_t kStems = 8u, kAux = 16u, kMixMinus = 8u, kDca = 16u, kFx = dsp::kSpatialFxBuses, kPlanSlots = 8u;
 constexpr uint32_t kRecExtra = 4u; /* PGM L/R, Clean L/R as recordable sources */
 
 enum class InKind : uint8_t { None = 0, Hw = 1, CrossLink = 2 };
@@ -69,7 +73,8 @@ enum Bus : uint8_t {
     kBusMm0 = 3,                       /* .. kBusMm0 + 7 */
     kBusAux0 = kBusMm0 + kMixMinus,    /* .. + 15 */
     kBusStem0 = kBusAux0 + kAux,       /* .. + 7 */
-    kBusCount = kBusStem0 + kStems
+    kBusFx0 = kBusStem0 + kStems,      /* .. + 3 (4 x Stereo Spatial FX returns) */
+    kBusCount = kBusFx0 + kFx
 };
 bool bus_stereo(uint32_t b);
 std::string bus_name(uint32_t b);
@@ -135,6 +140,8 @@ struct SessionConfig {
     std::string mirror_dir;          /* Dual-Drive Mirror ("" = off; Poly-WAV only) */
     double preroll_sec = 15.0;       /* RAM pre-roll of the armed sources (0..60; limited to ~553 MB) */
     bool rec_pgm = false, rec_clean = false; /* add PGM L/R / Clean L/R to the recording */
+    bool av_shm = true;              /* publish 20-ch ChronoAnchor A/V SHM bridge */
+    std::string av_shm_slot;         /* "" => BroadcastDAW_ChronoAV_v1 (or derived from custom cl_slot) */
 };
 
 struct BusParams {
@@ -221,6 +228,18 @@ struct EngineStatus {
     uint64_t plan_swaps = 0u, plan_lines_faded = 0u;
     bool crossfading = false;
     RecorderStatus rec;
+    /* v4.3 Mastering (EBU R128 / 4x True-Peak) & ChronoAnchor A/V Sync */
+    dsp::LoudnessSnapshot pgm_loudness, clean_loudness;
+    float pgm_limiter_gr_db = 0.0f, clean_limiter_gr_db = 0.0f;
+    float pgm_assist_db = 0.0f, clean_assist_db = 0.0f;
+    bool av_shm_open = false;
+    std::string av_shm_slot;
+    double av_delay_ms = 0.0;
+    uint32_t av_delay_samples = 0u;
+    double total_audio_latency_ms = 0.0;
+    double video_latency_ms = 0.0;
+    double av_offset_ms = 0.0;
+    bool av_auto_sync = false;
     std::string message;
 };
 
@@ -255,6 +274,39 @@ public:
     const dsp::DuckBusParams &duck_bus(uint32_t b) const { return duck_buses_[b % dsp::kDuckBuses]; }
     const dsp::GainSharingAutomixer &automixer() const { return automixer_; }
     const dsp::SmartDuckingMatrix &ducker() const { return ducker_; }
+
+    /* v4.3 Mastering, Loudness R128, 4x Spatial FX & ChronoAnchor A/V Lip-Sync */
+    dsp::MasterFinalizerParams &finalizer_params(bool clean_feed = false) { return clean_feed ? fin_clean_params_ : fin_pgm_params_; }
+    const dsp::MasterFinalizerParams &finalizer_params(bool clean_feed = false) const { return clean_feed ? fin_clean_params_ : fin_pgm_params_; }
+    const dsp::MasterFinalizer &finalizer_dsp(bool clean_feed = false) const { return clean_feed ? fin_clean_ : fin_pgm_; }
+    const dsp::LoudnessMeterR128 &loudness_meter(bool clean_feed = false) const { return clean_feed ? r128_clean_ : r128_pgm_; }
+    void reset_loudness_integrated(bool clean_feed = false) {
+        if (clean_feed) r128_reset_clean_.fetch_add(1u, std::memory_order_relaxed);
+        else r128_reset_pgm_.fetch_add(1u, std::memory_order_relaxed);
+        touch();
+    }
+    void reset_all_loudness() {
+        r128_reset_pgm_.fetch_add(1u, std::memory_order_relaxed);
+        r128_reset_clean_.fetch_add(1u, std::memory_order_relaxed);
+        touch();
+    }
+    uint32_t loudness_reset_gen(bool clean_feed = false) const {
+        return (clean_feed ? r128_reset_clean_ : r128_reset_pgm_).load(std::memory_order_relaxed);
+    }
+    dsp::SpatialFxParams &fx_params(uint32_t fx) { return fx_params_[fx % kFx]; }
+    const dsp::SpatialFxParams &fx_params(uint32_t fx) const { return fx_params_[fx % kFx]; }
+    const dsp::SpatialFxProcessor &fx_dsp(uint32_t fx) const { return fx_dsp_[fx % kFx]; }
+    void set_fx_assign(uint32_t fx, bool to_pgm, bool to_clean);
+
+    /* Cue engineering monitor controls (act strictly on Cue Bus; never alter PGM or Clean Feed) */
+    std::atomic<bool> cue_mono{false};
+    std::atomic<bool> cue_dim{false};
+
+    /* Master A/V Lip-Sync Delay (0..1000 ms on PGM & Clean only; Cue & Aux/IEM stay 0 samples added delay) */
+    std::atomic<float> av_delay_ms{0.0f};
+    std::atomic<bool> av_auto_sync{false};
+    std::string resolved_av_shm_slot() const;
+    av::ChronoAvShmBlock *av_shm_block() const { return av_shm_.block(); }
 
     /* transport */
     bool play();
@@ -347,6 +399,26 @@ private:
     std::array<dsp::DuckBusParams, dsp::kDuckBuses> duck_buses_;
     dsp::GainSharingAutomixer automixer_;
     dsp::SmartDuckingMatrix ducker_;
+    /* v4.3 Mastering, R128, Spatial FX & A/V Delay state */
+    dsp::MasterFinalizerParams fin_pgm_params_, fin_clean_params_;
+    dsp::MasterFinalizer fin_pgm_, fin_clean_;
+    dsp::LoudnessMeterR128 r128_pgm_, r128_clean_;
+    std::atomic<uint32_t> r128_reset_pgm_{0u}, r128_reset_clean_{0u};
+    std::array<dsp::SpatialFxParams, kFx> fx_params_;
+    std::array<dsp::SpatialFxProcessor, kFx> fx_dsp_;
+    struct AvStereoDelay {
+        uint32_t mask = 0u, wp = 0u;
+        uint32_t cur_dly = 0u, prev_dly = 0u, xf_left = 0u, xf_len = 240u;
+        std::vector<float> buf_l, buf_r;
+        void init(uint32_t cap_pow2, uint32_t xfade_len);
+        void process(float *l, float *r, uint32_t n, uint32_t want_dly, bool cold_snap);
+    };
+    AvStereoDelay av_dly_pgm_, av_dly_clean_;
+    std::atomic<uint32_t> av_eff_samples_{0u};
+    std::atomic<int64_t> av_base_lat_ns_{0}, av_total_lat_ns_{0}, av_vid_lat_ns_{0};
+    uint64_t av_sample_seq_ = 0u;
+    av::ChronoAvShmMapping av_shm_;
+    std::string av_slot_active_;
     SessionConfig cfg_;
     mutable std::mutex cfg_m_, files_m_, route_m_;
     std::atomic<bool> running_{false}, quit_{false};
