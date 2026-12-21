@@ -199,8 +199,8 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: {
         auto *mm = reinterpret_cast<MINMAXINFO *>(lp);
         const float s = a != nullptr ? a->dpi / 96.0f : 1.0f;
-        mm->ptMinTrackSize.x = static_cast<LONG>(1280 * s);
-        mm->ptMinTrackSize.y = static_cast<LONG>(760 * s);
+        mm->ptMinTrackSize.x = static_cast<LONG>(1600 * s);
+        mm->ptMinTrackSize.y = static_cast<LONG>(900 * s);
         return 0;
     }
     case WM_LBUTTONDOWN:
@@ -216,6 +216,11 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             else if (ch >= 32) a->ui->key_text(narrow(&ch, 1));
             InvalidateRect(h, nullptr, FALSE);
         }
+        return 0;
+    case WM_CLOSE:
+        /* ON AIR: the window close is refused until ON AIR is released */
+        if (a != nullptr && a->ui && !a->ui->request_close()) { InvalidateRect(h, nullptr, FALSE); return 0; }
+        DestroyWindow(h);
         return 0;
     case WM_DESTROY:
         PostQuitMessage(0);

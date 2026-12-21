@@ -113,6 +113,8 @@ std::string choose_folder(const char *title) {
 } /* namespace */
 
 @interface DawView : NSView
+- (BOOL)mayClose;
+- (void)shutdown;
 @end
 
 @implementation DawView {
@@ -142,6 +144,11 @@ std::string choose_folder(const char *title) {
 - (void)tick {
     _ui->tick();
     [self setNeedsDisplay:YES];
+}
+- (BOOL)mayClose {
+    const BOOL ok = _ui->request_close() ? YES : NO;
+    [self setNeedsDisplay:YES];
+    return ok;
 }
 - (void)shutdown {
     [_timer invalidate];
@@ -192,13 +199,19 @@ std::string choose_folder(const char *title) {
                                                   defer:NO];
     self.window.title = @"BroadcastDAW — CrossLink Direct";
     self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    self.window.contentMinSize = NSMakeSize(1280, 760);
+    self.window.contentMinSize = NSMakeSize(1600, 900);
     self.window.delegate = self;
     self.view = [[DawView alloc] initWithFrame:frame];
     self.window.contentView = self.view;
     [self.window center];
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+}
+/* ON AIR: the window close and Quit are refused until ON AIR is released */
+- (BOOL)windowShouldClose:(NSWindow *)w { (void)w; return [self.view mayClose]; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)a {
+    (void)a;
+    return [self.view mayClose] ? NSTerminateNow : NSTerminateCancel;
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { (void)a; return YES; }
 - (void)applicationWillTerminate:(NSNotification *)n { (void)n; [self.view shutdown]; }

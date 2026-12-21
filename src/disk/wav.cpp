@@ -141,6 +141,8 @@ bool WavReader::open(const std::string &path) {
     uint8_t h[12];
     if (std::fread(h, 1, 12, f_) != 12 || (std::memcmp(h, "RIFF", 4) != 0 && std::memcmp(h, "RF64", 4) != 0) || std::memcmp(h + 8, "WAVE", 4) != 0) { close(); return false; }
     rf64_ = std::memcmp(h, "RF64", 4) == 0;
+    map_.clear();
+    time_ref_ = 0u;
     uint64_t ds64_data = 0u;
     bool have_fmt = false, have_data = false;
     uint64_t data_bytes = 0u;
@@ -164,6 +166,16 @@ bool WavReader::open(const std::string &path) {
             if (tag == 0xFFFEu && sz >= 40u) tag = get16(b + 24); /* extensible: sub-format GUID starts with the tag */
             float_ = tag == 3u;
             have_fmt = (tag == 1u && (bits_ == 16u || bits_ == 24u || bits_ == 32u)) || (float_ && bits_ == 32u);
+        } else if (std::memcmp(c, "bext", 4) == 0 && sz >= 346u) {
+            uint8_t b[346];
+            if (std::fread(b, 1, 346, f_) != 346) break;
+            time_ref_ = get64(b + 338);
+        } else if (std::memcmp(c, "trkm", 4) == 0 && sz >= 2u && sz <= 2u + 2u * 4096u) {
+            std::vector<uint8_t> b(sz);
+            if (std::fread(b.data(), 1, sz, f_) != sz) break;
+            const uint16_t n = get16(b.data());
+            map_.clear();
+            for (uint16_t i = 0; i < n && 2u + 2u * i + 1u < sz; ++i) map_.push_back(get16(b.data() + 2u + 2u * i));
         } else if (std::memcmp(c, "data", 4) == 0) {
             data_start_ = static_cast<uint64_t>(body);
             data_bytes = (rf64_ && sz == 0xFFFFFFFFu) ? ds64_data : sz;
@@ -197,21 +209,36 @@ uint32_t WavReader::read(int32_t *dst, uint32_t n) {
     const size_t got = std::fread(raw_.data(), 1, raw_.size(), f_);
     const uint32_t fr = static_cast<uint32_t>(got / align_);
     const uint8_t *p = raw_.data();
-    for (uint32_t i = 0; i < fr; ++i, p += align_) {
-        int32_t v = 0;
-        if (float_) {
-            float x;
-            std::memcpy(&x, p, 4);
-            const float s = x * 8388608.0f;
-            v = !(s > -8388608.5f) ? -8388608 : (s >= 8388607.0f ? 8388607 : static_cast<int32_t>(std::lrintf(s)));
-        } else if (bits_ == 16u) {
-            v = static_cast<int32_t>(static_cast<int16_t>(get16(p))) * 256;
-        } else if (bits_ == 24u) {
-            v = static_cast<int32_t>(static_cast<uint32_t>(p[0]) << 8 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 24) >> 8;
-        } else {
-            v = static_cast<int32_t>(get32(p)) >> 8;
-        }
-        dst[i] = v;
+    for (uint32_t i = 0; i < fr; ++i, p += align_) dst[i] = decode(p);
+    pos_ += fr;
+    return fr;
+}
+
+int32_t WavReader::decode(const uint8_t *p) const {
+    if (float_) {
+        float x;
+        std::memcpy(&x, p, 4);
+        const float s = x * 8388608.0f;
+        return !(s > -8388608.5f) ? -8388608 : (s >= 8388607.0f ? 8388607 : static_cast<int32_t>(std::lrintf(s)));
+    }
+    if (bits_ == 16u) return static_cast<int32_t>(static_cast<int16_t>(get16(p))) * 256;
+    if (bits_ == 24u) return static_cast<int32_t>(static_cast<uint32_t>(p[0]) << 8 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 24) >> 8;
+    return static_cast<int32_t>(get32(p)) >> 8;
+}
+
+uint32_t WavReader::read_multi(int32_t *const *dst, uint32_t n) {
+    if (f_ == nullptr) return 0u;
+    const uint32_t k = static_cast<uint32_t>(std::min<uint64_t>(n, frames_ - pos_));
+    if (k == 0u) return 0u;
+    raw_.resize(static_cast<size_t>(k) * align_);
+    const size_t got = std::fread(raw_.data(), 1, raw_.size(), f_);
+    const uint32_t fr = static_cast<uint32_t>(got / align_);
+    const uint32_t bps = bits_ / 8u;
+    for (uint16_t c = 0; c < ch_; ++c) {
+        int32_t *d = dst[c];
+        if (d == nullptr) continue;
+        const uint8_t *p = raw_.data() + static_cast<size_t>(c) * bps;
+        for (uint32_t i = 0; i < fr; ++i, p += align_) d[i] = decode(p);
     }
     pos_ += fr;
     return fr;

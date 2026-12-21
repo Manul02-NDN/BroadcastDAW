@@ -2,7 +2,8 @@
  * broadcastdaw_cli — the BroadcastDAW engine without a window (tests, live runs, servers).
  *
  *   broadcastdaw_cli [--clock pure|device] [--rate 48000|96000] [--block N] [--device NAME] [--shm-name NAME | --no-crosslink]
- *                    [--play DIR] [--record DIR] [--bits 24|32] [--io N] [--direction cl-out|cl-in|both]
+ *                    [--play DIR_OR_POLY] [--record DIR] [--rec-format poly|mono] [--preroll-sec S] [--mirror-dir DIR]
+ *                    [--rec-pgm 0|1] [--rec-clean 0|1] [--bits 24|32] [--io N] [--direction cl-out|cl-in|both]
  *                    [--seconds S] [--start-delay-ms N] [--log-ms N]
  *
  *   --play DIR          loads DIR/track_NNN.wav; tracks 1..N go to CrossLink Out 1..N (Unity Direct, fader 0 dB, DSP off)
@@ -34,15 +35,16 @@ void stat_line(const char *tag, const Engine &e, uint64_t alloc_rt) {
     const EngineStatus s = e.status();
     std::printf("%s t=%.3f state=%s pos=%llu blocks=%llu pill=\"%s\" wire=%.2f fill=%.3f pll=%+.3f healed=%u plc=%u eng_underruns=%u gaps=%u "
                 "disk_underruns=%llu rec_overruns=%llu cl_rx_underruns=%llu cl_tx_overruns=%llu dev_xruns=%llu late=%llu rec_frames=%llu files=%u "
-                "disk_max_ms=%.1f dsp=%.1f cpu=%.1f ram=%.1f rt_alloc=%llu\n",
+                "disk_max_ms=%.1f chunk_max_ms=%.2f preroll_w=%.2f mirror=%d/%llu dsp=%.1f cpu=%.1f ram=%.1f rt_alloc=%llu rec_path=\"%s\"\n",
                 tag, static_cast<double>(s.position) / (s.sample_rate ? s.sample_rate : 1u),
                 s.transport == TransportState::Recording ? "REC" : (s.transport == TransportState::Playing ? "PLAY" : "STOP"),
                 static_cast<unsigned long long>(s.position), static_cast<unsigned long long>(s.blocks), link_state_label(s.link.engine_state), s.link.wire_mbps,
                 s.link.fill_ms, s.link.pll_ppm, s.link.fec_healed, s.link.plc_frames, s.link.underruns, s.link.link_gaps,
                 static_cast<unsigned long long>(s.disk_underruns), static_cast<unsigned long long>(s.rec_overruns), static_cast<unsigned long long>(s.cl_rx_underruns),
                 static_cast<unsigned long long>(s.cl_tx_overruns), static_cast<unsigned long long>(s.device_xruns), static_cast<unsigned long long>(s.late_blocks),
-                static_cast<unsigned long long>(s.recorded_frames), s.recording_files, s.disk_max_ms, s.dsp_load_pct, s.cpu_pct, s.ram_mb,
-                static_cast<unsigned long long>(alloc_rt));
+                static_cast<unsigned long long>(s.recorded_frames), s.recording_files, s.disk_max_ms, s.rec.max_chunk_ms, s.rec.preroll_written_sec,
+                s.rec.mirror_on ? (s.rec.mirror_ok ? 1 : -1) : 0, static_cast<unsigned long long>(s.rec.mirror_dropped),
+                s.dsp_load_pct, s.cpu_pct, s.ram_mb, static_cast<unsigned long long>(alloc_rt), e.last_recording().c_str());
     std::fflush(stdout);
 }
 } /* namespace */
@@ -64,6 +66,11 @@ int main(int argc, char **argv) {
         else if (eq(a, "--no-crosslink")) c.crosslink = false;
         else if (eq(a, "--play")) play_dir = next();
         else if (eq(a, "--record")) rec_dir = next();
+        else if (eq(a, "--rec-format")) { const char *v = next(); c.rec_format = eq(v, "mono") ? RecFormat::MonoPerTrack : RecFormat::PolyWav; }
+        else if (eq(a, "--preroll-sec")) c.preroll_sec = std::atof(next());
+        else if (eq(a, "--mirror-dir")) c.mirror_dir = next();
+        else if (eq(a, "--rec-pgm")) c.rec_pgm = std::atoi(next()) != 0;
+        else if (eq(a, "--rec-clean")) c.rec_clean = std::atoi(next()) != 0;
         else if (eq(a, "--bits")) c.rec_bits = static_cast<uint16_t>(std::atoi(next()));
         else if (eq(a, "--io")) io = static_cast<uint32_t>(std::atoi(next()));
         else if (eq(a, "--seconds")) seconds = std::atof(next());

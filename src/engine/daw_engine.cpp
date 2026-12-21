@@ -1,11 +1,13 @@
 #include "daw_engine.hpp"
 
+#include "disk/poly_wav.hpp"
 #include "disk/wav.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -25,12 +27,33 @@
 namespace daw {
 
 namespace {
-/* Disk headroom per track (48 kHz): playback prefetch 1.37 s, recording 2.73 s. Measured on a nearly full DRAM-less
- * NVMe system drive: whole-device write stalls of 1.3 - 2.1 s while 256 files grow; the rings ride through them.
- * Memory: 256 x (65536 + 131072) x 4 B = 192 MiB. */
-constexpr uint32_t kRingFrames = 65536u;
-constexpr uint32_t kRecRingFrames = 131072u;
+/* Disk headroom per track (48 kHz): playback prefetch 2.73 s, recording 5.46 s (absorbs DRAM-less NVMe GC stalls).
+ * Memory: 256 x (131072 + 262144) x 4 B = 384 MiB (+ the pre-roll, at most ~553 MB). */
+constexpr uint32_t kRingFrames = 131072u;
+constexpr uint32_t kRecRingFrames = 262144u;
 constexpr uint32_t kDiskChunk = 8192u;
+constexpr uint32_t kCapChunk = 2048u;               /* capture frames moved per step */
+constexpr uint64_t kPrerollBudget = 552960000ull;   /* 15 s x 256 ch x 48 kHz x 3 B */
+
+/* accumulator layout (each kMaxBlock floats) */
+constexpr uint32_t kParts = 1u + kMixMinus;          /* PGM partitions: unbound + guest 1..8 */
+constexpr uint32_t accPgm(uint32_t p, uint32_t side) { return p * 2u + side; }
+constexpr uint32_t kAccClean = kParts * 2u;
+constexpr uint32_t accStem(uint32_t s, uint32_t p, uint32_t side) { return kAccClean + 2u + (s * kParts + p) * 2u + side; }
+constexpr uint32_t kAccAux = kAccClean + 2u + kStems * kParts * 2u;
+constexpr uint32_t kAccCue = kAccAux + kAux;
+constexpr uint32_t kAccCount = kAccCue + 2u;
+constexpr uint32_t accOut(uint32_t b, uint32_t side) { return kAccCount + b * 2u + side; } /* bus outputs */
+
+bool is_file(const std::string &p) {
+#if defined(_WIN32)
+    const DWORD a = GetFileAttributesA(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) == 0u;
+#else
+    struct stat st {};
+    return stat(p.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+#endif
+}
 
 std::vector<std::string> wav_files(const std::string &dir) {
     std::vector<std::string> v;
@@ -54,7 +77,6 @@ std::vector<std::string> wav_files(const std::string &dir) {
     return v;
 }
 
-/* enough file handles for 256 readers + 256 writers (+ a second engine in tests) */
 void raise_file_limit() {
 #if defined(_WIN32)
     (void)_setmaxstdio(4096);
@@ -66,7 +88,49 @@ void raise_file_limit() {
     }
 #endif
 }
+
+/* per-sample smoothed gain toward target into g[0..n); returns true when every value is exactly 1 */
+bool gain_ramp(float *g, uint32_t n, float &state, float target) {
+    float v = state;
+    if (v == target) {
+        for (uint32_t i = 0; i < n; ++i) g[i] = v;
+        return v == 1.0f;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        v += (target - v) * 0.002f;
+        g[i] = v;
+    }
+    state = std::fabs(v - target) <= 5e-5f * target + 1e-8f ? target : v;
+    return false;
+}
+
+std::string stamp() {
+    char b[32] = "00000000_000000";
+    const std::time_t now = std::time(nullptr);
+    std::tm tmv{};
+#if defined(_WIN32)
+    localtime_s(&tmv, &now);
+#else
+    localtime_r(&now, &tmv);
+#endif
+    std::strftime(b, sizeof(b), "%Y%m%d_%H%M%S", &tmv);
+    return b;
+}
 } /* namespace */
+
+const char *const kStemNames[kStems] = { "Drums", "Band", "Vocals", "Hosts", "Ambience", "SFX", "Playback", "Spare" };
+
+bool bus_stereo(uint32_t b) { return !(b >= kBusAux0 && b < kBusAux0 + kAux); }
+
+std::string bus_name(uint32_t b) {
+    if (b == kBusPgm) return "PGM";
+    if (b == kBusClean) return "CLEAN";
+    if (b == kBusCue) return "CUE";
+    if (b >= kBusMm0 && b < kBusMm0 + kMixMinus) return "N-1 " + std::to_string(b - kBusMm0 + 1u);
+    if (b >= kBusAux0 && b < kBusAux0 + kAux) return "AUX " + std::to_string(b - kBusAux0 + 1u);
+    if (b >= kBusStem0 && b < kBusStem0 + kStems) return kStemNames[b - kBusStem0];
+    return "?";
+}
 
 const char *link_state_label(uint32_t s) {
     switch (s) {
@@ -84,10 +148,20 @@ const char *link_state_label(uint32_t s) {
     }
 }
 
+/* ---------------------------------------------------------------------------------------------------- */
+
 Engine::Engine() {
     raise_file_limit();
     for (auto &t : tracks_) t = std::make_unique<Track>();
-    reset_tracks();
+    for (auto &b : buses_) b = std::make_unique<BusParams>();
+    for (auto &r : bus_rec_) r.init(kRecRingFrames);
+    {
+        std::lock_guard<std::mutex> g(route_m_);
+        edit_ = RoutingPlan{};
+        edit_.bus[kBusPgm].dest = Dest{ static_cast<uint8_t>(DestKind::Hw), 0u };
+        (void)commit_locked();
+    }
+    (void)reset_tracks();
 }
 
 Engine::~Engine() {
@@ -100,98 +174,256 @@ SessionConfig Engine::config() const {
     return cfg_;
 }
 
-void Engine::set_record_dir(const std::string &dir) {
-    std::lock_guard<std::mutex> g(cfg_m_);
-    cfg_.rec_dir = dir;
-    touch();
-}
+void Engine::set_record_dir(const std::string &dir) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.rec_dir = dir; } touch(); }
+void Engine::set_mirror_dir(const std::string &dir) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.mirror_dir = dir; } touch(); }
+void Engine::set_rec_bits(uint16_t bits) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.rec_bits = bits == 32u ? 32u : 24u; } touch(); }
+void Engine::set_rec_format(RecFormat f) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.rec_format = f; } touch(); }
+void Engine::set_preroll_sec(double s) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.preroll_sec = std::clamp(s, 0.0, 60.0); } touch(); }
+void Engine::set_rec_buses(bool pgm, bool clean) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.rec_pgm = pgm; cfg_.rec_clean = clean; } touch(); }
 
-void Engine::set_rec_bits(uint16_t bits) {
-    std::lock_guard<std::mutex> g(cfg_m_);
-    cfg_.rec_bits = bits == 32u ? 32u : 24u;
-    touch();
-}
+bool Engine::guard(const char *) const { return !on_air(); }
 
-void Engine::reset_tracks() {
-    for (uint32_t i = 0; i < kMaxTracks; ++i) {
-        Track &t = *tracks_[i];
-        t.p.reset();
-        t.in_kind = static_cast<uint8_t>(InKind::None);
-        t.in_ch = 0u;
-        t.out_kind = static_cast<uint8_t>(OutKind::Master);
-        t.out_ch = 0u;
-        t.arm = false;
+/* ------------------------------------------- routing (RCU) ------------------------------------------- */
+
+bool Engine::commit_locked() {
+    /* Latest-wins mailbox: atomically reclaim any pending plan that the RT thread has not adopted yet */
+    const int old_pd = pending_.exchange(-1, std::memory_order_acq_rel);
+    if (old_pd >= 0) slot_seq_[static_cast<size_t>(old_pd)] = 0u;
+
+    const bool no_rt = !running() ||
+                       (rt_clock_mode_.load(std::memory_order_relaxed) == static_cast<uint8_t>(ClockMode::Manual) &&
+                        rt_blocks_.load(std::memory_order_acquire) == 0u);
+    const int c = cur_.load(std::memory_order_acquire);
+    int slot = -1;
+    if (no_rt) {
+        slot = (old_pd >= 0 && old_pd != c) ? old_pd : ((c + 1) % static_cast<int>(kPlanSlots));
+    } else {
+        /* free = not used by the audio thread (cur / prev) and older than the last acknowledged sequence */
+        const uint64_t a = ack_seq_.load(std::memory_order_acquire);
+        const int c2 = cur_.load(std::memory_order_acquire), p = prev_.load(std::memory_order_acquire);
+        if (old_pd >= 0 && old_pd != c2 && old_pd != p) {
+            slot = old_pd;
+        } else {
+            for (int s = 0; s < static_cast<int>(kPlanSlots); ++s) {
+                if (s == c2 || s == p) continue;
+                if (slot_seq_[static_cast<size_t>(s)] < a) { slot = s; break; }
+            }
+        }
     }
-    update_routing();
+    if (slot < 0) { dirty_ = true; return false; }
+    const uint64_t seq = ++next_seq_;
+    plans_[static_cast<size_t>(slot)] = edit_;
+    plans_[static_cast<size_t>(slot)].seq = seq;
+    slot_seq_[static_cast<size_t>(slot)] = seq;
+    dirty_ = false;
+    if (no_rt) {
+        prev_.store(-1, std::memory_order_relaxed);
+        cur_.store(slot, std::memory_order_release);
+        ack_seq_.store(seq, std::memory_order_release);
+    } else {
+        pending_.store(slot, std::memory_order_release);
+    }
+    /* Silent-Skip mask: the union with the previous one while the crossfade runs (flush_routing narrows it) */
+    const std::array<uint64_t, 4> m = active_cl_mask();
+    std::array<uint64_t, 4> u{};
+    for (size_t i = 0; i < 4; ++i) u[i] = m[i] | mask_[i];
+    mask_ = m;
+    if (cl_.is_open()) cl_.publish_mask(u.data());
+    return true;
+}
+
+bool Engine::flush_routing() {
+    std::lock_guard<std::mutex> g(route_m_);
+    bool ok = true;
+    if (dirty_) ok = commit_locked();
+    if (!dirty_ && pending_.load() < 0 && !xf_busy_.load() && cl_.is_open()) cl_.publish_mask(mask_.data());
+    return ok;
+}
+
+uint64_t Engine::plan_seq_published() const {
+    std::lock_guard<std::mutex> g(route_m_);
+    return next_seq_;
+}
+
+bool Engine::edit(const std::function<void(RoutingPlan &)> &f) {
+    bool ok;
+    {
+        std::lock_guard<std::mutex> g(route_m_);
+        f(edit_);
+        ok = commit_locked();
+    }
     touch();
+    return ok;
+}
+
+ChanRoute Engine::route(uint32_t t) const {
+    std::lock_guard<std::mutex> g(route_m_);
+    return t < kMaxTracks ? edit_.ch[t] : ChanRoute{};
+}
+
+BusRoute Engine::bus_route(uint32_t b) const {
+    std::lock_guard<std::mutex> g(route_m_);
+    return b < kBusCount ? edit_.bus[b] : BusRoute{};
+}
+
+RoutingPlan Engine::plan_copy() const {
+    std::lock_guard<std::mutex> g(route_m_);
+    return edit_;
 }
 
 void Engine::set_input(uint32_t t, InKind k, uint16_t ch) {
     if (t >= kMaxTracks) return;
-    tracks_[t]->in_kind.store(static_cast<uint8_t>(k));
-    tracks_[t]->in_ch.store(static_cast<uint16_t>(std::min<uint32_t>(ch, kMaxIo - 1u)));
-    update_routing();
-    touch();
+    edit([&](RoutingPlan &p) { p.ch[t].in_kind = static_cast<uint8_t>(k); p.ch[t].in_ch = static_cast<uint16_t>(std::min<uint32_t>(ch, kMaxIo - 1u)); });
 }
 
 void Engine::set_output(uint32_t t, OutKind k, uint16_t ch) {
     if (t >= kMaxTracks) return;
-    tracks_[t]->out_kind.store(static_cast<uint8_t>(k));
-    tracks_[t]->out_ch.store(static_cast<uint16_t>(std::min<uint32_t>(ch, kMaxIo - 1u)));
-    update_routing();
-    touch();
+    edit([&](RoutingPlan &p) {
+        ChanRoute &r = p.ch[t];
+        if (k == OutKind::Master) { r.pgm = true; r.direct = Dest{}; }
+        else if (k == OutKind::None) { r.pgm = false; r.direct = Dest{}; }
+        else {
+            r.pgm = false;
+            r.direct = Dest{ static_cast<uint8_t>(k == OutKind::Hw ? DestKind::Hw : DestKind::CrossLink), static_cast<uint16_t>(std::min<uint32_t>(ch, kMaxIo - 1u)) };
+        }
+    });
 }
 
-void Engine::patch_cl_inputs(uint32_t n) {
-    n = std::min(n, kMaxTracks);
-    for (uint32_t i = 0; i < n; ++i) {
-        tracks_[i]->in_kind = static_cast<uint8_t>(InKind::CrossLink);
-        tracks_[i]->in_ch = static_cast<uint16_t>(i);
-        tracks_[i]->arm = true;
-    }
-    update_routing();
-    touch();
+void Engine::set_direct(uint32_t t, Dest d) {
+    if (t >= kMaxTracks) return;
+    d.ch = static_cast<uint16_t>(std::min<uint32_t>(d.ch, kMaxIo - 1u));
+    edit([&](RoutingPlan &p) { p.ch[t].direct = d; });
+}
+void Engine::set_pgm(uint32_t t, bool on) { if (t < kMaxTracks) edit([&](RoutingPlan &p) { p.ch[t].pgm = on; }); }
+void Engine::set_clean(uint32_t t, bool on) { if (t < kMaxTracks) edit([&](RoutingPlan &p) { p.ch[t].clean = on; }); }
+void Engine::set_stem(uint32_t t, uint8_t s) { if (t < kMaxTracks) edit([&](RoutingPlan &p) { p.ch[t].stem = static_cast<uint8_t>(std::min<uint32_t>(s, kStems)); }); }
+void Engine::set_nm1(uint32_t t, uint8_t k) { if (t < kMaxTracks) edit([&](RoutingPlan &p) { p.ch[t].nm1 = static_cast<uint8_t>(std::min<uint32_t>(k, kMixMinus)); }); }
+void Engine::set_aux(uint32_t t, uint32_t k, bool on, bool pre) {
+    if (t >= kMaxTracks || k >= kAux) return;
+    edit([&](RoutingPlan &p) {
+        const uint16_t bit = static_cast<uint16_t>(1u << k);
+        p.ch[t].aux_on = static_cast<uint16_t>(on ? (p.ch[t].aux_on | bit) : (p.ch[t].aux_on & ~bit));
+        p.ch[t].aux_pre = static_cast<uint16_t>(pre ? (p.ch[t].aux_pre | bit) : (p.ch[t].aux_pre & ~bit));
+    });
+}
+void Engine::set_bus_dest(uint32_t b, Dest d) {
+    if (b >= kBusCount) return;
+    d.ch = static_cast<uint16_t>(std::min<uint32_t>(d.ch, kMaxIo - (bus_stereo(b) ? 2u : 1u)));
+    edit([&](RoutingPlan &p) { p.bus[b].dest = d; });
+}
+void Engine::set_stem_assign(uint32_t s, bool to_pgm, bool to_clean) {
+    if (s >= kStems) return;
+    edit([&](RoutingPlan &p) { p.bus[kBusStem0 + s].to_pgm = to_pgm; p.bus[kBusStem0 + s].to_clean = to_clean; });
 }
 
-void Engine::patch_cl_outputs(uint32_t n) {
-    n = std::min(n, kMaxTracks);
-    for (uint32_t i = 0; i < n; ++i) {
-        tracks_[i]->out_kind = static_cast<uint8_t>(OutKind::CrossLink);
-        tracks_[i]->out_ch = static_cast<uint16_t>(i);
-    }
-    update_routing();
-    touch();
+bool Engine::set_vsc(uint32_t t, bool on) {
+    if (t >= kMaxTracks || !guard("soundcheck")) return false;
+    edit([&](RoutingPlan &p) { p.ch[t].vsc = on; });
+    return true;
 }
 
-void Engine::patch_hw_inputs(uint32_t n) {
-    n = std::min(n, kMaxTracks);
-    for (uint32_t i = 0; i < n; ++i) {
-        tracks_[i]->in_kind = static_cast<uint8_t>(InKind::Hw);
-        tracks_[i]->in_ch = static_cast<uint16_t>(i);
+bool Engine::set_vsc_all(bool on) {
+    if (!guard("soundcheck")) return false;
+    edit([&](RoutingPlan &p) { for (auto &r : p.ch) r.vsc = on; });
+    return true;
+}
+
+uint32_t Engine::vsc_count() const {
+    std::lock_guard<std::mutex> g(route_m_);
+    uint32_t n = 0u;
+    for (const auto &r : edit_.ch) n += r.vsc ? 1u : 0u;
+    return n;
+}
+
+bool Engine::reset_tracks() {
+    if (!guard("reset")) return false;
+    for (uint32_t i = 0; i < kMaxTracks; ++i) {
+        Track &t = *tracks_[i];
+        t.p.reset();
+        t.arm = false;
+        t.pfl = false;
+        t.afl = false;
+        t.dca = 0u;
+        for (auto &a : t.aux_db) a.store(0.0f);
     }
-    update_routing();
-    touch();
+    edit([](RoutingPlan &p) { for (auto &r : p.ch) r = ChanRoute{}; });
+    return true;
+}
+
+bool Engine::patch_cl_inputs(uint32_t n) {
+    if (!guard("patch")) return false;
+    n = std::min(n, kMaxTracks);
+    for (uint32_t i = 0; i < n; ++i) tracks_[i]->arm = true;
+    edit([n](RoutingPlan &p) {
+        for (uint32_t i = 0; i < n; ++i) { p.ch[i].in_kind = static_cast<uint8_t>(InKind::CrossLink); p.ch[i].in_ch = static_cast<uint16_t>(i); }
+    });
+    return true;
+}
+
+bool Engine::patch_cl_outputs(uint32_t n) {
+    if (!guard("patch")) return false;
+    n = std::min(n, kMaxTracks);
+    edit([n](RoutingPlan &p) {
+        for (uint32_t i = 0; i < n; ++i) { p.ch[i].direct = Dest{ static_cast<uint8_t>(DestKind::CrossLink), static_cast<uint16_t>(i) }; p.ch[i].pgm = false; }
+    });
+    return true;
+}
+
+bool Engine::patch_hw_inputs(uint32_t n) {
+    if (!guard("patch")) return false;
+    n = std::min(n, kMaxTracks);
+    edit([n](RoutingPlan &p) {
+        for (uint32_t i = 0; i < n; ++i) { p.ch[i].in_kind = static_cast<uint8_t>(InKind::Hw); p.ch[i].in_ch = static_cast<uint16_t>(i); }
+    });
+    return true;
 }
 
 std::array<uint64_t, 4> Engine::active_cl_mask() const {
+    /* reads edit_: called with route_m_ held, or from the UI thread that owns the edits */
     std::array<uint64_t, 4> m{};
+    auto set = [&m](uint32_t c) { if (c < 256u) m[c >> 6u] |= 1ull << (c & 63u); };
     for (uint32_t i = 0; i < kMaxTracks; ++i) {
-        const Track &t = *tracks_[i];
-        if (t.out_kind.load() != static_cast<uint8_t>(OutKind::CrossLink) || t.p.mute.load()) continue;
-        const bool has_source = t.in_kind.load() != static_cast<uint8_t>(InKind::None) || t.has_clip.load();
-        if (!has_source) continue;
-        const uint32_t c = t.out_ch.load();
-        m[c >> 6u] |= 1ull << (c & 63u);
+        const ChanRoute &r = edit_.ch[i];
+        if (r.direct.kind != static_cast<uint8_t>(DestKind::CrossLink) || tracks_[i]->p.mute.load()) continue;
+        const bool has_source = r.in_kind != static_cast<uint8_t>(InKind::None) || tracks_[i]->has_clip.load();
+        if (has_source) set(r.direct.ch);
+    }
+    for (uint32_t b = 0; b < kBusCount; ++b) {
+        const Dest &d = edit_.bus[b].dest;
+        if (d.kind != static_cast<uint8_t>(DestKind::CrossLink)) continue;
+        set(d.ch);
+        if (bus_stereo(b)) set(d.ch + 1u);
     }
     return m;
 }
 
 void Engine::update_routing() {
+    std::lock_guard<std::mutex> g(route_m_);
     mask_ = active_cl_mask();
     if (cl_.is_open()) cl_.publish_mask(mask_.data());
 }
 
-/* ------------------------------------------------------------------------------------------------ */
+/* -------------------------------------------- broadcast --------------------------------------------- */
+
+void Engine::set_on_air(bool on) {
+    if (on && !on_air_.load()) on_air_t0_.store(mono_ns());
+    on_air_.store(on, std::memory_order_release);
+    touch();
+}
+
+void Engine::clear_cue() {
+    for (auto &t : tracks_) { t->pfl = false; t->afl = false; }
+    for (auto &b : buses_) { b->pfl = false; b->afl = false; }
+    touch();
+}
+
+bool Engine::cue_active() const {
+    for (const auto &t : tracks_) if (t->pfl.load(std::memory_order_relaxed) || t->afl.load(std::memory_order_relaxed)) return true;
+    for (const auto &b : buses_) if (b->pfl.load(std::memory_order_relaxed) || b->afl.load(std::memory_order_relaxed)) return true;
+    return false;
+}
+
+/* ---------------------------------------------------------------------------------------------------- */
 
 bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
     stop();
@@ -199,20 +431,22 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
     if (c.sample_rate != 48000u && c.sample_rate != 96000u) { err = "sample rate must be 48000 or 96000"; return false; }
     c.block = std::clamp<uint32_t>(c.block, 16u, kMaxBlock);
     c.rec_bits = c.rec_bits == 32u ? 32u : 24u;
+    c.preroll_sec = std::clamp(c.preroll_sec, 0.0, 60.0);
     {
         std::lock_guard<std::mutex> g(cfg_m_);
         cfg_ = c;
     }
-    /* memory for the audio thread */
-    cl_in_.assign(static_cast<size_t>(kMaxIo) * kMaxBlock, 0);
-    cl_out_.assign(static_cast<size_t>(kMaxIo) * kMaxBlock, 0);
-    cl_out_f_.assign(static_cast<size_t>(kMaxIo) * kMaxBlock, 0.0f);
-    hw_out_i_.assign(static_cast<size_t>(kMaxIo) * kMaxBlock, 0);
-    hw_out_f_.assign(static_cast<size_t>(kMaxIo) * kMaxBlock, 0.0f);
+    const size_t io = static_cast<size_t>(kMaxIo) * kMaxBlock;
+    cl_in_.assign(io, 0);
+    cl_out_.assign(io, 0);
+    cl_out_f_.assign(io, 0.0f);
+    hw_out_i_.assign(io, 0);
+    hw_out_f_.assign(io, 0.0f);
     src_.assign(kMaxBlock, 0);
-    x_.assign(kMaxBlock, 0.0f);
-    mst_l_.assign(kMaxBlock, 0.0f);
-    mst_r_.assign(kMaxBlock, 0.0f);
+    src2_.assign(kMaxBlock, 0);
+    clipbuf_.assign(kMaxBlock, 0);
+    for (auto *v : { &x_, &pre_, &prem_, &tmp_, &win_, &wout_, &gm_, &out_l_, &out_r_ }) v->assign(kMaxBlock, 0.0f);
+    acc_.assign(static_cast<size_t>(kAccCount + kBusCount * 2u) * kMaxBlock, 0.0f);
     cl_out_kind_.assign(kMaxIo, 0u);
     hw_out_kind_.assign(kMaxIo, 0u);
     cl_in_ptr_.resize(kMaxIo);
@@ -221,6 +455,12 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
         cl_in_ptr_[ch] = cl_in_.data() + static_cast<size_t>(ch) * kMaxBlock;
         cl_out_ptr_[ch] = cl_out_.data() + static_cast<size_t>(ch) * kMaxBlock;
     }
+    aux_g_.assign(static_cast<size_t>(kMaxTracks) * kAux, 0.0f);
+    for (uint32_t i = 0; i < kMaxTracks; ++i)
+        for (uint32_t k = 0; k < kAux; ++k) aux_g_[i * kAux + k] = db_to_gain(tracks_[i]->aux_db[k].load());
+    mute_g_.assign(kMaxTracks, 1.0f);
+    for (uint32_t i = 0; i < kMaxTracks; ++i) mute_g_[i] = tracks_[i]->p.mute.load() ? 0.0f : 1.0f;
+    for (uint32_t b = 0; b < kBusCount; ++b) bus_g_[b] = buses_[b]->mute.load() ? 0.0f : db_to_gain(buses_[b]->level_db.load());
     for (auto &t : tracks_) {
         if (!t->play.ready()) t->play.init(kRingFrames);
         if (!t->rec.ready()) t->rec.init(kRecRingFrames);
@@ -228,14 +468,32 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
         t->rec.clear();
         t->strip.prepare(c.sample_rate);
     }
-    master_g_ = db_to_gain(master_db.load());
+    for (auto &r : bus_rec_) r.clear();
+    master_g_ = master_mute.load() ? 0.0f : db_to_gain(master_db.load());
     rt_rate_ = c.sample_rate;
+    xf_len_ = c.sample_rate >= 96000u ? 480u : 240u;
+    xf_on_ = false;
+    xf_pos_ = 0u;
+    xf_busy_ = false;
+    {
+        std::lock_guard<std::mutex> g(route_m_);
+        const int p = pending_.exchange(-1);
+        if (p >= 0) { cur_.store(p); ack_seq_.store(plans_[static_cast<size_t>(p)].seq); }
+        prev_.store(-1);
+    }
     state_ = static_cast<uint8_t>(TransportState::Stopped);
     run_state_ = state_.load();
     rt_state_ = state_.load();
+    rt_clock_mode_.store(static_cast<uint8_t>(c.clock), std::memory_order_relaxed);
+    rt_prev_run_ = 0u;
     req_ = ReqNone;
+    locate_pending_ = false;
     position_ = 0u;
     rt_blocks_ = 0u;
+    cap_on_ = false;
+    cap_ack_ = false;
+    cap_frames_ = 0u;
+    for (auto &w : cap_set_) w.store(0u);
     disk_underruns_ = rec_overruns_ = late_blocks_ = recorded_frames_ = 0u;
     disk_max_ns_ = 0;
     worst_ns_ = 0;
@@ -272,10 +530,9 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
 
 void Engine::stop() {
     if (!running_.load() && !disk_th_.joinable() && !clock_th_.joinable()) return;
-    /* the transport stops first so the disk thread closes every recording cleanly */
     if (state_.load() != static_cast<uint8_t>(TransportState::Stopped)) {
         stop_transport();
-        for (int i = 0; i < 300 && state_.load() != static_cast<uint8_t>(TransportState::Stopped); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        for (int i = 0; i < 400 && state_.load() != static_cast<uint8_t>(TransportState::Stopped); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     quit_ = true;
     if (clock_th_.joinable()) clock_th_.join();
@@ -284,8 +541,21 @@ void Engine::stop() {
     if (disk_th_.joinable()) disk_th_.join();
     cl_.idle();
     cl_.close();
-    running_ = false;
+    {
+        std::lock_guard<std::mutex> g(route_m_);
+        running_ = false;
+        const int p = pending_.exchange(-1);
+        if (p >= 0) { cur_.store(p); ack_seq_.store(plans_[static_cast<size_t>(p)].seq); }
+        prev_.store(-1);
+        if (dirty_) (void)commit_locked();
+    }
     touch();
+}
+
+bool Engine::power_off(std::string &why) {
+    if (!guard("stop")) { why = "ON AIR: release the ON AIR lock to stop the engine"; return false; }
+    stop();
+    return true;
 }
 
 /* --------------------------------- transport ---------------------------------------------------- */
@@ -311,39 +581,57 @@ void Engine::stop_transport() {
 }
 
 void Engine::locate(uint64_t s) {
-    req_pos_.store(s);
+    req_pos_.store(s, std::memory_order_relaxed);
+    locate_pending_.store(true, std::memory_order_release);
     req_.store(ReqLocate, std::memory_order_release);
     if (!running()) position_.store(s);
     touch();
 }
 
-int Engine::load_clips(const std::string &dir, std::string &err) {
+int Engine::load_clips(const std::string &src, std::string &err) {
     if (transport() != TransportState::Stopped) { err = "stop the transport first"; return -1; }
-    const std::vector<std::string> files = wav_files(dir);
-    if (files.empty()) { err = "no .wav files in " + dir; return 0; }
     const uint32_t rate = config().sample_rate;
-    int loaded = 0, refused = 0;
-    std::lock_guard<std::mutex> g(files_m_);
-    for (auto &t : tracks_) { t->clip_path.clear(); t->has_clip = false; }
-    /* track_NNN.wav goes to track NNN; other names fill tracks in name order */
-    uint32_t next = 0u;
-    for (const std::string &f : files) {
-        uint32_t idx = kMaxTracks;
-        unsigned v = 0;
-        if (std::sscanf(f.c_str(), "track_%3u.wav", &v) == 1 && v >= 1u && v <= kMaxTracks) idx = v - 1u;
-        else {
-            while (next < kMaxTracks && tracks_[next]->has_clip.load()) ++next;
-            idx = next;
+    int loaded = 0;
+    {
+        std::lock_guard<std::mutex> g(files_m_);
+        for (auto &t : tracks_) { t->clip_path.clear(); t->has_clip = false; }
+        clip_src_.clear();
+        clip_poly_ = false;
+        if (is_file(src)) {
+            disk::PolyWavReader r;
+            if (!r.open(src)) { err = "not a readable WAV: " + src; return 0; }
+            if (r.sample_rate() != rate) { err = "file is " + std::to_string(r.sample_rate()) + " Hz, session " + std::to_string(rate) + " Hz"; return 0; }
+            for (uint16_t c = 0; c < r.channels(); ++c) {
+                const uint16_t m = r.map()[c];
+                if (m >= 1u && m <= kMaxTracks) { tracks_[m - 1u]->clip_path = src; tracks_[m - 1u]->has_clip = true; ++loaded; }
+            }
+            clip_src_ = src;
+            clip_poly_ = true;
+        } else {
+            const std::vector<std::string> files = wav_files(src);
+            if (files.empty()) { err = "no .wav files in " + src; return 0; }
+            int refused = 0;
+            uint32_t next = 0u;
+            for (const std::string &f : files) {
+                uint32_t idx = kMaxTracks;
+                unsigned v = 0;
+                if (std::sscanf(f.c_str(), "track_%3u.wav", &v) == 1 && v >= 1u && v <= kMaxTracks) idx = v - 1u;
+                else {
+                    while (next < kMaxTracks && tracks_[next]->has_clip.load()) ++next;
+                    idx = next;
+                }
+                if (idx >= kMaxTracks) break;
+                const std::string path = src + "/" + f;
+                disk::WavReader r;
+                if (!r.open(path) || r.sample_rate() != rate) { ++refused; continue; }
+                tracks_[idx]->clip_path = path;
+                tracks_[idx]->has_clip = true;
+                ++loaded;
+            }
+            if (refused > 0) err = std::to_string(refused) + " file(s) not readable or not at " + std::to_string(rate) + " Hz";
+            clip_src_ = src;
         }
-        if (idx >= kMaxTracks) break;
-        const std::string path = dir + "/" + f;
-        disk::WavReader r;
-        if (!r.open(path) || r.sample_rate() != rate) { ++refused; continue; }
-        tracks_[idx]->clip_path = path;
-        tracks_[idx]->has_clip = true;
-        ++loaded;
     }
-    if (refused > 0) err = std::to_string(refused) + " file(s) not readable or not at " + std::to_string(rate) + " Hz";
     update_routing();
     touch();
     return loaded;
@@ -351,8 +639,12 @@ int Engine::load_clips(const std::string &dir, std::string &err) {
 
 void Engine::clear_clips() {
     if (transport() != TransportState::Stopped) return;
-    std::lock_guard<std::mutex> g(files_m_);
-    for (auto &t : tracks_) { t->clip_path.clear(); t->has_clip = false; }
+    {
+        std::lock_guard<std::mutex> g(files_m_);
+        for (auto &t : tracks_) { t->clip_path.clear(); t->has_clip = false; }
+        clip_src_.clear();
+        clip_poly_ = false;
+    }
     update_routing();
     touch();
 }
@@ -362,11 +654,22 @@ std::string Engine::clip_name(uint32_t t) const {
     std::lock_guard<std::mutex> g(files_m_);
     const std::string &p = tracks_[t]->clip_path;
     const size_t k = p.find_last_of("/\\");
-    return k == std::string::npos ? p : p.substr(k + 1u);
+    std::string n = k == std::string::npos ? p : p.substr(k + 1u);
+    if (clip_poly_ && !n.empty()) n += " #" + std::to_string(t + 1u);
+    return n;
+}
+
+std::string Engine::clip_source() const {
+    std::lock_guard<std::mutex> g(files_m_);
+    return clip_src_;
+}
+
+std::string Engine::last_recording() const {
+    std::lock_guard<std::mutex> g(rec_m_);
+    return last_rec_path_;
 }
 
 void Engine::wait_rt_state(uint8_t s) {
-    /* the audio thread acknowledges every state at the end of a block; without one running there is nothing to wait for */
     const uint64_t b0 = rt_blocks_.load();
     for (int i = 0; i < 2000 && rt_state_.load(std::memory_order_acquire) != s; ++i) {
         if (i > 200 && rt_blocks_.load() == b0) break;
@@ -374,40 +677,343 @@ void Engine::wait_rt_state(uint8_t s) {
     }
 }
 
+/* ------------------------------------------- disk thread ------------------------------------------- */
+
+/*
+ * Capture: the audio thread writes every source of the capture set into its ring in every block (whole blocks only,
+ * so all rings stay aligned; cap_frames_ counts them). The disk thread moves frames out in the same order for every
+ * channel: into the RAM pre-roll while no recording is open, into the recorder sinks while one is. The audio thread
+ * marks the capture frame index where Recording started (rec_start_mark_) and ended (rec_end_mark_); the recording
+ * is [start - pre-roll, end), so pre-roll and live audio join without a gap or an overlap.
+ */
+struct Engine::Recorder {
+    std::vector<uint16_t> set;            /* sources: 0..255 tracks, 256 + k extra */
+    std::vector<SampleRing *> rings;
+    uint64_t consumed = 0u;               /* capture frames taken out of the rings */
+    /* pre-roll: packed 24-bit interleaved frames */
+    std::unique_ptr<uint8_t[]> pr;
+    uint64_t pr_cap = 0u;                 /* frames */
+    uint64_t pr_w = 0u;                   /* frames ever written (the newest is pr_w - 1) */
+    double pr_sec_req = -1.0;
+    uint32_t rate = 48000u;
+    /* sinks */
+    bool open = false;
+    RecFormat fmt = RecFormat::PolyWav;
+    disk::PolyWavWriter poly;
+    std::vector<std::unique_ptr<disk::WavWriter>> mono;
+    disk::PolyMirror mirror;
+    bool mirror_on = false;
+    std::string path;
+    uint64_t file_frames = 0u, pr_written = 0u;
+    bool failed = false;
+    /* scratch */
+    std::vector<int32_t> deint, inter;
+    std::vector<int32_t *> dptr;
+    /* write rate */
+    uint64_t rate_bytes0 = 0u;
+    int64_t rate_t0 = 0;
+    double mb_s = 0.0;
+
+    uint32_t nch() const { return static_cast<uint32_t>(set.size()); }
+
+    void alloc_scratch() {
+        deint.assign(static_cast<size_t>(nch()) * kCapChunk, 0);
+        inter.assign(static_cast<size_t>(nch()) * kCapChunk, 0);
+        dptr.resize(nch());
+        for (uint32_t c = 0; c < nch(); ++c) dptr[c] = deint.data() + static_cast<size_t>(c) * kCapChunk;
+    }
+    void alloc_preroll(double sec, uint32_t sr) {
+        pr_sec_req = sec;
+        rate = sr;
+        pr.reset();
+        pr_cap = 0u;
+        pr_w = 0u;
+        if (sec <= 0.0 || nch() == 0u) return;
+        uint64_t frames = static_cast<uint64_t>(sec * sr);
+        frames = std::min<uint64_t>(frames, kPrerollBudget / (static_cast<uint64_t>(nch()) * 3u));
+        if (frames == 0u) return;
+        pr.reset(new (std::nothrow) uint8_t[frames * nch() * 3u]); /* pages are touched as the pre-roll fills */
+        if (pr) pr_cap = frames;
+    }
+    uint64_t pr_fill() const { return std::min(pr_w, pr_cap); }
+    /* k frames are available in every ring: read them (deinterleaved + interleaved) */
+    void take(uint32_t k) {
+        for (uint32_t c = 0; c < nch(); ++c) rings[c]->read(dptr[c], k);
+        const uint32_t n = nch();
+        for (uint32_t c = 0; c < n; ++c) {
+            const int32_t *s = dptr[c];
+            int32_t *d = inter.data() + c;
+            for (uint32_t i = 0; i < k; ++i) d[static_cast<size_t>(i) * n] = s[i];
+        }
+        consumed += k;
+    }
+    void to_preroll(uint32_t k) {
+        if (pr_cap == 0u) return;
+        const uint32_t n = nch();
+        const size_t fb = static_cast<size_t>(n) * 3u;
+        for (uint32_t i = 0; i < k; ++i) {
+            uint8_t *d = pr.get() + static_cast<size_t>((pr_w + i) % pr_cap) * fb;
+            const int32_t *s = inter.data() + static_cast<size_t>(i) * n;
+            for (uint32_t c = 0; c < n; ++c, d += 3) {
+                const uint32_t v = static_cast<uint32_t>(s[c]);
+                d[0] = static_cast<uint8_t>(v); d[1] = static_cast<uint8_t>(v >> 8); d[2] = static_cast<uint8_t>(v >> 16);
+            }
+        }
+        pr_w += k;
+    }
+    bool sink(const int32_t *frames, uint32_t k, int32_t *const *planar) {
+        bool ok = true;
+        if (fmt == RecFormat::PolyWav) ok = poly.write_frames(frames, k);
+        else
+            for (uint32_t c = 0; c < nch(); ++c) {
+                if (planar != nullptr) ok = mono[c]->write(planar[c], k) && ok;
+                else {
+                    std::vector<int32_t> tmp(k);
+                    for (uint32_t i = 0; i < k; ++i) tmp[i] = frames[static_cast<size_t>(i) * nch() + c];
+                    ok = mono[c]->write(tmp.data(), k) && ok;
+                }
+            }
+        file_frames += k;
+        if (!ok) failed = true;
+        return ok;
+    }
+    /* the newest `frames` of the pre-roll into the sinks */
+    void flush_preroll(uint64_t frames) {
+        frames = std::min(frames, pr_fill());
+        const uint32_t n = nch();
+        std::vector<int32_t> buf(static_cast<size_t>(n) * kCapChunk);
+        uint64_t f = pr_w - frames;
+        while (f < pr_w) {
+            const uint32_t k = static_cast<uint32_t>(std::min<uint64_t>(kCapChunk, pr_w - f));
+            for (uint32_t i = 0; i < k; ++i) {
+                const uint8_t *s = pr.get() + static_cast<size_t>((f + i) % pr_cap) * n * 3u;
+                int32_t *d = buf.data() + static_cast<size_t>(i) * n;
+                for (uint32_t c = 0; c < n; ++c, s += 3)
+                    d[c] = static_cast<int32_t>(static_cast<uint32_t>(s[0]) << 8 | static_cast<uint32_t>(s[1]) << 16 | static_cast<uint32_t>(s[2]) << 24) >> 8;
+            }
+            sink(buf.data(), k, nullptr);
+            f += k;
+        }
+        pr_written = frames;
+    }
+};
+
 void Engine::disk_main() {
+    Recorder R;
     std::vector<int32_t> buf(kDiskChunk);
     std::vector<std::unique_ptr<disk::WavReader>> readers(kMaxTracks);
-    std::vector<std::unique_ptr<disk::WavWriter>> writers(kMaxTracks);
-    auto close_writers = [&]() {
-        /* drain what the audio thread queued, then close */
-        for (uint32_t i = 0; i < kMaxTracks; ++i) {
-            if (!writers[i]) continue;
-            Track &t = *tracks_[i];
-            for (;;) {
-                const uint32_t k = static_cast<uint32_t>(std::min<uint64_t>(t.rec.available(), kDiskChunk));
-                if (k == 0u) break;
-                t.rec.read(buf.data(), k);
-                writers[i]->write(buf.data(), k);
-            }
-            writers[i]->close();
-            writers[i].reset();
-        }
-        rec_files_ = 0u;
+    std::unique_ptr<disk::PolyWavReader> poly_reader;
+    std::vector<int32_t> pbuf;                    /* poly playback: [channel][kDiskChunk] */
+    std::vector<int32_t *> pptr;
+    std::vector<int> pmap;                        /* poly channel -> track (-1 none) */
+
+    auto ring_of = [this](uint16_t src) -> SampleRing * { return src < kMaxTracks ? &tracks_[src]->rec : &bus_rec_[src - kMaxTracks]; };
+    auto desired_set = [this]() {
+        std::vector<uint16_t> v;
+        for (uint16_t i = 0; i < kMaxTracks; ++i) if (tracks_[i]->arm.load()) v.push_back(i);
+        const SessionConfig c = config();
+        if (c.rec_pgm) { v.push_back(static_cast<uint16_t>(kMaxTracks + 0u)); v.push_back(static_cast<uint16_t>(kMaxTracks + 1u)); }
+        if (c.rec_clean) { v.push_back(static_cast<uint16_t>(kMaxTracks + 2u)); v.push_back(static_cast<uint16_t>(kMaxTracks + 3u)); }
+        return v;
     };
+    auto wait_cap_ack = [this](bool v) {
+        const uint64_t b0 = rt_blocks_.load();
+        for (int i = 0; i < 2000 && cap_ack_.load(std::memory_order_acquire) != v; ++i) {
+            if (i > 100 && rt_blocks_.load() == b0) break; /* no audio thread running */
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+    };
+    /* (re)builds the capture set while capture is off; the pre-roll restarts */
+    auto set_capture = [&](const std::vector<uint16_t> &want, double pr_sec, uint32_t rate) {
+        cap_on_.store(false, std::memory_order_release);
+        wait_cap_ack(false);
+        for (uint16_t s : R.set) ring_of(s)->clear();
+        for (uint16_t s : want) ring_of(s)->clear();
+        R.set = want;
+        R.rings.clear();
+        for (uint16_t s : want) R.rings.push_back(ring_of(s));
+        std::array<uint64_t, 5> bits{};
+        for (uint16_t s : want) bits[s >> 6u] |= 1ull << (s & 63u);
+        for (size_t i = 0; i < 5; ++i) cap_set_[i].store(bits[i], std::memory_order_relaxed);
+        cap_frames_.store(0u, std::memory_order_relaxed);
+        R.consumed = 0u;
+        R.alloc_scratch();
+        R.alloc_preroll(pr_sec, rate);
+        cap_on_.store(!want.empty(), std::memory_order_release);
+        if (!want.empty()) wait_cap_ack(true);
+    };
+    /* frames readable from every ring (aligned), at most `limit` */
+    auto avail = [&](uint64_t limit) -> uint32_t {
+        uint64_t a = limit;
+        for (SampleRing *r : R.rings) a = std::min<uint64_t>(a, r->available());
+        return static_cast<uint32_t>(std::min<uint64_t>(a, kCapChunk));
+    };
+    auto publish_rec = [&](bool force) {
+        const int64_t now = mono_ns();
+        if (!force && now - R.rate_t0 < 250000000LL) return;
+        if (R.rate_t0 != 0 && now > R.rate_t0) {
+            const uint64_t b = R.open && R.fmt == RecFormat::PolyWav ? R.poly.data_bytes() : R.file_frames * R.nch() * 3u;
+            R.mb_s = static_cast<double>(b - std::min(b, R.rate_bytes0)) / (static_cast<double>(now - R.rate_t0) / 1e9) / 1e6;
+            R.rate_bytes0 = b;
+        }
+        R.rate_t0 = now;
+        std::lock_guard<std::mutex> g(rec_m_);
+        RecorderStatus &s = rec_status_;
+        s.active = R.open;
+        s.channels = R.nch();
+        s.preroll_sec = R.rate != 0u ? static_cast<double>(R.pr_cap) / R.rate : 0.0;
+        s.preroll_fill_sec = R.rate != 0u ? static_cast<double>(R.pr_fill()) / R.rate : 0.0;
+        if (R.open) {
+            s.format = R.fmt == RecFormat::PolyWav ? "Poly-WAV RF64" : "Mono WAV";
+            s.primary_path = R.path;
+            s.frames = R.file_frames;
+            s.bytes = R.fmt == RecFormat::PolyWav ? R.poly.data_bytes() : R.file_frames * R.nch() * 3u;
+            s.mb_s = R.mb_s;
+            s.max_chunk_ms = R.fmt == RecFormat::PolyWav ? static_cast<double>(R.poly.max_block_ns()) / 1e6 : s.max_chunk_ms;
+            s.preroll_written_sec = R.rate != 0u ? static_cast<double>(R.pr_written) / R.rate : 0.0;
+            s.mirror_on = R.mirror_on;
+            s.mirror_ok = !R.mirror_on || !R.mirror.degraded();
+            s.mirror_dropped = R.mirror.dropped_blocks();
+            s.mirror_max_chunk_ms = static_cast<double>(R.mirror.max_block_ns()) / 1e6;
+            s.failed = R.failed || R.poly.failed();
+        } else {
+            s.mb_s = 0.0;
+        }
+    };
+    auto open_sinks = [&](uint64_t time_ref) {
+        const SessionConfig c = config();
+        R.fmt = c.rec_format;
+        R.file_frames = 0u;
+        R.pr_written = 0u;
+        R.failed = false;
+        R.mirror_on = false;
+        R.mono.clear();
+        if (R.nch() == 0u || c.rec_dir.empty()) return false;
+        auto src_code = [](uint16_t s) -> uint16_t {
+            if (s < kMaxTracks) return static_cast<uint16_t>(s + 1u);
+            static const uint16_t ex[4] = { disk::kMapPgmL, disk::kMapPgmR, disk::kMapCleanL, disk::kMapCleanR };
+            return ex[s - kMaxTracks];
+        };
+        if (R.fmt == RecFormat::PolyWav) {
+            disk::PolyFormat f;
+            f.sample_rate = c.sample_rate;
+            f.bits = c.rec_bits;
+            for (uint16_t s : R.set) f.map.push_back(src_code(s));
+            f.bext.description = "BroadcastDAW black box, " + std::to_string(R.nch()) + " channels";
+            f.bext.time_reference = time_ref;
+            const std::string name = "/blackbox_" + stamp() + ".wav";
+            R.path = c.rec_dir + name;
+            if (!R.poly.open(R.path, f)) return false;
+            if (!c.mirror_dir.empty() && R.mirror.start(c.mirror_dir + name, f, disk::PolyWavWriter::kDefaultBlock)) {
+                R.mirror_on = true;
+                R.poly.set_block_sink([&R](const uint8_t *p, size_t n) { R.mirror.push(p, n); });
+            } else {
+                R.poly.set_block_sink(nullptr);
+            }
+        } else {
+            uint32_t opened = 0u;
+            for (uint16_t s : R.set) {
+                char nm[64];
+                if (s < kMaxTracks) std::snprintf(nm, sizeof(nm), "/track_%03u.wav", s + 1u);
+                else std::snprintf(nm, sizeof(nm), "/%s.wav", s == kMaxTracks ? "pgm_L" : s == kMaxTracks + 1u ? "pgm_R" : s == kMaxTracks + 2u ? "clean_L" : "clean_R");
+                auto w = std::make_unique<disk::WavWriter>();
+                disk::BextInfo b;
+                b.description = s < kMaxTracks ? "BroadcastDAW track " + std::to_string(s + 1u) : std::string("BroadcastDAW bus");
+                b.time_reference = time_ref;
+                if (w->open(c.rec_dir + nm, c.sample_rate, c.rec_bits, b)) ++opened;
+                R.mono.push_back(std::move(w));
+            }
+            R.path = c.rec_dir;
+            if (opened == 0u) return false;
+        }
+        R.open = true;
+        rec_files_ = R.fmt == RecFormat::PolyWav ? 1u : R.nch();
+        {
+            std::lock_guard<std::mutex> g(rec_m_);
+            last_rec_path_ = R.path;
+            rec_status_.max_chunk_ms = 0.0;
+        }
+        return true;
+    };
+    auto close_sinks = [&]() {
+        if (!R.open) return;
+        if (R.fmt == RecFormat::PolyWav) {
+            if (!R.poly.close()) R.failed = true;
+            if (R.mirror_on) R.mirror.stop();
+        } else {
+            for (auto &w : R.mono) if (w) w->close();
+            R.mono.clear();
+        }
+        publish_rec(true);
+        R.open = false;
+        rec_files_ = 0u;
+        publish_rec(true);
+    };
+    /* move capture frames until `consumed` reaches `until` (or all available), into the pre-roll or the sinks */
+    auto drain = [&](uint64_t until, bool to_file) -> bool {
+        bool any = false;
+        for (;;) {
+            const uint64_t lim = until > R.consumed ? until - R.consumed : 0u;
+            const uint32_t k = avail(lim);
+            if (k == 0u) break;
+            R.take(k);
+            if (to_file) R.sink(R.inter.data(), k, R.dptr.data());
+            else R.to_preroll(k);
+            any = true;
+        }
+        return any;
+    };
+
     auto prepare_play = [&](uint64_t pos) {
         std::lock_guard<std::mutex> g(files_m_);
+        poly_reader.reset();
         for (uint32_t i = 0; i < kMaxTracks; ++i) {
             Track &t = *tracks_[i];
             t.play.clear();
             t.clip_eof = false;
-            if (!t.has_clip.load()) { readers[i].reset(); continue; }
-            if (!readers[i]) readers[i] = std::make_unique<disk::WavReader>();
+            readers[i].reset();
+        }
+        if (clip_poly_) {
+            poly_reader = std::make_unique<disk::PolyWavReader>();
+            if (!poly_reader->open(clip_src_)) { poly_reader.reset(); for (auto &t : tracks_) t->clip_eof = true; return; }
+            poly_reader->seek(pos);
+            const uint16_t n = poly_reader->channels();
+            pbuf.assign(static_cast<size_t>(n) * kDiskChunk, 0);
+            pptr.assign(n, nullptr);
+            pmap.assign(n, -1);
+            for (uint16_t c = 0; c < n; ++c) {
+                const uint16_t m = poly_reader->map()[c];
+                if (m >= 1u && m <= kMaxTracks && tracks_[m - 1u]->has_clip.load()) { pmap[c] = m - 1; pptr[c] = pbuf.data() + static_cast<size_t>(c) * kDiskChunk; }
+            }
+            return;
+        }
+        for (uint32_t i = 0; i < kMaxTracks; ++i) {
+            Track &t = *tracks_[i];
+            if (!t.has_clip.load()) continue;
+            readers[i] = std::make_unique<disk::WavReader>();
             if (!readers[i]->open(t.clip_path)) { readers[i].reset(); t.clip_eof = true; continue; }
             readers[i]->seek(pos);
         }
     };
     auto fill = [&](bool full) {
         bool any = false;
+        if (poly_reader) {
+            for (;;) {
+                uint64_t space = kDiskChunk;
+                for (size_t c = 0; c < pmap.size(); ++c) if (pmap[c] >= 0) space = std::min<uint64_t>(space, tracks_[static_cast<size_t>(pmap[c])]->play.space());
+                if (space < kDiskChunk / 2u) break;
+                const uint32_t k = poly_reader->read(pptr.data(), static_cast<uint32_t>(space));
+                for (size_t c = 0; c < pmap.size(); ++c) if (pmap[c] >= 0 && k != 0u) tracks_[static_cast<size_t>(pmap[c])]->play.write(pptr[c], k);
+                any = any || k != 0u;
+                if (k == 0u || poly_reader->remaining() == 0u) {
+                    for (size_t c = 0; c < pmap.size(); ++c) if (pmap[c] >= 0) tracks_[static_cast<size_t>(pmap[c])]->clip_eof.store(true, std::memory_order_release);
+                    poly_reader.reset();
+                    break;
+                }
+                if (!full) break;
+            }
+            return any;
+        }
         for (uint32_t i = 0; i < kMaxTracks; ++i) {
             if (!readers[i]) continue;
             Track &t = *tracks_[i];
@@ -415,49 +1021,69 @@ void Engine::disk_main() {
                 const uint32_t k = readers[i]->read(buf.data(), kDiskChunk);
                 if (k != 0u) t.play.write(buf.data(), k);
                 any = any || k != 0u;
-                /* the last frame of the file is queued: the audio thread may drain the ring to empty without an underrun */
                 if (k == 0u || readers[i]->remaining() == 0u) { t.clip_eof.store(true, std::memory_order_release); readers[i].reset(); break; }
                 if (!full) break;
             }
-            if (!readers[i]) continue;
         }
         return any;
     };
+
+    {
+        const SessionConfig c = config();
+        set_capture(desired_set(), c.preroll_sec, c.sample_rate);
+    }
+    int64_t next_set_check = 0;
     while (!quit_.load(std::memory_order_acquire)) {
         const uint8_t rq = req_.exchange(ReqNone, std::memory_order_acq_rel);
         const uint8_t st = state_.load();
         if (rq == ReqStop || rq == ReqLocate || ((rq == ReqPlay || rq == ReqRecord) && st != static_cast<uint8_t>(TransportState::Stopped))) {
             if (st != static_cast<uint8_t>(TransportState::Stopped)) {
+                const bool was_rec = st == static_cast<uint8_t>(TransportState::Recording);
+                const uint64_t es0 = rec_end_seq_.load(std::memory_order_acquire);
                 run_state_.store(static_cast<uint8_t>(TransportState::Stopped), std::memory_order_release);
                 wait_rt_state(static_cast<uint8_t>(TransportState::Stopped));
-                close_writers();
+                if (was_rec && R.open) {
+                    /* the recording ends exactly at the block where the audio thread left Recording */
+                    const uint64_t end = rec_end_seq_.load(std::memory_order_acquire) != es0 ? rec_end_mark_.load(std::memory_order_acquire) : cap_frames_.load();
+                    for (int i = 0; i < 4000 && R.consumed < end; ++i) {
+                        if (!drain(end, true)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                    close_sinks();
+                }
                 state_.store(static_cast<uint8_t>(TransportState::Stopped), std::memory_order_release);
             }
-            if (rq == ReqLocate) position_.store(req_pos_.load());
+            if (rq == ReqLocate) {
+                locate_pending_.store(false, std::memory_order_release);
+                position_.store(req_pos_.load(std::memory_order_relaxed));
+            }
             if (rq == ReqStop || rq == ReqLocate) { touch(); continue; }
         }
         if (rq == ReqPlay || rq == ReqRecord) {
+            if (locate_pending_.exchange(false, std::memory_order_acq_rel))
+                position_.store(req_pos_.load(std::memory_order_relaxed));
             const uint64_t pos = position_.load();
             prepare_play(pos);
             fill(true);
             if (rq == ReqRecord) {
                 const SessionConfig c = config();
-                uint32_t opened = 0u;
-                for (uint32_t i = 0; i < kMaxTracks; ++i) {
-                    Track &t = *tracks_[i];
-                    if (!t.arm.load()) continue;
-                    t.rec.clear();
-                    char nm[64];
-                    std::snprintf(nm, sizeof(nm), "/track_%03u.wav", i + 1u);
-                    auto w = std::make_unique<disk::WavWriter>();
-                    disk::BextInfo b;
-                    b.description = "BroadcastDAW track " + std::to_string(i + 1u);
-                    b.time_reference = pos;
-                    if (w->open(c.rec_dir + nm, c.sample_rate, c.rec_bits, b)) { writers[i] = std::move(w); ++opened; }
-                }
-                rec_files_ = opened;
+                const std::vector<uint16_t> want = desired_set();
+                if (want != R.set || c.preroll_sec != R.pr_sec_req) set_capture(want, c.preroll_sec, c.sample_rate);
+                const uint64_t ss0 = rec_start_seq_.load(std::memory_order_acquire);
+                const uint64_t pr_frames = R.pr_fill();
+                const bool opened = open_sinks(pos >= pr_frames ? pos - pr_frames : 0u);
                 run_state_.store(static_cast<uint8_t>(TransportState::Recording), std::memory_order_release);
+                wait_rt_state(static_cast<uint8_t>(TransportState::Recording));
+                if (opened) {
+                    /* everything before the start mark is pre-roll; the newest pre-roll frames lead the file */
+                    const uint64_t start = rec_start_seq_.load(std::memory_order_acquire) != ss0 ? rec_start_mark_.load(std::memory_order_acquire) : cap_frames_.load();
+                    for (int i = 0; i < 4000 && R.consumed < start; ++i) {
+                        if (!drain(start, false)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                    R.flush_preroll(R.pr_fill());
+                    R.pr_w = 0u; /* the pre-roll restarts after the recording */
+                }
                 state_.store(static_cast<uint8_t>(TransportState::Recording), std::memory_order_release);
+                publish_rec(true);
             } else {
                 run_state_.store(static_cast<uint8_t>(TransportState::Playing), std::memory_order_release);
                 state_.store(static_cast<uint8_t>(TransportState::Playing), std::memory_order_release);
@@ -467,32 +1093,32 @@ void Engine::disk_main() {
         }
         bool busy = false;
         const int64_t pass0 = mono_ns();
-        if (st != static_cast<uint8_t>(TransportState::Stopped)) {
-            busy = fill(false);
-            if (st == static_cast<uint8_t>(TransportState::Recording)) {
-                uint64_t rec_max = 0u;
-                for (uint32_t i = 0; i < kMaxTracks; ++i) {
-                    if (!writers[i]) continue;
-                    Track &t = *tracks_[i];
-                    /* drain everything queued for this track (fewer, larger writes) */
-                    for (;;) {
-                        const uint32_t k = static_cast<uint32_t>(std::min<uint64_t>(t.rec.available(), kDiskChunk));
-                        if (k == 0u) break;
-                        t.rec.read(buf.data(), k);
-                        writers[i]->write(buf.data(), k);
-                        busy = true;
-                    }
-                    rec_max = std::max(rec_max, writers[i]->frames());
-                }
-                recorded_frames_.store(rec_max);
-            }
+        if (st != static_cast<uint8_t>(TransportState::Stopped)) busy = fill(false);
+        if (R.open) {
+            busy = drain(UINT64_MAX, true) || busy;
+            recorded_frames_.store(R.file_frames);
+        } else if (!R.set.empty()) {
+            busy = drain(UINT64_MAX, false) || busy;
         }
+        /* the capture set follows the armed tracks (and the pre-roll setting) while no recording is open */
+        const int64_t now = mono_ns();
+        if (!R.open && now >= next_set_check) {
+            next_set_check = now + 50000000LL;
+            const SessionConfig c = config();
+            const std::vector<uint16_t> want = desired_set();
+            if (want != R.set || c.preroll_sec != R.pr_sec_req) set_capture(want, c.preroll_sec, c.sample_rate);
+        }
+        publish_rec(false);
         const int64_t pass = mono_ns() - pass0;
         if (pass > disk_max_ns_.load(std::memory_order_relaxed)) disk_max_ns_.store(pass, std::memory_order_relaxed);
         if (!busy) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
     run_state_.store(static_cast<uint8_t>(TransportState::Stopped));
-    close_writers();
+    if (R.open) {
+        drain(UINT64_MAX, true);
+        close_sinks();
+    }
+    cap_on_.store(false);
     state_.store(static_cast<uint8_t>(TransportState::Stopped));
 }
 
@@ -509,13 +1135,13 @@ void Engine::clock_main() {
         const int64_t now = mono_ns();
         if (now - due > static_cast<int64_t>(period)) {
             late_blocks_.fetch_add(1u, std::memory_order_relaxed);
-            /* far behind (debugger, sleep): resynchronise instead of bursting */
             if (now - due > static_cast<int64_t>(period * 8.0)) { k = static_cast<uint64_t>(static_cast<double>(now - t0) / period); }
         }
         process(nullptr, 0u, nullptr, 0u, c.block, due);
         ++k;
     }
 }
+
 
 /* ------------------------------------------- real time -------------------------------------------- */
 
@@ -545,13 +1171,101 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
     const bool cl = cl_.is_open();
     if (cl) cl_.read_inputs(cl_in_ptr_.data(), n);
 
+    /* ---- plan adoption (RCU): only between crossfades ---- */
+    if (!xf_on_) {
+        const int p = pending_.exchange(-1, std::memory_order_acq_rel);
+        if (p >= 0) {
+            const int c = cur_.load(std::memory_order_relaxed);
+            if (p != c) {
+                const bool first_blk = (rt_blocks_.load(std::memory_order_relaxed) == 0u);
+                cur_.store(p, std::memory_order_relaxed);
+                ack_seq_.store(plans_[static_cast<size_t>(p)].seq, std::memory_order_release);
+                const RoutingPlan &np = plans_[static_cast<size_t>(p)], &op = plans_[static_cast<size_t>(c)];
+                uint32_t changed = 0u;
+                for (uint32_t i = 0; i < kMaxTracks; ++i) { chg_[i] = np.ch[i] != op.ch[i] ? 1u : 0u; changed += chg_[i]; }
+                for (uint32_t b = 0; b < kBusCount; ++b) { bus_chg_[b] = np.bus[b] != op.bus[b] ? 1u : 0u; changed += bus_chg_[b]; }
+                plan_swaps_.fetch_add(1u, std::memory_order_relaxed);
+                if (!first_blk && changed != 0u) {
+                    prev_.store(c, std::memory_order_relaxed);
+                    lines_faded_.fetch_add(changed, std::memory_order_relaxed);
+                    xf_on_ = true;
+                    xf_pos_ = 0u;
+                    xf_busy_.store(true, std::memory_order_relaxed);
+                } else {
+                    prev_.store(-1, std::memory_order_release);
+                }
+            }
+        }
+    }
+    const RoutingPlan &P = plans_[static_cast<size_t>(cur_.load(std::memory_order_relaxed))];
+    const int pv = prev_.load(std::memory_order_relaxed);
+    const RoutingPlan &PO = xf_on_ && pv >= 0 ? plans_[static_cast<size_t>(pv)] : P;
+    const bool xf = xf_on_ && pv >= 0;
+    if (xf) {
+        /* raised-cosine crossfade: win + wout = 1 */
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint32_t k = xf_pos_ + i + 1u;
+            const float t = k >= xf_len_ ? 1.0f : static_cast<float>(k) / static_cast<float>(xf_len_);
+            win_[i] = 0.5f - 0.5f * std::cos(3.14159265358979f * t);
+            wout_[i] = 1.0f - win_[i];
+        }
+    }
+
+    /* ---- capture (pre-roll / recorder): whole blocks for every source of the set, or none ---- */
+    const bool capon = cap_on_.load(std::memory_order_acquire);
+    uint64_t cs[5] = { 0u, 0u, 0u, 0u, 0u };
+    bool capw = false;
+    if (capon) {
+        for (size_t i = 0; i < 5; ++i) cs[i] = cap_set_[i].load(std::memory_order_relaxed);
+        capw = true;
+        for (uint32_t s = 0; s < kMaxTracks + kRecExtra && capw; ++s) {
+            if ((cs[s >> 6u] >> (s & 63u) & 1u) == 0u) continue;
+            const SampleRing &r = s < kMaxTracks ? tracks_[s]->rec : bus_rec_[s - kMaxTracks];
+            if (r.space() < n) capw = false;
+        }
+        if (!capw) rec_overruns_.fetch_add(1u, std::memory_order_relaxed);
+    }
+    if (recording && rt_prev_run_ != static_cast<uint8_t>(TransportState::Recording)) {
+        rec_start_mark_.store(cap_frames_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        rec_start_seq_.fetch_add(1u, std::memory_order_release);
+    } else if (!recording && rt_prev_run_ == static_cast<uint8_t>(TransportState::Recording)) {
+        rec_end_mark_.store(cap_frames_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+        rec_end_seq_.fetch_add(1u, std::memory_order_release);
+    }
+    rt_prev_run_ = st;
+    auto cap_track = [&](uint32_t ti, const int32_t *s) {
+        if (capw && (cs[ti >> 6u] >> (ti & 63u) & 1u) != 0u) tracks_[ti]->rec.write(s, n);
+    };
+
     std::fill(cl_out_kind_.begin(), cl_out_kind_.end(), uint8_t{0});
     std::fill(hw_out_kind_.begin(), hw_out_kind_.end(), uint8_t{0});
-    std::fill_n(mst_l_.data(), n, 0.0f);
-    std::fill_n(mst_r_.data(), n, 0.0f);
-    bool any_solo = false;
-    for (uint32_t i = 0; i < kMaxTracks && !any_solo; ++i) any_solo = tracks_[i]->p.solo.load(std::memory_order_relaxed);
-
+    uint8_t used[kAccCount + kBusCount * 2u];
+    std::memset(used, 0, sizeof(used));
+    float *const A = acc_.data();
+    auto buf = [A](uint32_t b) { return A + static_cast<size_t>(b) * kMaxBlock; };
+    /* accumulate src * g (* w) into accumulator b (the first contribution copies) */
+    auto acc = [&](uint32_t b, const float *src, float g, const float *w) {
+        float *d = buf(b);
+        if (used[b] == 0u) {
+            if (w != nullptr) for (uint32_t i = 0; i < n; ++i) d[i] = src[i] * g * w[i];
+            else for (uint32_t i = 0; i < n; ++i) d[i] = src[i] * g;
+            used[b] = 1u;
+        } else {
+            if (w != nullptr) for (uint32_t i = 0; i < n; ++i) d[i] += src[i] * g * w[i];
+            else for (uint32_t i = 0; i < n; ++i) d[i] += src[i] * g;
+        }
+    };
+    auto acc_ramp = [&](uint32_t b, const float *src, float g0, float g1, const float *w) {
+        float *d = buf(b);
+        const float dg = (g1 - g0) / static_cast<float>(n);
+        const bool first = used[b] == 0u;
+        for (uint32_t i = 0; i < n; ++i) {
+            const float g = g0 == g1 ? g1 : g0 + dg * static_cast<float>(i + 1u);
+            const float v = src[i] * g * (w != nullptr ? w[i] : 1.0f);
+            d[i] = first ? v : d[i] + v;
+        }
+        used[b] = 1u;
+    };
     /* direct-output accumulation: a lone unity source stays integer, anything else mixes in float */
     auto add_int = [n](std::vector<uint8_t> &kind, std::vector<int32_t> &oi, std::vector<float> &of, uint32_t ch, const int32_t *s) {
         int32_t *di = oi.data() + static_cast<size_t>(ch) * kMaxBlock;
@@ -560,41 +1274,102 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         if (kind[ch] == 1u) { for (uint32_t i = 0; i < n; ++i) df[i] = s24_to_f(di[i]); kind[ch] = 2u; }
         for (uint32_t i = 0; i < n; ++i) df[i] += s24_to_f(s[i]);
     };
-    auto add_float = [n](std::vector<uint8_t> &kind, std::vector<int32_t> &oi, std::vector<float> &of, uint32_t ch, const float *x) {
+    auto add_float = [n](std::vector<uint8_t> &kind, std::vector<int32_t> &oi, std::vector<float> &of, uint32_t ch, const float *x, const float *w) {
         int32_t *di = oi.data() + static_cast<size_t>(ch) * kMaxBlock;
         float *df = of.data() + static_cast<size_t>(ch) * kMaxBlock;
-        if (kind[ch] == 0u) { std::memcpy(df, x, n * sizeof(float)); kind[ch] = 2u; return; }
         if (kind[ch] == 1u) { for (uint32_t i = 0; i < n; ++i) df[i] = s24_to_f(di[i]); kind[ch] = 2u; }
-        for (uint32_t i = 0; i < n; ++i) df[i] += x[i];
+        if (kind[ch] == 0u) {
+            if (w != nullptr) for (uint32_t i = 0; i < n; ++i) df[i] = x[i] * w[i];
+            else std::memcpy(df, x, n * sizeof(float));
+            kind[ch] = 2u;
+            return;
+        }
+        if (w != nullptr) for (uint32_t i = 0; i < n; ++i) df[i] += x[i] * w[i];
+        else for (uint32_t i = 0; i < n; ++i) df[i] += x[i];
+    };
+    auto emit = [&](const Dest &d, const float *x, const float *w) {
+        if (d.kind == static_cast<uint8_t>(DestKind::CrossLink) && cl && d.ch < kMaxIo) add_float(cl_out_kind_, cl_out_, cl_out_f_, d.ch, x, w);
+        else if (d.kind == static_cast<uint8_t>(DestKind::Hw) && hw_out != nullptr && d.ch < hw_out_ch) add_float(hw_out_kind_, hw_out_i_, hw_out_f_, d.ch, x, w);
     };
 
+    const bool onair = on_air_.load(std::memory_order_relaxed);
+    bool any_solo = false;
+    if (!onair) for (uint32_t i = 0; i < kMaxTracks && !any_solo; ++i) any_solo = tracks_[i]->p.solo.load(std::memory_order_relaxed);
+    bool cue_any = false;
+
+    /* ================================ channels ================================ */
     for (uint32_t ti = 0; ti < kMaxTracks; ++ti) {
         Track &t = *tracks_[ti];
-        const auto ik = static_cast<InKind>(t.in_kind.load(std::memory_order_relaxed));
-        const bool clip = t.has_clip.load(std::memory_order_relaxed);
+        const ChanRoute &r = P.ch[ti];
+        const bool cx = xf && chg_[ti] != 0u;
+        const ChanRoute &ro = cx ? PO.ch[ti] : r;
+        const bool has_clip = t.has_clip.load(std::memory_order_relaxed);
         const bool armed = t.arm.load(std::memory_order_relaxed);
-        if (ik == InKind::None && !clip) continue;
-        int32_t *s = src_.data();
-        /* source: the clip while the transport rolls (armed tracks record their input instead), else the input */
-        if (clip && rolling && !armed) {
-            const uint32_t got = t.play.read(s, n);
+        bool clip_ok = false;
+        if (has_clip && rolling) {
+            const uint32_t got = t.play.read(clipbuf_.data(), n);
             if (got < n && !t.clip_eof.load(std::memory_order_acquire)) disk_underruns_.fetch_add(1u, std::memory_order_relaxed);
-        } else if (ik == InKind::Hw) {
-            const uint32_t ch = t.in_ch.load(std::memory_order_relaxed);
-            if (hw_in != nullptr && ch < hw_in_ch) std::memcpy(s, hw_in[ch], n * sizeof(int32_t));
-            else std::memset(s, 0, n * sizeof(int32_t));
-        } else if (ik == InKind::CrossLink && cl) {
-            std::memcpy(s, cl_in_ptr_[t.in_ch.load(std::memory_order_relaxed)], n * sizeof(int32_t));
-        } else {
-            std::memset(s, 0, n * sizeof(int32_t));
+            clip_ok = true;
         }
-        if (recording && armed && t.rec.write(s, n) < n) rec_overruns_.fetch_add(1u, std::memory_order_relaxed);
+        /* source of a route: the clip in soundcheck (or a playback track: no live input, not armed), else the input */
+        auto fetch = [&](const ChanRoute &q, int32_t *d) -> bool {
+            const auto ik = static_cast<InKind>(q.in_kind);
+            if (has_clip && (q.vsc || (ik == InKind::None && !armed))) {
+                if (clip_ok) std::memcpy(d, clipbuf_.data(), n * sizeof(int32_t));
+                else std::memset(d, 0, n * sizeof(int32_t));
+                return true;
+            }
+            if (ik == InKind::Hw) {
+                if (hw_in != nullptr && q.in_ch < hw_in_ch) std::memcpy(d, hw_in[q.in_ch], n * sizeof(int32_t));
+                else std::memset(d, 0, n * sizeof(int32_t));
+                return true;
+            }
+            if (ik == InKind::CrossLink && cl) { std::memcpy(d, cl_in_ptr_[q.in_ch], n * sizeof(int32_t)); return true; }
+            std::memset(d, 0, n * sizeof(int32_t));
+            return false;
+        };
+        int32_t *s = src_.data();
+        const bool act_new = fetch(r, s);
+        const bool in_xf = cx && !r.input_equal(ro);
+        bool act_old = false;
+        if (in_xf) act_old = fetch(ro, src2_.data());
+        const bool pfl = t.pfl.load(std::memory_order_relaxed), afl = t.afl.load(std::memory_order_relaxed);
+        if (!act_new && !act_old) {
+            cap_track(ti, s); /* zeros */
+            t.meter.publish(0.0f, 0.0f, false);
+            continue;
+        }
+        float *x = x_.data();
+        if (in_xf) {
+            const int32_t *so = src2_.data();
+            for (uint32_t i = 0; i < n; ++i) x[i] = s24_to_f(so[i]) * wout_[i] + s24_to_f(s[i]) * win_[i];
+            for (uint32_t i = 0; i < n; ++i) src2_[i] = f_to_s24(x[i]);
+            cap_track(ti, src2_.data());
+        } else {
+            cap_track(ti, s);
+        }
 
-        const auto ok = static_cast<OutKind>(t.out_kind.load(std::memory_order_relaxed));
-        const uint32_t och = t.out_ch.load(std::memory_order_relaxed);
-        const bool soloed_out = any_solo && !t.p.solo.load(std::memory_order_relaxed);
-        if (ok != OutKind::Master && t.p.unity()) {
-            /* Unity Direct: 24-bit integers straight to the output */
+        /* DCA */
+        const uint16_t dm = t.dca.load(std::memory_order_relaxed);
+        float dca_db = 0.0f;
+        bool dca_mute = false;
+        for (uint32_t d = 0; d < kDca && dm != 0u; ++d) {
+            if ((dm >> d & 1u) == 0u) continue;
+            dca_db += dcas_[d].level_db.load(std::memory_order_relaxed);
+            dca_mute = dca_mute || dcas_[d].mute.load(std::memory_order_relaxed);
+        }
+        const bool mute = t.p.mute.load(std::memory_order_relaxed);
+        const bool sends = r.pgm || r.clean || r.stem != 0u || r.aux_on != 0u || ro.pgm || ro.clean || ro.stem != 0u || ro.aux_on != 0u || pfl || afl;
+        const bool unity = !cx && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
+        if (unity && r.direct.kind != static_cast<uint8_t>(DestKind::None)) {
+            /* Unity Direct: 24-bit integers straight to the direct output */
+            if (r.direct.kind == static_cast<uint8_t>(DestKind::CrossLink) && cl) add_int(cl_out_kind_, cl_out_, cl_out_f_, r.direct.ch, s);
+            else if (r.direct.kind == static_cast<uint8_t>(DestKind::Hw) && hw_out != nullptr && r.direct.ch < hw_out_ch) add_int(hw_out_kind_, hw_out_i_, hw_out_f_, r.direct.ch, s);
+        }
+        float *pre = pre_.data(), *prem = prem_.data();
+        float pl = 0.0f, pr = 0.0f;
+        dsp::pan_gains(t.p.pan.load(std::memory_order_relaxed), pl, pr);
+        if (unity) {
             int32_t pk = 0;
             double e = 0.0;
             for (uint32_t i = 0; i < n; ++i) {
@@ -602,55 +1377,264 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
                 pk = v > pk ? v : pk;
                 e += static_cast<double>(s[i]) * s[i];
             }
-            if (ok == OutKind::CrossLink && cl) add_int(cl_out_kind_, cl_out_, cl_out_f_, och, s);
-            else if (ok == OutKind::Hw && och < hw_out_ch) add_int(hw_out_kind_, hw_out_i_, hw_out_f_, och, s);
             t.meter.publish(static_cast<float>(pk) * kS24Inv, static_cast<float>(std::sqrt(e / n)) * kS24Inv, pk >= kS24Max);
             t.gr_db.store(0.0f, std::memory_order_relaxed);
-            continue;
+            if (!sends) { mute_g_[ti] = 1.0f; continue; }
+            for (uint32_t i = 0; i < n; ++i) x[i] = s24_to_f(s[i]);
+            std::memcpy(pre, x, n * sizeof(float));
+            std::memcpy(prem, x, n * sizeof(float));
+            mute_g_[ti] = 1.0f;
+        } else {
+            if (!in_xf) for (uint32_t i = 0; i < n; ++i) x[i] = s24_to_f(s[i]);
+            t.strip.process_pre(t.p, x, n);
+            std::memcpy(pre, x, n * sizeof(float));
+            /* pre-fader sends follow the channel mute (ramped over the block); PFL does not */
+            const float m1 = mute ? 0.0f : 1.0f, m0 = mute_g_[ti];
+            if (m0 == m1) { if (m1 == 1.0f) std::memcpy(prem, x, n * sizeof(float)); else std::memset(prem, 0, n * sizeof(float)); }
+            else for (uint32_t i = 0; i < n; ++i) prem[i] = x[i] * (m0 + (m1 - m0) * static_cast<float>(i + 1u) / static_cast<float>(n));
+            mute_g_[ti] = m1;
+            const float target = (mute || dca_mute) ? 0.0f : db_to_gain(std::min(t.p.fader_db.load(std::memory_order_relaxed) + dca_db, 12.0f));
+            t.strip.apply_fader(x, n, target);
+            float pk = 0.0f;
+            double e = 0.0;
+            for (uint32_t i = 0; i < n; ++i) {
+                const float v = std::fabs(x[i]);
+                pk = v > pk ? v : pk;
+                e += static_cast<double>(x[i]) * x[i];
+            }
+            t.meter.publish(pk, static_cast<float>(std::sqrt(e / n)), pk >= 1.0f);
+            t.gr_db.store(std::min({ t.strip.gate_gr_db(), t.strip.comp_gr_db(), t.strip.lim_gr_db() }), std::memory_order_relaxed);
         }
-        float *x = x_.data();
-        for (uint32_t i = 0; i < n; ++i) x[i] = s24_to_f(s[i]);
-        float pl = 0.0f, pr = 0.0f;
-        t.strip.process(t.p, x, n, pl, pr);
-        float pk = 0.0f;
-        double e = 0.0;
-        for (uint32_t i = 0; i < n; ++i) {
-            const float v = std::fabs(x[i]);
-            pk = v > pk ? v : pk;
-            e += static_cast<double>(x[i]) * x[i];
+        const float *post = x;
+        const bool sip_mute = any_solo && !t.p.solo.load(std::memory_order_relaxed);
+        /* send gains for this block (shared by the old and the new route during a crossfade) */
+        float *ag = aux_g_.data() + static_cast<size_t>(ti) * kAux;
+        float at[kAux];
+        for (uint32_t k = 0; k < kAux; ++k) at[k] = db_to_gain(t.aux_db[k].load(std::memory_order_relaxed));
+        auto route_to = [&](const ChanRoute &q, const float *w, bool direct_float) {
+            if (!sip_mute) {
+                const uint32_t part = q.nm1 <= kMixMinus ? q.nm1 : 0u;
+                if (q.pgm) { acc(accPgm(part, 0), post, pl, w); acc(accPgm(part, 1), post, pr, w); }
+                if (q.clean) { acc(kAccClean, post, pl, w); acc(kAccClean + 1u, post, pr, w); }
+                if (q.stem >= 1u && q.stem <= kStems) { acc(accStem(q.stem - 1u, part, 0), post, pl, w); acc(accStem(q.stem - 1u, part, 1), post, pr, w); }
+            }
+            for (uint32_t k = 0; k < kAux; ++k) {
+                if ((q.aux_on >> k & 1u) == 0u) continue;
+                acc_ramp(kAccAux + k, (q.aux_pre >> k & 1u) != 0u ? prem : post, ag[k], at[k], w);
+            }
+            if (direct_float && q.direct.kind != static_cast<uint8_t>(DestKind::None)) emit(q.direct, post, w);
+        };
+        if (cx) {
+            route_to(ro, wout_.data(), true);
+            route_to(r, win_.data(), true);
+        } else {
+            route_to(r, nullptr, !unity);
         }
-        t.meter.publish(pk, static_cast<float>(std::sqrt(e / n)), pk >= 1.0f);
-        t.gr_db.store(std::min({ t.strip.gate_gr_db(), t.strip.comp_gr_db(), t.strip.lim_gr_db() }), std::memory_order_relaxed);
-        if (ok == OutKind::Master) {
-            if (soloed_out) continue;
-            for (uint32_t i = 0; i < n; ++i) { mst_l_[i] += x[i] * pl; mst_r_[i] += x[i] * pr; }
-        } else if (ok == OutKind::CrossLink && cl) {
-            add_float(cl_out_kind_, cl_out_, cl_out_f_, och, x);
-        } else if (ok == OutKind::Hw && och < hw_out_ch) {
-            add_float(hw_out_kind_, hw_out_i_, hw_out_f_, och, x);
-        }
+        for (uint32_t k = 0; k < kAux; ++k) ag[k] = at[k];
+        /* cue: PFL pre-fader (centre), AFL post-fader post-pan */
+        if (pfl) { acc(kAccCue, pre, 1.0f, nullptr); acc(kAccCue + 1u, pre, 1.0f, nullptr); cue_any = true; }
+        if (afl) { acc(kAccCue, post, pl, nullptr); acc(kAccCue + 1u, post, pr, nullptr); cue_any = true; }
     }
 
-    /* master bus -> HW Out 1-2 */
-    {
-        const float target = master_mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(master_db.load(std::memory_order_relaxed));
-        float g = master_g_, pl = 0.0f, pr = 0.0f;
-        double el = 0.0, er = 0.0;
-        for (uint32_t i = 0; i < n; ++i) {
-            g += (target - g) * 0.002f;
-            mst_l_[i] *= g;
-            mst_r_[i] *= g;
-            pl = std::max(pl, std::fabs(mst_l_[i]));
-            pr = std::max(pr, std::fabs(mst_r_[i]));
-            el += static_cast<double>(mst_l_[i]) * mst_l_[i];
-            er += static_cast<double>(mst_r_[i]) * mst_r_[i];
+    /* ================================ buses ================================ */
+    float *g = gm_.data();
+    auto bus_gain = [&](uint32_t b, float target) { return gain_ramp(g, n, bus_g_[b], target); };
+    auto apply = [&](float *x, bool unit) { if (!unit) for (uint32_t i = 0; i < n; ++i) x[i] *= g[i]; };
+    auto cue_bus = [&](uint32_t b, const float *l, const float *rr, bool post_level) {
+        BusParams &bp = *buses_[b];
+        if ((post_level ? bp.afl : bp.pfl).load(std::memory_order_relaxed)) {
+            acc(kAccCue, l, 1.0f, nullptr);
+            acc(kAccCue + 1u, rr != nullptr ? rr : l, 1.0f, nullptr);
+            cue_any = true;
         }
-        master_g_ = std::fabs(g - target) <= 1e-5f * target + 1e-9f ? target : g;
-        master_l.publish(pl, static_cast<float>(std::sqrt(el / n)), pl >= 1.0f);
-        master_r.publish(pr, static_cast<float>(std::sqrt(er / n)), pr >= 1.0f);
-        if (hw_out != nullptr && hw_out_ch >= 1u) add_float(hw_out_kind_, hw_out_i_, hw_out_f_, 0u, mst_l_.data());
-        if (hw_out != nullptr && hw_out_ch >= 2u) add_float(hw_out_kind_, hw_out_i_, hw_out_f_, 1u, mst_r_.data());
+    };
+    auto meter2 = [&](BusParams &bp, const float *l, const float *rr) {
+        float pa = 0.0f, pb = 0.0f;
+        double ea = 0.0, eb = 0.0;
+        for (uint32_t i = 0; i < n; ++i) {
+            pa = std::max(pa, std::fabs(l[i]));
+            ea += static_cast<double>(l[i]) * l[i];
+            if (rr != nullptr) { pb = std::max(pb, std::fabs(rr[i])); eb += static_cast<double>(rr[i]) * rr[i]; }
+        }
+        bp.ml.publish(pa, static_cast<float>(std::sqrt(ea / n)), pa >= 1.0f);
+        if (rr != nullptr) bp.mr.publish(pb, static_cast<float>(std::sqrt(eb / n)), pb >= 1.0f);
+        else bp.mr.publish(pa, static_cast<float>(std::sqrt(ea / n)), pa >= 1.0f);
+    };
+    auto out_of = [&](uint32_t b, uint32_t side) { return buf(accOut(b, side)); };
+    auto zero_if_unused = [&](uint32_t b) { if (used[b] == 0u) { std::memset(buf(b), 0, n * sizeof(float)); used[b] = 1u; } };
+
+    /* stems: level, then into the PGM partitions / Clean per their assignment */
+    for (uint32_t s = 0; s < kStems; ++s) {
+        const uint32_t b = kBusStem0 + s;
+        BusParams &bp = *buses_[b];
+        bool any = false;
+        for (uint32_t p = 0; p < kParts; ++p) any = any || used[accStem(s, p, 0)] != 0u;
+        float *ol = out_of(b, 0), *orr = out_of(b, 1);
+        if (!any) {
+            std::memset(ol, 0, n * sizeof(float));
+            std::memset(orr, 0, n * sizeof(float));
+            bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
+            bp.ml.publish(0.0f, 0.0f, false);
+            bp.mr.publish(0.0f, 0.0f, false);
+            continue;
+        }
+        /* pre-level sum for PFL */
+        std::memset(ol, 0, n * sizeof(float));
+        std::memset(orr, 0, n * sizeof(float));
+        for (uint32_t p = 0; p < kParts; ++p) {
+            if (used[accStem(s, p, 0)] == 0u) continue;
+            const float *l = buf(accStem(s, p, 0)), *rr = buf(accStem(s, p, 1));
+            for (uint32_t i = 0; i < n; ++i) { ol[i] += l[i]; orr[i] += rr[i]; }
+        }
+        cue_bus(b, ol, orr, false);
+        const bool unit = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
+        apply(ol, unit);
+        apply(orr, unit);
+        const BusRoute &q = P.bus[b];
+        const bool sx = xf && bus_chg_[b] != 0u;
+        const BusRoute &qo = sx ? PO.bus[b] : q;
+        for (uint32_t p = 0; p < kParts; ++p) {
+            if (used[accStem(s, p, 0)] == 0u) continue;
+            float *l = buf(accStem(s, p, 0)), *rr = buf(accStem(s, p, 1));
+            apply(l, unit);
+            apply(rr, unit);
+            auto send = [&](const BusRoute &qq, const float *w) {
+                if (qq.to_pgm) { acc(accPgm(p, 0), l, 1.0f, w); acc(accPgm(p, 1), rr, 1.0f, w); }
+                if (qq.to_clean) { acc(kAccClean, l, 1.0f, w); acc(kAccClean + 1u, rr, 1.0f, w); }
+            };
+            if (sx && (q.to_pgm != qo.to_pgm || q.to_clean != qo.to_clean)) { send(qo, wout_.data()); send(q, win_.data()); }
+            else send(q, nullptr);
+        }
+        cue_bus(b, ol, orr, true);
+        meter2(bp, ol, orr);
     }
+
+    /* PGM = sum of the 9 partitions (fixed order); Mix-Minus k = the same sum without partition k */
+    {
+        float *pl = out_of(kBusPgm, 0), *pr = out_of(kBusPgm, 1);
+        std::memset(pl, 0, n * sizeof(float));
+        std::memset(pr, 0, n * sizeof(float));
+        for (uint32_t p = 0; p < kParts; ++p) {
+            if (used[accPgm(p, 0)] == 0u) continue;
+            const float *l = buf(accPgm(p, 0)), *rr = buf(accPgm(p, 1));
+            for (uint32_t i = 0; i < n; ++i) { pl[i] += l[i]; pr[i] += rr[i]; }
+        }
+        cue_bus(kBusPgm, pl, pr, false);
+        const float target = master_mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(master_db.load(std::memory_order_relaxed));
+        const bool unit = gain_ramp(g, n, master_g_, target);
+        std::memcpy(tmp_.data(), g, n * sizeof(float)); /* the master gain, shared with the Mix-Minus buses */
+        apply(pl, unit);
+        apply(pr, unit);
+        cue_bus(kBusPgm, pl, pr, true);
+        master_l.publish(0.0f, 0.0f, false);
+        {
+            float a = 0.0f, b = 0.0f;
+            double ea = 0.0, eb = 0.0;
+            for (uint32_t i = 0; i < n; ++i) {
+                a = std::max(a, std::fabs(pl[i]));
+                b = std::max(b, std::fabs(pr[i]));
+                ea += static_cast<double>(pl[i]) * pl[i];
+                eb += static_cast<double>(pr[i]) * pr[i];
+            }
+            master_l.publish(a, static_cast<float>(std::sqrt(ea / n)), a >= 1.0f);
+            master_r.publish(b, static_cast<float>(std::sqrt(eb / n)), b >= 1.0f);
+            buses_[kBusPgm]->ml.publish(a, static_cast<float>(std::sqrt(ea / n)), a >= 1.0f);
+            buses_[kBusPgm]->mr.publish(b, static_cast<float>(std::sqrt(eb / n)), b >= 1.0f);
+        }
+        for (uint32_t k = 0; k < kMixMinus; ++k) {
+            const uint32_t b = kBusMm0 + k;
+            float *ml = out_of(b, 0), *mr = out_of(b, 1);
+            std::memset(ml, 0, n * sizeof(float));
+            std::memset(mr, 0, n * sizeof(float));
+            for (uint32_t p = 0; p < kParts; ++p) {
+                if (p == k + 1u || used[accPgm(p, 0)] == 0u) continue;
+                const float *l = buf(accPgm(p, 0)), *rr = buf(accPgm(p, 1));
+                for (uint32_t i = 0; i < n; ++i) { ml[i] += l[i]; mr[i] += rr[i]; }
+            }
+            if (!unit) for (uint32_t i = 0; i < n; ++i) { ml[i] *= tmp_[i]; mr[i] *= tmp_[i]; }
+            BusParams &bp = *buses_[b];
+            cue_bus(b, ml, mr, false);
+            const bool u2 = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
+            apply(ml, u2);
+            apply(mr, u2);
+            cue_bus(b, ml, mr, true);
+            meter2(bp, ml, mr);
+        }
+    }
+    /* Clean Feed */
+    {
+        const uint32_t b = kBusClean;
+        BusParams &bp = *buses_[b];
+        zero_if_unused(kAccClean);
+        zero_if_unused(kAccClean + 1u);
+        float *ol = out_of(b, 0), *orr = out_of(b, 1);
+        std::memcpy(ol, buf(kAccClean), n * sizeof(float));
+        std::memcpy(orr, buf(kAccClean + 1u), n * sizeof(float));
+        cue_bus(b, ol, orr, false);
+        const bool unit = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
+        apply(ol, unit);
+        apply(orr, unit);
+        cue_bus(b, ol, orr, true);
+        meter2(bp, ol, orr);
+    }
+    /* Aux / IEM */
+    for (uint32_t k = 0; k < kAux; ++k) {
+        const uint32_t b = kBusAux0 + k;
+        BusParams &bp = *buses_[b];
+        zero_if_unused(kAccAux + k);
+        float *o = out_of(b, 0);
+        std::memcpy(o, buf(kAccAux + k), n * sizeof(float));
+        cue_bus(b, o, nullptr, false);
+        const bool unit = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
+        apply(o, unit);
+        cue_bus(b, o, nullptr, true);
+        meter2(bp, o, nullptr);
+    }
+    /* Cue: the cued signals, or PGM when nothing is cued */
+    {
+        const uint32_t b = kBusCue;
+        BusParams &bp = *buses_[b];
+        float *ol = out_of(b, 0), *orr = out_of(b, 1);
+        if (cue_any) {
+            std::memcpy(ol, buf(kAccCue), n * sizeof(float));
+            std::memcpy(orr, buf(kAccCue + 1u), n * sizeof(float));
+        } else {
+            std::memcpy(ol, out_of(kBusPgm, 0), n * sizeof(float));
+            std::memcpy(orr, out_of(kBusPgm, 1), n * sizeof(float));
+        }
+        const bool unit = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
+        apply(ol, unit);
+        apply(orr, unit);
+        meter2(bp, ol, orr);
+    }
+    /* bus outputs -> destinations (crossfaded when the destination changed) */
+    for (uint32_t b = 0; b < kBusCount; ++b) {
+        const BusRoute &q = P.bus[b];
+        const bool bx = xf && bus_chg_[b] != 0u && PO.bus[b].dest != q.dest;
+        const Dest &dold = bx ? PO.bus[b].dest : q.dest;
+        if (q.dest.kind == static_cast<uint8_t>(DestKind::None) && (!bx || dold.kind == static_cast<uint8_t>(DestKind::None))) continue;
+        const bool st2 = bus_stereo(b);
+        auto put = [&](const Dest &d, const float *w) {
+            if (d.kind == static_cast<uint8_t>(DestKind::None)) return;
+            emit(d, out_of(b, 0), w);
+            if (st2) emit(Dest{ d.kind, static_cast<uint16_t>(d.ch + 1u) }, out_of(b, 1), w);
+        };
+        if (bx) { put(dold, wout_.data()); put(q.dest, win_.data()); }
+        else put(q.dest, nullptr);
+    }
+    /* PGM / Clean into the capture set */
+    if (capw) {
+        const uint32_t srcb[kRecExtra] = { kBusPgm, kBusPgm, kBusClean, kBusClean };
+        for (uint32_t e = 0; e < kRecExtra; ++e) {
+            const uint32_t s = kMaxTracks + e;
+            if ((cs[s >> 6u] >> (s & 63u) & 1u) == 0u) continue;
+            const float *f = out_of(srcb[e], e & 1u);
+            for (uint32_t i = 0; i < n; ++i) src2_[i] = f_to_s24(f[i]);
+            bus_rec_[e].write(src2_.data(), n);
+        }
+        cap_frames_.fetch_add(n, std::memory_order_release);
+    }
+    cap_ack_.store(capon, std::memory_order_release);
 
     /* finalize outputs */
     if (hw_out != nullptr)
@@ -665,16 +1649,22 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             int32_t *d = cl_out_ptr_[c];
             if (cl_out_kind_[c] == 0u) std::memset(d, 0, n * sizeof(int32_t));
             else if (cl_out_kind_[c] == 2u) { const float *f = cl_out_f_.data() + static_cast<size_t>(c) * kMaxBlock; for (uint32_t i = 0; i < n; ++i) d[i] = f_to_s24(f[i]); }
-            /* kind 1: cl_out_ already holds the integers */
         }
         cl_.write_outputs(cl_out_ptr_.data(), n, t_ns, rt_rate_);
+    }
+    if (xf) {
+        xf_pos_ += n;
+        if (xf_pos_ >= xf_len_) {
+            xf_on_ = false;
+            prev_.store(-1, std::memory_order_release);
+            xf_busy_.store(false, std::memory_order_relaxed);
+        }
     }
     if (rolling) position_.fetch_add(n, std::memory_order_relaxed);
     rt_state_.store(st, std::memory_order_release);
     rt_blocks_.fetch_add(1u, std::memory_order_relaxed);
 }
 
-/* ------------------------------------------------------------------------------------------------ */
 
 EngineStatus Engine::status() const {
     EngineStatus s;
@@ -721,6 +1711,17 @@ EngineStatus Engine::status() const {
         std::snprintf(b, sizeof(b), "CrossLink engine runs at %u Hz, session at %u Hz", s.cl_engine_rate, c.sample_rate);
         s.message = b;
     }
+    s.on_air = on_air();
+    s.on_air_sec = s.on_air ? static_cast<double>(mono_ns() - on_air_t0_.load()) / 1e9 : 0.0;
+    s.cue_active = cue_active();
+    s.vsc_channels = vsc_count();
+    s.plan_swaps = plan_swaps_.load();
+    s.plan_lines_faded = lines_faded_.load();
+    s.crossfading = xf_busy_.load();
+    {
+        std::lock_guard<std::mutex> g(rec_m_);
+        s.rec = rec_status_;
+    }
     return s;
 }
 
@@ -742,5 +1743,6 @@ void Engine::stop_node() {
 }
 
 std::string Engine::last_node_args() const { return node_args_; }
+
 
 } /* namespace daw */

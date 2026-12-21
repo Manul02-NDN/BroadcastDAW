@@ -79,10 +79,14 @@ void ChannelStrip::reset_state() {
 }
 
 void ChannelStrip::process(const StripParams &p, float *x, uint32_t n, float &pan_l, float &pan_r) {
+    process_pre(p, x, n);
+    apply_fader(x, n, p.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(p.fader_db.load(std::memory_order_relaxed)));
+    pan_gains(p.pan.load(std::memory_order_relaxed), pan_l, pan_r);
+}
+
+void ChannelStrip::process_pre(const StripParams &p, float *x, uint32_t n) {
     const float trim_t = db_to_gain(p.trim_db.load(std::memory_order_relaxed));
     const bool phase = p.phase.load(std::memory_order_relaxed);
-    const bool mute = p.mute.load(std::memory_order_relaxed);
-    const float fader_t = mute ? 0.0f : db_to_gain(p.fader_db.load(std::memory_order_relaxed));
 
     /* trim + phase */
     {
@@ -92,7 +96,7 @@ void ChannelStrip::process(const StripParams &p, float *x, uint32_t n, float &pa
             g += (trim_t - g) * smooth_a_;
             x[i] *= g * sgn;
         }
-        trim_g_ = std::fabs(g - trim_t) <= 1e-5f * trim_t + 1e-9f ? trim_t : g; /* float smoothing stalls a few ulp short of the target */
+        trim_g_ = std::fabs(g - trim_t) <= 5e-5f * trim_t + 1e-8f ? trim_t : g; /* float smoothing stalls ~2^-24/smooth_a short of target */
     }
     /* gate: peak envelope, 1 ms attack / 100 ms release, -80 dB range, 3 dB hysteresis */
     gate_gr_db_ = 0.0f;
@@ -157,16 +161,19 @@ void ChannelStrip::process(const StripParams &p, float *x, uint32_t n, float &pa
         lim_g_ = g;
         lim_gr_db_ = gain_to_db(gmin);
     }
-    /* fader */
-    {
-        float g = fader_g_;
-        for (uint32_t i = 0; i < n; ++i) {
-            g += (fader_t - g) * smooth_a_;
-            x[i] *= g;
-        }
-        fader_g_ = std::fabs(g - fader_t) <= 1e-5f * fader_t + 1e-9f ? fader_t : g;
+}
+
+void ChannelStrip::apply_fader(float *x, uint32_t n, float fader_t) {
+    float g = fader_g_;
+    if (g == fader_t) {
+        if (g != 1.0f) for (uint32_t i = 0; i < n; ++i) x[i] *= g;
+        return;
     }
-    pan_gains(p.pan.load(std::memory_order_relaxed), pan_l, pan_r);
+    for (uint32_t i = 0; i < n; ++i) {
+        g += (fader_t - g) * smooth_a_;
+        x[i] *= g;
+    }
+    fader_g_ = std::fabs(g - fader_t) <= 5e-5f * fader_t + 1e-8f ? fader_t : g;
 }
 
 } /* namespace daw::dsp */

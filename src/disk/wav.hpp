@@ -1,5 +1,5 @@
 /*
- * WAV / Broadcast Wave (EBU Tech 3285 "bext") / RF64 (EBU Tech 3306) mono files for multitrack record and playback.
+ * WAV / Broadcast Wave (EBU Tech 3285 "bext") / RF64 (EBU Tech 3306) mono files (multichannel: poly_wav.hpp) for multitrack record and playback.
  * Samples are 24-bit values in int32 (the engine's and CrossLink's format):
  *   - write: PCM 24-bit (3 bytes) or PCM 32-bit (value << 8, lossless); in-place RF64 promotion past ~4 GiB
  *   - read:  PCM 16 / 24 / 32-bit, IEEE float 32-bit, WAVE_FORMAT_EXTENSIBLE, RIFF or RF64; channel 0 of
@@ -59,14 +59,20 @@ public:
     bool seek(uint64_t frame);
     /* reads up to n frames of channel 0 as 24-bit-in-int32; returns frames read (0 at the end) */
     uint32_t read(int32_t *dst, uint32_t n);
+    /* reads up to n frames of every channel: dst[c] (c < channels(); null entries skipped) */
+    uint32_t read_multi(int32_t *const *dst, uint32_t n);
+    const std::vector<uint16_t> &track_map() const { return map_; } /* BroadcastDAW trkm chunk (empty if none) */
+    uint64_t time_reference() const { return time_ref_; }            /* bext time reference */
 
 private:
     std::FILE *f_ = nullptr;
     uint32_t rate_ = 0u;
     uint16_t bits_ = 0u, ch_ = 0u, align_ = 0u;
     bool float_ = false, rf64_ = false;
-    uint64_t data_start_ = 0u, frames_ = 0u, pos_ = 0u;
+    uint64_t data_start_ = 0u, frames_ = 0u, pos_ = 0u, time_ref_ = 0u;
     std::vector<uint8_t> raw_;
+    std::vector<uint16_t> map_;
+    int32_t decode(const uint8_t *p) const;
 };
 
 } /* namespace daw::disk */

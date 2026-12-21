@@ -9,6 +9,7 @@
  *   6  0 heap allocations in the audio thread over all of it
  */
 #include "alloc_hook.hpp"
+#include "disk/poly_wav.hpp"
 #include "disk/wav.hpp"
 #include "engine/daw_engine.hpp"
 
@@ -117,6 +118,8 @@ int main() {
     c.sample_rate = kRate;
     c.block = kBlock;
     c.rec_dir = dir.string();
+    c.rec_format = RecFormat::MonoPerTrack;
+    c.preroll_sec = 0.0;
     std::string err;
     check(e.start(c, err), "engine start (manual clock, no CrossLink)");
     Io io;
@@ -227,13 +230,16 @@ int main() {
         const fs::path rd = dir / ("rec" + std::to_string(bits));
         fs::create_directories(rd);
         e.reset_tracks();
+        e.clear_clips();
+        e.set_bus_dest(kBusPgm, Dest{});
         e.set_record_dir(rd.string());
         e.set_rec_bits(bits);
         e.patch_hw_inputs(kHw);
+        for (int i = 0; i < 4; ++i) io.run(e, 0); /* finish 5 ms RCU input crossfade before arming & recording */
         for (uint32_t t = 0; t < kHw; ++t) e.track(t).arm = true;
         e.locate(0);
         check(e.record(), "record armed");
-        for (int i = 0; i < 400 && e.transport() != TransportState::Recording; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int i = 0; i < 8000 && e.transport() != TransportState::Recording; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         uint64_t pos = 0;
         const auto t0 = std::chrono::steady_clock::now();
         while (pos < frames) {
@@ -245,7 +251,7 @@ int main() {
             std::this_thread::sleep_until(t0 + std::chrono::microseconds(static_cast<int64_t>(pos * 1e6 / kRate / 4.0)));
         }
         e.stop_transport();
-        for (int i = 0; i < 2000 && e.transport() != TransportState::Stopped; ++i) {
+        for (int i = 0; i < 8000 && e.transport() != TransportState::Stopped; ++i) {
             io.run(e, 0);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -280,21 +286,107 @@ int main() {
         for (int i = 0; i < 100; ++i) { io.run(e, 0); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
         const uint64_t u0 = e.status().disk_underruns;
         check(e.play(), "play");
-        for (int i = 0; i < 400 && e.transport() != TransportState::Playing; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        for (int i = 0; i < 8000 && e.transport() != TransportState::Playing; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         bool pok = n == static_cast<int>(kHw);
         pos = 0;
         const auto t1 = std::chrono::steady_clock::now();
         while (pos < frames) {
             io.run(e, 0);
             for (uint32_t ch = 0; ch < kHw && pok; ++ch)
-                for (uint32_t i = 0; i < kBlock && pos + i < frames; ++i) pok &= io.out[ch][i] == noise(ch, pos + i);
+                for (uint32_t i = 0; i < kBlock && pos + i < frames; ++i) {
+                    if (io.out[ch][i] != noise(ch, pos + i)) {
+                        std::printf("  mono play mismatch: ch=%u pos=%llu i=%u got=%d want=%d state=%u\n",
+                                    ch, static_cast<unsigned long long>(pos), i, io.out[ch][i], noise(ch, pos + i),
+                                    static_cast<unsigned>(e.transport()));
+                        pok = false;
+                        break;
+                    }
+                }
             pos += kBlock;
             std::this_thread::sleep_until(t1 + std::chrono::microseconds(static_cast<int64_t>(pos * 1e6 / kRate / 4.0)));
         }
         e.stop_transport();
-        for (int i = 0; i < 2000 && e.transport() != TransportState::Stopped; ++i) { io.run(e, 0); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        for (int i = 0; i < 8000 && e.transport() != TransportState::Stopped; ++i) { io.run(e, 0); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
         const uint64_t und = e.status().disk_underruns - u0;
         check(pok && und == 0u, ("playback " + std::to_string(n) + " clips -> HW Out 1-64 Unity Direct bit-exact, disk underruns " + std::to_string(und)).c_str());
+    }
+
+    /* ---------------- 6 multitrack Poly-WAV RF64 record and playback ---------------- */
+    {
+        const fs::path pd = dir / "poly24";
+        fs::create_directories(pd);
+        e.reset_tracks();
+        e.clear_clips();
+        e.set_bus_dest(kBusPgm, Dest{});
+        e.set_rec_format(RecFormat::PolyWav);
+        e.set_preroll_sec(0.0);
+        e.set_record_dir(pd.string());
+        e.set_rec_bits(24u);
+        e.patch_hw_inputs(kHw);
+        for (int i = 0; i < 4; ++i) io.run(e, 0); /* finish 5 ms RCU input crossfade before arming & recording */
+        for (uint32_t t = 0; t < kHw; ++t) e.track(t).arm = true;
+        e.locate(0);
+        const uint64_t pframes = static_cast<uint64_t>(kRate) * 2u;
+        bool rec_ok = e.record();
+        for (int i = 0; i < 8000 && e.transport() != TransportState::Recording; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        uint64_t pos = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (pos < pframes) {
+            for (uint32_t ch = 0; ch < kHw; ++ch)
+                for (uint32_t i = 0; i < kBlock; ++i) io.in[ch][i] = noise(ch + 100u, pos + i);
+            io.run(e, 0);
+            pos += kBlock;
+            std::this_thread::sleep_until(t0 + std::chrono::microseconds(static_cast<int64_t>(pos * 1e6 / kRate / 4.0)));
+        }
+        e.stop_transport();
+        for (int i = 0; i < 8000 && e.transport() != TransportState::Stopped; ++i) {
+            io.run(e, 0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const std::string poly_path = e.last_recording();
+        disk::PolyWavReader pr;
+        rec_ok &= !poly_path.empty() && pr.open(poly_path) && pr.channels() == kHw && pr.frames() >= pframes;
+        if (rec_ok) {
+            std::vector<std::vector<int32_t>> chb(kHw, std::vector<int32_t>(static_cast<size_t>(pframes)));
+            std::vector<int32_t *> ptrs(kHw);
+            for (uint32_t ch = 0; ch < kHw; ++ch) ptrs[ch] = chb[ch].data();
+            rec_ok &= pr.read(ptrs.data(), static_cast<uint32_t>(pframes)) == pframes;
+            for (uint32_t ch = 0; ch < kHw && rec_ok; ++ch)
+                for (uint64_t i = 0; i < pframes && rec_ok; ++i) rec_ok &= chb[ch][i] == noise(ch + 100u, i);
+        }
+        check(rec_ok && e.status().rec_overruns == 0u, "record 64 tracks x 2 s in RecFormat::PolyWav bit-exact");
+
+        e.reset_tracks();
+        std::string err3;
+        const int n = e.load_clips(poly_path, err3);
+        for (uint32_t t = 0; t < kHw; ++t) e.set_output(t, OutKind::Hw, static_cast<uint16_t>(t));
+        e.locate(0);
+        for (int i = 0; i < 10; ++i) io.run(e, 0); /* finish 5 ms RCU crossfade before Play */
+        const uint64_t u0 = e.status().disk_underruns;
+        bool pok = (n == static_cast<int>(kHw)) && e.play();
+        for (int i = 0; i < 8000 && e.transport() != TransportState::Playing; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        pos = 0;
+        const auto t1 = std::chrono::steady_clock::now();
+        while (pos < pframes) {
+            io.run(e, 0);
+            for (uint32_t ch = 0; ch < kHw && pok; ++ch)
+                for (uint32_t i = 0; i < kBlock && pos + i < pframes; ++i) {
+                    if (io.out[ch][i] != noise(ch + 100u, pos + i)) {
+                        std::printf("  poly play mismatch: ch=%u pos=%llu i=%u got=%d want=%d state=%u\n",
+                                    ch, static_cast<unsigned long long>(pos), i, io.out[ch][i], noise(ch + 100u, pos + i),
+                                    static_cast<unsigned>(e.transport()));
+                        pok = false;
+                        break;
+                    }
+                }
+            pos += kBlock;
+            std::this_thread::sleep_until(t1 + std::chrono::microseconds(static_cast<int64_t>(pos * 1e6 / kRate / 4.0)));
+        }
+        e.stop_transport();
+        for (int i = 0; i < 8000 && e.transport() != TransportState::Stopped; ++i) { io.run(e, 0); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+        const uint64_t und = e.status().disk_underruns - u0;
+        check(pok && und == 0u, "playback Poly-WAV 64 tracks -> HW Out 1-64 Unity Direct bit-exact");
     }
     const uint64_t rt_alloc = AllocProbe::count().load();
     check(rt_alloc == 0u, ("heap allocations in the audio thread: " + std::to_string(rt_alloc)).c_str());

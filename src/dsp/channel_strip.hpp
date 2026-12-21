@@ -68,6 +68,13 @@ public:
      * pan_l / pan_r (constant power, -3 dB centre).
      */
     void process(const StripParams &p, float *x, uint32_t n, float &pan_l, float &pan_r);
+    /* the same in two stages (the console engine taps pre-fader between them):
+       process_pre: trim, phase, gate, EQ, compressor, limiter in place; apply_fader: smoothed gain toward target */
+    void process_pre(const StripParams &p, float *x, uint32_t n);
+    void apply_fader(float *x, uint32_t n, float target);
+    float fader_gain() const { return fader_g_; }
+    /* trim and fader smoothers sit exactly at 1.0 (a unity strip is bit-transparent only then) */
+    bool gains_at_unity() const { return trim_g_ == 1.0f && fader_g_ == 1.0f; }
 
     /* gain reduction of the last block (dB, <= 0), for the UI */
     float gate_gr_db() const { return gate_gr_db_; }

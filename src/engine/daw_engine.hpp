@@ -1,19 +1,34 @@
 /*
- * BroadcastDAW engine: 256 mono tracks, deterministic real-time mixer, multitrack WAV / BWF record and playback through
- * lock-free disk rings, physical I/O (CoreAudio / WASAPI) and CrossLink Direct (256 In / 256 Out over a named SHM slot).
+ * BroadcastDAW 4.1 broadcast core: 256 mono input channels into a live-broadcast bus matrix, multitrack recording
+ * (RF64 Poly-WAV black box with RAM pre-roll and an optional mirror), playback / Virtual Soundcheck, physical I/O
+ * (CoreAudio / WASAPI) and CrossLink Direct (256 In / 256 Out over a named SHM slot).
+ *
+ * Bus matrix (all float, summed in a fixed order, so equal inputs give equal bits)
+ *   Program (PGM) L/R      the transmission mix; HW Out 1-2 by default
+ *   Clean Feed / M&E L/R   a parallel mix without the voices (per channel and per stem: -> PGM, -> CLEAN)
+ *   8 x Mix-Minus (N-1)    PGM without the channels bound to guest k: PGM is summed from 9 partitions (unbound
+ *                          + guest 1..8); MM k is the same sum with partition k left out, so a guest's own signal
+ *                          is never added (exactly 0.0 of it) and the rest is bit-identical to PGM
+ *   Cue L/R                PFL (pre-fader) / AFL (post-fader, post-pan) of channels and buses; PGM when no cue
+ *   8 x stereo Stems       Drums, Band, Vocals, Hosts, Ambience, SFX, Playback, Spare
+ *   16 x Aux / IEM sends   mono, pre / post fader per send
+ *   16 x DCA               level offset (dB, added to the fader) and mute of the member channels
+ *
+ * Routing (sources, bus assignments, send on / pre-post, destinations) lives in a RoutingPlan. The UI edits its own
+ * copy and publishes it into a free slot of a pool of 8 (an atomic index; RCU); the audio thread adopts it at a block
+ * boundary and, for the lines whose routing changed, crossfades old -> new over 5 ms (raised cosine, 240 samples at
+ * 48 kHz / 480 at 96 kHz). Lines that did not change are computed from the same plan as before: bit-identical.
+ * Levels (faders, sends, bus levels, DCA) are atomics, smoothed per sample or per block.
+ *
+ * ON AIR: Solo-In-Place stops affecting any bus (PFL / AFL go to Cue only), and engine stop, 1-Click patches, track
+ * reset and Virtual Soundcheck switching are refused until ON AIR is released.
  *
  * Threads
- *   audio   the device callback (Hybrid Monitor + CrossLink) or the engine clock thread (Pure CrossLink Engine Clock)
- *           calls process() once per block: CrossLink In -> tracks (clip / input) -> channel DSP -> outputs ->
- *           CrossLink Out + driver clock. No allocation, no locks, no system calls besides the SHM atomics.
- *   disk    prefetches clip samples into per-track play rings, drains per-track record rings into WAV writers,
- *           runs the transport state machine (preroll before Playing, writers opened before Recording).
- *   UI      writes parameters (atomics) and routing; reads meters and the status snapshot.
- *
- * Unity Direct: a track whose strip is bit-transparent (StripParams::unity()) and that is the only source of a
- * direct output (HW Out n or CrossLink Out n) is copied sample by sample as 24-bit integers: a recorded or received
- * signal leaves the DAW bit-identical. Recording always stores the track's raw source (pre-DSP), so
- * CrossLink In -> Record is bit-exact by construction.
+ *   audio   device callback (Hybrid) or the engine clock thread (Pure CrossLink Engine Clock): process()
+ *   disk    clip / soundcheck prefetch, pre-roll capture, recorder sinks, transport state machine
+ *   mirror  the second recorder copy (PolyMirror), never waited for
+ *   UI      parameters (atomics) and routing (plan publish); reads meters and the status snapshot
+ * The audio thread allocates nothing, takes no lock and makes no file system call.
  */
 #ifndef DAW_ENGINE_HPP
 #define DAW_ENGINE_HPP
@@ -26,6 +41,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,10 +50,65 @@
 
 namespace daw {
 
+constexpr uint32_t kStems = 8u, kAux = 16u, kMixMinus = 8u, kDca = 16u, kPlanSlots = 8u;
+constexpr uint32_t kRecExtra = 4u; /* PGM L/R, Clean L/R as recordable sources */
+
 enum class InKind : uint8_t { None = 0, Hw = 1, CrossLink = 2 };
+/* legacy single-output selector: Master = channel -> PGM; Hw / CrossLink = direct out only */
 enum class OutKind : uint8_t { Master = 0, Hw = 1, CrossLink = 2, None = 3 };
+enum class DestKind : uint8_t { None = 0, Hw = 1, CrossLink = 2 };
 enum class ClockMode : uint8_t { PureEngine = 0, Hybrid = 1, Manual = 2 /* tests: the caller drives process() */ };
 enum class TransportState : uint8_t { Stopped = 0, Playing = 1, Recording = 2 };
+enum class RecFormat : uint8_t { PolyWav = 0, MonoPerTrack = 1 };
+
+/* bus ids */
+enum Bus : uint8_t {
+    kBusPgm = 0, kBusClean = 1, kBusCue = 2,
+    kBusMm0 = 3,                       /* .. kBusMm0 + 7 */
+    kBusAux0 = kBusMm0 + kMixMinus,    /* .. + 15 */
+    kBusStem0 = kBusAux0 + kAux,       /* .. + 7 */
+    kBusCount = kBusStem0 + kStems
+};
+bool bus_stereo(uint32_t b);
+std::string bus_name(uint32_t b);
+extern const char *const kStemNames[kStems];
+
+struct Dest {
+    uint8_t kind = 0u;   /* DestKind */
+    uint16_t ch = 0u;    /* first channel (stereo buses use ch, ch + 1) */
+    bool operator==(const Dest &o) const { return kind == o.kind && ch == o.ch; }
+    bool operator!=(const Dest &o) const { return !(*this == o); }
+};
+
+struct ChanRoute {
+    uint8_t in_kind = 0u;   /* InKind */
+    uint16_t in_ch = 0u;
+    bool vsc = false;       /* Virtual Soundcheck: the recorded / loaded clip instead of the live input */
+    bool pgm = true, clean = false;
+    uint8_t stem = 0u;      /* 0 none, 1..8 */
+    uint8_t nm1 = 0u;       /* 0 none, 1..8: the guest whose Mix-Minus excludes this channel */
+    Dest direct;            /* direct out (post fader) */
+    uint16_t aux_on = 0u, aux_pre = 0u;
+    bool operator==(const ChanRoute &o) const {
+        return in_kind == o.in_kind && in_ch == o.in_ch && vsc == o.vsc && pgm == o.pgm && clean == o.clean && stem == o.stem && nm1 == o.nm1 &&
+               direct == o.direct && aux_on == o.aux_on && aux_pre == o.aux_pre;
+    }
+    bool operator!=(const ChanRoute &o) const { return !(*this == o); }
+    bool input_equal(const ChanRoute &o) const { return in_kind == o.in_kind && in_ch == o.in_ch && vsc == o.vsc; }
+};
+
+struct BusRoute {
+    Dest dest;
+    bool to_pgm = true, to_clean = false; /* stems only */
+    bool operator==(const BusRoute &o) const { return dest == o.dest && to_pgm == o.to_pgm && to_clean == o.to_clean; }
+    bool operator!=(const BusRoute &o) const { return !(*this == o); }
+};
+
+struct RoutingPlan {
+    std::array<ChanRoute, kMaxTracks> ch{};
+    std::array<BusRoute, kBusCount> bus{};
+    uint64_t seq = 0u;
+};
 
 struct SessionConfig {
     uint32_t sample_rate = 48000u;   /* 48000 / 96000 */
@@ -48,23 +119,54 @@ struct SessionConfig {
     std::string cl_slot = "CrossLink_DAW_Direct";
     uint16_t rec_bits = 24u;         /* 24 | 32 */
     std::string rec_dir;             /* "" = no recording possible */
+    RecFormat rec_format = RecFormat::PolyWav;
+    std::string mirror_dir;          /* Dual-Drive Mirror ("" = off; Poly-WAV only) */
+    double preroll_sec = 15.0;       /* RAM pre-roll of the armed sources (0..60; limited to ~553 MB) */
+    bool rec_pgm = false, rec_clean = false; /* add PGM L/R / Clean L/R to the recording */
+};
+
+struct BusParams {
+    std::atomic<float> level_db{0.0f};
+    std::atomic<bool> mute{false}, pfl{false}, afl{false};
+    AtomicMeter ml, mr;
+};
+
+struct DcaParams {
+    std::atomic<float> level_db{0.0f};
+    std::atomic<bool> mute{false};
 };
 
 struct Track {
     dsp::StripParams p;
-    std::atomic<uint8_t> in_kind{0u};
-    std::atomic<uint16_t> in_ch{0u};
-    std::atomic<uint8_t> out_kind{0u};
-    std::atomic<uint16_t> out_ch{0u};
     std::atomic<bool> arm{false};
+    std::atomic<bool> pfl{false}, afl{false};
+    std::atomic<uint16_t> dca{0u};                 /* DCA membership bits */
+    std::array<std::atomic<float>, kAux> aux_db{}; /* send levels */
     std::atomic<bool> has_clip{false};
     std::atomic<bool> clip_eof{false};
     AtomicMeter meter;
-    std::atomic<float> gr_db{0.0f};  /* largest gain reduction of gate / comp / limiter (UI) */
+    std::atomic<float> gr_db{0.0f};
     /* engine-owned */
     dsp::ChannelStrip strip;
     SampleRing play, rec;
     std::string clip_path;           /* guarded by Engine::files_m_ */
+};
+
+struct RecorderStatus {
+    bool active = false;             /* a recording is open */
+    std::string format;              /* "Poly-WAV RF64" / "Mono WAV" */
+    std::string primary_path;
+    uint32_t channels = 0u;
+    uint64_t frames = 0u, bytes = 0u;
+    double mb_s = 0.0;               /* primary write rate (last second) */
+    double max_chunk_ms = 0.0;       /* slowest block write of the current / last recording */
+    double preroll_sec = 0.0;        /* pre-roll length in effect (after the memory limit) */
+    double preroll_fill_sec = 0.0;   /* pre-roll held right now */
+    double preroll_written_sec = 0.0;/* pre-roll put in front of the current / last recording */
+    bool mirror_on = false, mirror_ok = true;
+    uint64_t mirror_dropped = 0u;
+    double mirror_max_chunk_ms = 0.0;
+    bool failed = false;
 };
 
 struct EngineStatus {
@@ -73,20 +175,26 @@ struct EngineStatus {
     uint64_t position = 0u;          /* samples since locate */
     uint32_t sample_rate = 0u, block = 0u;
     ClockMode clock = ClockMode::PureEngine;
-    std::string device;              /* description */
+    std::string device;
     bool cl_open = false;
     std::string cl_slot;
-    bool cl_engine = false;          /* a CrossLink engine serves the slot */
+    bool cl_engine = false;
     uint32_t cl_engine_rate = 0u;
-    crosslink::LinkTelemetry link;   /* engine_state = CL_LINK_OFFLINE without an engine */
+    crosslink::LinkTelemetry link;
     uint64_t blocks = 0u;
     uint64_t disk_underruns = 0u, rec_overruns = 0u, device_xruns = 0u, cl_rx_underruns = 0u, cl_tx_overruns = 0u, late_blocks = 0u;
     uint32_t clips = 0u, armed = 0u, recording_files = 0u;
     uint64_t recorded_frames = 0u;
-    double disk_max_ms = 0.0;      /* longest disk-thread pass since start (the record ring covers rec_headroom_ms) */
-    double rec_headroom_ms = 0.0;
-    double dsp_load_pct = 0.0;       /* worst process() time / block period over the last second */
-    double cpu_pct = 0.0, ram_mb = 0.0;
+    double disk_max_ms = 0.0, rec_headroom_ms = 0.0;
+    double dsp_load_pct = 0.0, cpu_pct = 0.0, ram_mb = 0.0;
+    /* broadcast */
+    bool on_air = false;
+    double on_air_sec = 0.0;
+    bool cue_active = false;
+    uint32_t vsc_channels = 0u;
+    uint64_t plan_swaps = 0u, plan_lines_faded = 0u;
+    bool crossfading = false;
+    RecorderStatus rec;
     std::string message;
 };
 
@@ -98,14 +206,23 @@ public:
     Engine &operator=(const Engine &) = delete;
 
     bool start(const SessionConfig &cfg, std::string &err);
-    void stop();
+    void stop();                     /* unconditional (shutdown) */
+    bool power_off(std::string &why);/* the UI's stop: refused while ON AIR */
     bool running() const { return running_.load(std::memory_order_acquire); }
     SessionConfig config() const;
     void set_record_dir(const std::string &dir);
+    void set_mirror_dir(const std::string &dir);
     void set_rec_bits(uint16_t bits);
+    void set_rec_format(RecFormat f);
+    void set_preroll_sec(double s);
+    void set_rec_buses(bool pgm, bool clean);
 
     Track &track(uint32_t i) { return *tracks_[i]; }
     const Track &track(uint32_t i) const { return *tracks_[i]; }
+    BusParams &bus(uint32_t b) { return *buses_[b]; }
+    const BusParams &bus(uint32_t b) const { return *buses_[b]; }
+    DcaParams &dca(uint32_t d) { return dcas_[d]; }
+    const DcaParams &dca(uint32_t d) const { return dcas_[d]; }
 
     /* transport */
     bool play();
@@ -114,24 +231,47 @@ public:
     void locate(uint64_t sample);
     TransportState transport() const { return static_cast<TransportState>(state_.load(std::memory_order_acquire)); }
 
-    /* clips: track_001.wav .. track_256.wav (or any *.wav in name order); only while stopped. Returns clips loaded. */
-    int load_clips(const std::string &dir, std::string &err);
+    /* clips: a folder of track_NNN.wav (mono) or one Poly-WAV file (channels mapped by its trkm chunk) */
+    int load_clips(const std::string &dir_or_file, std::string &err);
     void clear_clips();
     std::string clip_name(uint32_t t) const;
+    std::string clip_source() const;
 
-    /* routing helpers (UI) */
+    /* ---- routing (edits the UI-side plan, then publishes it) ---- */
+    ChanRoute route(uint32_t t) const;
+    BusRoute bus_route(uint32_t b) const;
+    RoutingPlan plan_copy() const;
+    /* applies f to the edit plan and publishes once; false when no free slot (published by flush_routing) */
+    bool edit(const std::function<void(RoutingPlan &)> &f);
     void set_input(uint32_t t, InKind k, uint16_t ch);
-    void set_output(uint32_t t, OutKind k, uint16_t ch);
-    /* 1-Click Patch 1:1: tracks 1..n <- CrossLink In 1..n (armed) / tracks 1..n -> CrossLink Out 1..n */
-    void patch_cl_inputs(uint32_t n);
-    void patch_cl_outputs(uint32_t n);
-    void patch_hw_inputs(uint32_t n);
-    void reset_tracks();
-    /* recomputes the Silent-Skip mask (assigned, unmuted CrossLink outputs) and publishes it to the slot */
-    void update_routing();
+    void set_output(uint32_t t, OutKind k, uint16_t ch);   /* legacy: Master = PGM only, else direct only */
+    void set_direct(uint32_t t, Dest d);
+    void set_pgm(uint32_t t, bool on);
+    void set_clean(uint32_t t, bool on);
+    void set_stem(uint32_t t, uint8_t stem);
+    void set_nm1(uint32_t t, uint8_t guest);
+    void set_aux(uint32_t t, uint32_t k, bool on, bool pre);
+    void set_bus_dest(uint32_t b, Dest d);
+    void set_stem_assign(uint32_t s, bool to_pgm, bool to_clean);
+    bool set_vsc(uint32_t t, bool on);                      /* refused while ON AIR */
+    bool set_vsc_all(bool on);                              /* refused while ON AIR */
+    uint32_t vsc_count() const;
+    /* 1-Click Patch 1:1 (refused while ON AIR) */
+    bool patch_cl_inputs(uint32_t n);
+    bool patch_cl_outputs(uint32_t n);
+    bool patch_hw_inputs(uint32_t n);
+    bool reset_tracks();
+    void update_routing();           /* republish the Silent-Skip mask */
     std::array<uint64_t, 4> active_cl_mask() const;
+    bool flush_routing();            /* publishes a plan that found no free slot */
 
-    /* master */
+    /* ---- broadcast state ---- */
+    void set_on_air(bool on);
+    bool on_air() const { return on_air_.load(std::memory_order_acquire); }
+    void clear_cue();
+    bool cue_active() const;
+
+    /* PGM master level / mute / meters (bus(kBusPgm) holds its PFL / AFL; its level fields are not used) */
     std::atomic<float> master_db{0.0f};
     std::atomic<bool> master_mute{false};
     AtomicMeter master_l, master_r;
@@ -150,38 +290,84 @@ public:
     /* the real-time entry point (public for tests that drive the engine block by block) */
     void process(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *const *hw_out, uint32_t hw_out_ch, uint32_t n, int64_t t_ns);
 
+    /* tests / reports */
+    std::string last_recording() const;
+    uint64_t plan_seq_adopted() const { return ack_seq_.load(); }
+    uint64_t plan_seq_published() const;
+
 private:
+    struct Recorder;
     void disk_main();
     void clock_main();
     void rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *const *hw_out, uint32_t hw_out_ch, uint32_t n, int64_t t_ns);
     void wait_rt_state(uint8_t s);
+    bool commit_locked();            /* route_m_ held */
+    bool guard(const char *what) const; /* false while ON AIR */
 
     std::array<std::unique_ptr<Track>, kMaxTracks> tracks_;
+    std::array<std::unique_ptr<BusParams>, kBusCount> buses_;
+    std::array<DcaParams, kDca> dcas_;
     SessionConfig cfg_;
-    mutable std::mutex cfg_m_, files_m_;
+    mutable std::mutex cfg_m_, files_m_, route_m_;
     std::atomic<bool> running_{false}, quit_{false};
     std::atomic<uint64_t> epoch_{0u};
 
-    /* transport: req_ by the UI, state_ by the disk thread, rt_state_ acknowledged by the audio thread */
+    /* routing: edit_ (UI side, route_m_) and the slot pool */
+    RoutingPlan edit_;
+    std::array<RoutingPlan, kPlanSlots> plans_;
+    std::array<uint64_t, kPlanSlots> slot_seq_{};       /* route_m_ */
+    uint64_t next_seq_ = 0u;                             /* route_m_ */
+    bool dirty_ = false;                                 /* route_m_ */
+    std::atomic<int> cur_{0}, prev_{-1}, pending_{-1};
+    std::atomic<uint64_t> ack_seq_{0u};
+    std::atomic<uint64_t> plan_swaps_{0u}, lines_faded_{0u};
+    std::atomic<bool> xf_busy_{false};
+    std::array<uint64_t, 4> mask_{};
+
+    /* transport */
     enum Req : uint8_t { ReqNone = 0, ReqPlay, ReqRecord, ReqStop, ReqLocate };
     std::atomic<uint8_t> req_{ReqNone};
+    std::atomic<bool> locate_pending_{false};
     std::atomic<uint64_t> req_pos_{0u};
-    /* run_state_: what the audio thread does; state_: the public state (Stopped only once every file is closed) */
-    std::atomic<uint8_t> state_{0u}, run_state_{0u}, rt_state_{0u};
+    std::atomic<uint8_t> state_{0u}, run_state_{0u}, rt_state_{0u}, rt_clock_mode_{0u};
     std::atomic<uint64_t> position_{0u};
     std::atomic<uint64_t> rt_blocks_{0u};
 
-    /* audio-thread scratch (allocated in start) */
-    std::vector<int32_t> cl_in_, cl_out_, hw_out_i_, src_;
-    std::vector<float> cl_out_f_, hw_out_f_, x_, mst_l_, mst_r_;
-    std::vector<uint8_t> cl_out_kind_, hw_out_kind_; /* per block: 0 none, 1 int (single unity source), 2 float */
+    /* capture (pre-roll + recorder): channel set chosen by the disk thread while capture is off */
+    std::array<std::atomic<uint64_t>, 5> cap_set_{};     /* bits 0..255 tracks, 256..259 PGM L/R, Clean L/R */
+    std::atomic<bool> cap_on_{false}, cap_ack_{false};
+    std::atomic<uint64_t> cap_frames_{0u};               /* frames written to the capture rings (audio) */
+    std::atomic<uint64_t> rec_start_mark_{0u}, rec_end_mark_{0u}, rec_start_seq_{0u}, rec_end_seq_{0u};
+    std::array<SampleRing, kRecExtra> bus_rec_;
+    mutable std::mutex rec_m_;                           /* recorder status snapshot */
+    RecorderStatus rec_status_;
+    std::string last_rec_path_;
+
+    /* broadcast */
+    std::atomic<bool> on_air_{false};
+    std::atomic<int64_t> on_air_t0_{0};
+
+    /* audio-thread state (allocated in start) */
+    std::vector<int32_t> cl_in_, cl_out_, hw_out_i_, src_, src2_, clipbuf_;
+    std::vector<float> cl_out_f_, hw_out_f_, x_, pre_, prem_, tmp_, win_, wout_, gm_, out_l_, out_r_;
+    std::vector<float> acc_;          /* bus accumulators, see rt_block */
+    std::vector<uint8_t> cl_out_kind_, hw_out_kind_;
     std::vector<int32_t *> cl_in_ptr_, cl_out_ptr_;
+    std::vector<float> aux_g_;        /* [track][aux] smoothed send gains */
+    std::vector<float> mute_g_;       /* [track] smoothed mute gain of pre-fader sends */
+    std::array<float, kBusCount> bus_g_{};
+    std::array<uint8_t, kMaxTracks> chg_{};
+    std::array<uint8_t, kBusCount> bus_chg_{};
+    uint32_t xf_len_ = 240u, xf_pos_ = 0u;
+    bool xf_on_ = false;
+    uint8_t rt_prev_run_ = 0u;
+    float master_g_ = 1.0f;
+    uint32_t rt_rate_ = 48000u;
 
     /* counters */
     std::atomic<uint64_t> disk_underruns_{0u}, rec_overruns_{0u}, late_blocks_{0u}, recorded_frames_{0u};
     std::atomic<uint32_t> rec_files_{0u};
     std::atomic<int64_t> worst_ns_{0}, disk_max_ns_{0};
-    std::atomic<double> dsp_load_{0.0};
     mutable std::mutex proc_m_;
     mutable ProcSample proc_prev_{};
     mutable double cpu_pct_ = 0.0;
@@ -191,9 +377,8 @@ private:
     io::NodeLauncher node_;
     std::string node_args_;
     std::thread disk_th_, clock_th_;
-    std::array<uint64_t, 4> mask_{};
-    float master_g_ = 1.0f;
-    uint32_t rt_rate_ = 48000u; /* the session rate, readable by the audio thread without a lock */
+    std::string clip_src_;           /* files_m_ */
+    bool clip_poly_ = false;         /* files_m_ */
 };
 
 const char *link_state_label(uint32_t engine_state);
