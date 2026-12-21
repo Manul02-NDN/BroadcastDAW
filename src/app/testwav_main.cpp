@@ -124,20 +124,21 @@ struct Recording {
 int main(int argc, char **argv) {
     if (argc < 3) { std::fprintf(stderr, "usage: daw_testwav gen DIR ... | compare SRC REC ...\n"); return 2; }
     const std::string cmd = argv[1];
-    uint32_t tracks = 256u, rate = 48000u;
+    uint32_t tracks = 256u, first_track = 1u, rate = 48000u;
     uint16_t bits = 24u;
     double seconds = 10.0, skip_ms = 0.0, allow_gap_ms = 0.0;
     int first_opt = (cmd == "compare" || cmd == "split") ? 4 : 3;
     for (int i = first_opt; i < argc; ++i) {
         auto next = [&]() -> const char * { return i + 1 < argc ? argv[++i] : "0"; };
         if (!std::strcmp(argv[i], "--tracks")) tracks = static_cast<uint32_t>(std::atoi(next()));
+        else if (!std::strcmp(argv[i], "--first-track")) first_track = static_cast<uint32_t>(std::max(1, std::atoi(next())));
         else if (!std::strcmp(argv[i], "--seconds")) seconds = std::atof(next());
         else if (!std::strcmp(argv[i], "--rate")) rate = static_cast<uint32_t>(std::atoi(next()));
         else if (!std::strcmp(argv[i], "--bits")) bits = static_cast<uint16_t>(std::atoi(next()));
         else if (!std::strcmp(argv[i], "--skip-ms")) skip_ms = std::atof(next());
         else if (!std::strcmp(argv[i], "--allow-gap-ms")) allow_gap_ms = std::atof(next());
     }
-    if (tracks < 2u || tracks > 256u) { std::fprintf(stderr, "--tracks 2..256\n"); return 2; }
+    if (tracks < 2u || tracks > 256u || first_track > tracks) { std::fprintf(stderr, "--tracks 2..256\n"); return 2; }
     if (cmd == "gen") {
         const std::string dir = argv[2];
         const uint64_t frames = static_cast<uint64_t>(seconds * rate);
@@ -276,9 +277,10 @@ int main(int argc, char **argv) {
             for (uint64_t i = g.a; i < g.b; ++i) seg_off[i] = g.off;
         }
         /* pass 2: every track, streamed in chunks */
-        uint64_t errors = 0u, compared = 0u, seg_err = 0u, seg_cmp = 0u;
+        uint64_t errors = 0u, compared = 0u, seg_err = 0u, seg_cmp = 0u, dsp_diff = 0u, dsp_nonzero = 0u;
         int64_t max_err = 0, seg_max_err = 0;
         uint64_t e_first = UINT64_MAX, e_last = 0u;
+        const uint32_t t0_idx = first_track - 1u;
         R.rewind();
         const uint32_t chunk = 16384u;
         std::vector<int32_t> buf(static_cast<size_t>(tracks) * chunk);
@@ -289,6 +291,17 @@ int main(int argc, char **argv) {
             if (k == 0u) break;
             for (uint32_t t = 0; t < tracks; ++t) {
                 const int32_t *a = dst[t];
+                if (t < t0_idx) {
+                    /* Track 1..(first_track-1): verify DSP-processed tracks are active & altered */
+                    for (uint32_t j = 0; j < k; ++j) {
+                        const uint64_t i = base + j;
+                        if (i < r0 || i >= r_end) continue;
+                        if (a[j] != 0) ++dsp_nonzero;
+                        const int32_t want = sample_of(t, static_cast<uint64_t>(static_cast<int64_t>(i) + offset), tracks);
+                        if (a[j] != want) ++dsp_diff;
+                    }
+                    continue;
+                }
                 for (uint32_t j = 0; j < k; ++j) {
                     const uint64_t i = base + j;
                     if (i < r0 || i >= r_end) continue;
@@ -316,9 +329,13 @@ int main(int argc, char **argv) {
         const double span_ms = errors != 0u ? 1000.0 * static_cast<double>(e_last - e_first + 1u) / rate : 0.0;
         const bool gap_ok = errors == 0u || (allow_gap_ms > 0.0 && span_ms <= allow_gap_ms);
         const bool pass = gap_ok && secs >= 1.0;
-        std::printf("COMPARE source=%s tracks=%u rec_frames=%llu aligned_at=%llu src_offset=%lld overlap_s=%.3f samples=%llu errors=%llu max_err=%lld", R.kind,
-                    tracks, static_cast<unsigned long long>(rec_frames), static_cast<unsigned long long>(r0), static_cast<long long>(offset + static_cast<int64_t>(r0)),
+        std::printf("COMPARE source=%s first_track=%u tracks=%u rec_frames=%llu aligned_at=%llu src_offset=%lld overlap_s=%.3f samples=%llu errors=%llu max_err=%lld",
+                    R.kind, first_track, tracks, static_cast<unsigned long long>(rec_frames), static_cast<unsigned long long>(r0),
+                    static_cast<long long>(offset + static_cast<int64_t>(r0)),
                     secs, static_cast<unsigned long long>(compared), static_cast<unsigned long long>(errors), static_cast<long long>(max_err));
+        if (t0_idx > 0u)
+            std::printf(" dsp_tracks=1..%u dsp_nonzero=%llu dsp_shaped=%llu", t0_idx,
+                        static_cast<unsigned long long>(dsp_nonzero), static_cast<unsigned long long>(dsp_diff));
         if (errors != 0u)
             std::printf(" err_span=[%.3f s, %.3f s] (source time) span_ms=%.1f exact_before_s=%.3f exact_after_s=%.3f",
                         static_cast<double>(static_cast<int64_t>(e_first) + offset) / rate, static_cast<double>(static_cast<int64_t>(e_last) + offset) / rate, span_ms,

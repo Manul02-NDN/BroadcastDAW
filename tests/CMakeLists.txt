@@ -11,7 +11,7 @@ if(NOT DAW_NODE)
 endif()
 message(STATUS "crosslink_node for the tests: ${DAW_NODE}")
 
-foreach(t test_daw_disk_and_dsp test_daw_ui_all_controls_bound test_broadcast_rcu_and_buses test_rf64_preroll_and_vsc test_daw_crosslink_256ch_bitexact)
+foreach(t test_daw_disk_and_dsp test_daw_ui_all_controls_bound test_broadcast_rcu_and_buses test_rf64_preroll_and_vsc test_broadcast_eq_and_clean test_automixer_rider_and_ducking test_daw_crosslink_256ch_bitexact)
     add_executable(${t} ${t}.cpp)
     target_link_libraries(${t} PRIVATE daw_engine)
     target_compile_options(${t} PRIVATE ${DAW_WARN})

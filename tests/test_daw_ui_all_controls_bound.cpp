@@ -38,7 +38,8 @@ public:
 };
 
 bool is_nav_or_special(const std::string &id) {
-    return id == "onair" || id == "bank.next" || id == "bank.prev" || id.rfind("view.", 0) == 0;
+    return id == "onair" || id == "bank.next" || id == "bank.prev" || id.rfind("view.", 0) == 0 ||
+           id.rfind("insp.mode.", 0) == 0 || id.rfind("insp.band.", 0) == 0;
 }
 
 std::string counterpart(const std::string &id, const ui::DawUi &u) {
@@ -61,8 +62,18 @@ std::string counterpart(const std::string &id, const ui::DawUi &u) {
         { "files.recdir", "files.recdir" },
         { "block.minus", "block.plus" }, { "block.plus", "block.minus" },
         { "auxsel.minus", "auxsel.plus" }, { "auxsel.plus", "auxsel.minus" },
+        { "insp.mode.ch", "insp.mode.bus" }, { "insp.mode.bus", "insp.mode.ch" },
+        { "insp.paste", "insp.preset.1" },
+        { "insp.eq.clearfb", "insp.eq.killfb" },
+        { "insp.preset.0", "insp.preset.1" }, { "insp.preset.1", "insp.preset.0" },
+        { "insp.preset.2", "insp.preset.0" }, { "insp.preset.3", "insp.preset.0" },
+        { "insp.preset.4", "insp.preset.0" }, { "insp.preset.5", "insp.preset.0" },
     };
     if (auto it = fixed.find(id); it != fixed.end()) return it->second;
+    if (id.rfind("insp.band.", 0) == 0) {
+        const uint32_t b = static_cast<uint32_t>(std::stoul(id.substr(10)));
+        return "insp.band." + std::to_string((b + 1u) % dsp::kEqBands);
+    }
     if (id == "cue.clear") {
         for (const auto &c : u.controls())
             if (c.id.rfind("pfl.", 0) == 0 || c.id.rfind("bpfl.", 0) == 0) return c.id;
@@ -323,7 +334,7 @@ int main() {
         u.draw(cv);
     }
 
-    /* ---------------- Phase 5: Stems, Aux/IEM, Mix-Minus, Masters, and back to Bank ---------------- */
+    /* ---------------- Phase 5: Stems, Aux/IEM, Mix-Minus, Masters, DSP Rack, Automix/Duck, and back to Bank ---------------- */
     for (auto [vid, vw] : { std::pair{ "view.stems", ui::View::Stems },
                             std::pair{ "view.aux", ui::View::Aux },
                             std::pair{ "view.mm", ui::View::MixMinus },
@@ -336,6 +347,53 @@ int main() {
         sweep_current_view();
         u.draw(cv);
     }
+
+    /* Phase 6: Channel & Bus DSP Inspector (Channel mode + all 8 EQ bands + interactive EQ graph + Bus Glue mode) */
+    {
+        const std::string fp0 = u.fingerprint(false);
+        u.press("view.dsp");
+        ++presses;
+        if (u.view() != ui::View::Dsp || u.fingerprint(false) == fp0) dead.insert("view.dsp");
+        pressed.insert("view.dsp");
+
+        /* Sweep Channel DSP controls and all 8 EQ band tabs */
+        sweep_current_view();
+        for (uint32_t b = 0; b < dsp::kEqBands; ++b) {
+            test_control("insp.band." + std::to_string(b));
+        }
+        /* Test direct mouse click on interactive 8-Band EQ graph canvas */
+        {
+            const std::string g0 = u.fingerprint(false);
+            const bool hit = u.click(220.0f, 220.0f);
+            ++presses;
+            if (!hit || u.fingerprint(false) == g0) dead.insert("eq_graph.canvas_click");
+            pressed.insert("eq_graph.canvas_click");
+        }
+        u.draw(cv);
+
+        /* Switch to Bus Glue mode (test PGM Master + Stem 1 Bus Glue including Stem Smart Duck controls) */
+        test_control("insp.mode.bus");
+        sweep_current_view("bus_pgm");
+        u.draw(cv);
+        /* Advance to Stem 1 (dsp_bus_idx_ = 2) so bglue.duck.on / bglue.duck.bus are also built and verified */
+        u.press("insp.next"); ++presses;
+        u.press("insp.next"); ++presses;
+        sweep_current_view("bus_stem1");
+        u.draw(cv);
+        test_control("insp.mode.ch");
+    }
+
+    /* Phase 7: Automix & Ducking Matrix View */
+    {
+        const std::string fp0 = u.fingerprint(false);
+        u.press("view.automix");
+        ++presses;
+        if (u.view() != ui::View::Automix || u.fingerprint(false) == fp0) dead.insert("view.automix");
+        pressed.insert("view.automix");
+        sweep_current_view();
+        u.draw(cv);
+    }
+
     {
         const std::string fp0 = u.fingerprint(false);
         u.press("view.bank");

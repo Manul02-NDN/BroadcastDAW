@@ -57,6 +57,8 @@ enum class InKind : uint8_t { None = 0, Hw = 1, CrossLink = 2 };
 /* legacy single-output selector: Master = channel -> PGM; Hw / CrossLink = direct out only */
 enum class OutKind : uint8_t { Master = 0, Hw = 1, CrossLink = 2, None = 3 };
 enum class DestKind : uint8_t { None = 0, Hw = 1, CrossLink = 2 };
+enum class InputMatrix : uint8_t { Mono = 0, StereoLR = 1, MonoSum = 2, Mid = 3, Side = 4 };
+enum class FailoverMode : uint8_t { Off = 0, ManualB = 1, Auto = 2 };
 enum class ClockMode : uint8_t { PureEngine = 0, Hybrid = 1, Manual = 2 /* tests: the caller drives process() */ };
 enum class TransportState : uint8_t { Stopped = 0, Playing = 1, Recording = 2 };
 enum class RecFormat : uint8_t { PolyWav = 0, MonoPerTrack = 1 };
@@ -81,20 +83,30 @@ struct Dest {
 };
 
 struct ChanRoute {
-    uint8_t in_kind = 0u;   /* InKind */
+    uint8_t in_kind = 0u;      /* InKind (Primary A) */
     uint16_t in_ch = 0u;
-    bool vsc = false;       /* Virtual Soundcheck: the recorded / loaded clip instead of the live input */
+    uint8_t in_matrix = 0u;    /* InputMatrix: Mono / StereoLR / MonoSum / Mid / Side */
+    uint8_t backup_kind = 0u;  /* InKind (Hot-Spare Backup B) */
+    uint16_t backup_ch = 0u;
+    uint8_t failover_mode = 0u;/* FailoverMode: Off / ManualB / Auto */
+    bool vsc = false;          /* Virtual Soundcheck: the recorded / loaded clip instead of the live input */
     bool pgm = true, clean = false;
-    uint8_t stem = 0u;      /* 0 none, 1..8 */
-    uint8_t nm1 = 0u;       /* 0 none, 1..8: the guest whose Mix-Minus excludes this channel */
-    Dest direct;            /* direct out (post fader) */
+    uint8_t stem = 0u;         /* 0 none, 1..8 */
+    uint8_t nm1 = 0u;          /* 0 none, 1..8: the guest whose Mix-Minus excludes this channel */
+    Dest direct;               /* direct out (post fader) */
     uint16_t aux_on = 0u, aux_pre = 0u;
     bool operator==(const ChanRoute &o) const {
-        return in_kind == o.in_kind && in_ch == o.in_ch && vsc == o.vsc && pgm == o.pgm && clean == o.clean && stem == o.stem && nm1 == o.nm1 &&
+        return in_kind == o.in_kind && in_ch == o.in_ch && in_matrix == o.in_matrix &&
+               backup_kind == o.backup_kind && backup_ch == o.backup_ch && failover_mode == o.failover_mode &&
+               vsc == o.vsc && pgm == o.pgm && clean == o.clean && stem == o.stem && nm1 == o.nm1 &&
                direct == o.direct && aux_on == o.aux_on && aux_pre == o.aux_pre;
     }
     bool operator!=(const ChanRoute &o) const { return !(*this == o); }
-    bool input_equal(const ChanRoute &o) const { return in_kind == o.in_kind && in_ch == o.in_ch && vsc == o.vsc; }
+    bool input_equal(const ChanRoute &o) const {
+        return in_kind == o.in_kind && in_ch == o.in_ch && in_matrix == o.in_matrix &&
+               backup_kind == o.backup_kind && backup_ch == o.backup_ch && failover_mode == o.failover_mode &&
+               vsc == o.vsc;
+    }
 };
 
 struct BusRoute {
@@ -128,6 +140,12 @@ struct SessionConfig {
 struct BusParams {
     std::atomic<float> level_db{0.0f};
     std::atomic<bool> mute{false}, pfl{false}, afl{false};
+    /* v4.2 Bus Glue stereo VCA/Opto compression (active on 8 Stems, PGM Master, Clean Feed) */
+    dsp::CompParams comp;
+    dsp::VcaOptoCompressor comp_dsp;
+    /* v4.2 Smart Ducking target on stereo Stems (e.g., Ambience, Playback) */
+    std::atomic<bool> duck_on{false};
+    std::atomic<uint8_t> duck_bus{0u}; /* 0..3 -> DUCK 1..4 */
     AtomicMeter ml, mr;
 };
 
@@ -146,6 +164,10 @@ struct Track {
     std::atomic<bool> clip_eof{false};
     AtomicMeter meter;
     std::atomic<float> gr_db{0.0f};
+    /* v4.2 Hot-Spare Failover telemetry */
+    std::atomic<bool> failover_using_b{false};
+    std::atomic<bool> failover_alert{false};
+    std::atomic<uint32_t> failover_reset_gen{0u};
     /* engine-owned */
     dsp::ChannelStrip strip;
     SampleRing play, rec;
@@ -166,6 +188,9 @@ struct RecorderStatus {
     bool mirror_on = false, mirror_ok = true;
     uint64_t mirror_dropped = 0u;
     double mirror_max_chunk_ms = 0.0;
+    uint64_t disk_free_bytes = 0u;   /* free space on record drive */
+    double disk_rem_sec = 0.0;       /* remaining record time for armed channels (seconds) */
+    uint8_t disk_warn = 0u;          /* 0 = OK, 1 = < 10 min (yellow), 2 = < 2 min (red) */
     bool failed = false;
 };
 
@@ -192,6 +217,7 @@ struct EngineStatus {
     double on_air_sec = 0.0;
     bool cue_active = false;
     uint32_t vsc_channels = 0u;
+    uint32_t failover_alerts = 0u;
     uint64_t plan_swaps = 0u, plan_lines_faded = 0u;
     bool crossfading = false;
     RecorderStatus rec;
@@ -223,6 +249,12 @@ public:
     const BusParams &bus(uint32_t b) const { return *buses_[b]; }
     DcaParams &dca(uint32_t d) { return dcas_[d]; }
     const DcaParams &dca(uint32_t d) const { return dcas_[d]; }
+    dsp::AutomixGroupParams &automix_group(uint32_t g) { return amx_groups_[g % dsp::kAutomixGroups]; }
+    const dsp::AutomixGroupParams &automix_group(uint32_t g) const { return amx_groups_[g % dsp::kAutomixGroups]; }
+    dsp::DuckBusParams &duck_bus(uint32_t b) { return duck_buses_[b % dsp::kDuckBuses]; }
+    const dsp::DuckBusParams &duck_bus(uint32_t b) const { return duck_buses_[b % dsp::kDuckBuses]; }
+    const dsp::GainSharingAutomixer &automixer() const { return automixer_; }
+    const dsp::SmartDuckingMatrix &ducker() const { return ducker_; }
 
     /* transport */
     bool play();
@@ -244,6 +276,10 @@ public:
     /* applies f to the edit plan and publishes once; false when no free slot (published by flush_routing) */
     bool edit(const std::function<void(RoutingPlan &)> &f);
     void set_input(uint32_t t, InKind k, uint16_t ch);
+    void set_input_matrix(uint32_t t, InputMatrix m);
+    void set_backup_input(uint32_t t, InKind k, uint16_t ch);
+    void set_failover_mode(uint32_t t, FailoverMode m);
+    void reset_failover(uint32_t t);
     void set_output(uint32_t t, OutKind k, uint16_t ch);   /* legacy: Master = PGM only, else direct only */
     void set_direct(uint32_t t, Dest d);
     void set_pgm(uint32_t t, bool on);
@@ -307,6 +343,10 @@ private:
     std::array<std::unique_ptr<Track>, kMaxTracks> tracks_;
     std::array<std::unique_ptr<BusParams>, kBusCount> buses_;
     std::array<DcaParams, kDca> dcas_;
+    std::array<dsp::AutomixGroupParams, dsp::kAutomixGroups> amx_groups_;
+    std::array<dsp::DuckBusParams, dsp::kDuckBuses> duck_buses_;
+    dsp::GainSharingAutomixer automixer_;
+    dsp::SmartDuckingMatrix ducker_;
     SessionConfig cfg_;
     mutable std::mutex cfg_m_, files_m_, route_m_;
     std::atomic<bool> running_{false}, quit_{false};
@@ -348,8 +388,19 @@ private:
     std::atomic<int64_t> on_air_t0_{0};
 
     /* audio-thread state (allocated in start) */
-    std::vector<int32_t> cl_in_, cl_out_, hw_out_i_, src_, src2_, clipbuf_;
-    std::vector<float> cl_out_f_, hw_out_f_, x_, pre_, prem_, tmp_, win_, wout_, gm_, out_l_, out_r_;
+    std::vector<int32_t> cl_in_, cl_out_, hw_out_i_, src_, src2_, src_bak_, src_part_, clipbuf_;
+    std::vector<float> cl_out_f_, hw_out_f_, x_, pre_, prem_, tmp_, win_, wout_, gm_, out_l_, out_r_, sib_buf_;
+    std::vector<float> ch_x_;         /* [kMaxTracks][kMaxBlock] per-channel float working buffers */
+    std::vector<float> delay_pool_;   /* [kMaxTracks][delay_cap_] sample-accurate 0..500 ms Alignment Delay pool */
+    uint32_t delay_cap_ = 0u;
+    std::vector<float *> ch_dsp_ptr_; /* active non-unity buffer pointers for Automixer & Smart Ducking */
+    std::array<uint8_t, kMaxTracks> ch_mode_{}; /* 0=silent, 1=unity, 2=dsp */
+    std::array<uint8_t, kMaxTracks> ch_amx_grp_{}, ch_duck_role_{}, ch_duck_bus_{};
+    std::array<float, kMaxTracks> ch_amx_w_{};
+    /* Hot-Spare Mic Failover per-track RT state */
+    std::array<bool, kMaxTracks> hs_latched_b_{};
+    std::array<uint32_t, kMaxTracks> hs_bad_samps_{}, hs_seen_reset_{};
+    std::array<float, kMaxTracks> hs_mix_{}; /* 0.0 = Primary A, 1.0 = Backup B */
     std::vector<float> acc_;          /* bus accumulators, see rt_block */
     std::vector<uint8_t> cl_out_kind_, hw_out_kind_;
     std::vector<int32_t *> cl_in_ptr_, cl_out_ptr_;

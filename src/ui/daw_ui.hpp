@@ -50,7 +50,7 @@ struct Control {
     std::function<bool()> active;
 };
 
-enum class View : uint8_t { Overview = 0, Bank = 1, Dca = 2, Stems = 3, Aux = 4, MixMinus = 5, Masters = 6 };
+enum class View : uint8_t { Overview = 0, Bank = 1, Dca = 2, Stems = 3, Aux = 4, MixMinus = 5, Masters = 6, Dsp = 7, Automix = 8 };
 
 constexpr uint32_t kBankSize = 32u;
 constexpr uint32_t kBanks = kMaxTracks / kBankSize;
@@ -88,6 +88,9 @@ public:
     uint32_t dca_view() const { return dca_sel_; }
     uint32_t selected() const { return sel_; }
     uint32_t aux_selected() const { return aux_sel_; }
+    uint32_t eq_band_selected() const { return eq_band_; }
+    bool dsp_bus_mode() const { return dsp_bus_mode_; }
+    uint32_t dsp_bus_index() const { return dsp_bus_idx_; }
     std::string pill_text() const;      /* the Link Pill's text as drawn */
     uint32_t pill_state() const { return st_.link.engine_state; }
     std::vector<uint32_t> visible_tracks() const; /* the channel strips of the current view */
@@ -100,13 +103,18 @@ private:
     void set_view(View v, uint32_t arg = 0u);
     void build_strip(uint32_t t, float x, float cw);
     void build_bus_strip(uint32_t b, float x, float cw);
+    void build_dsp_inspector(float mx0, float mw);
+    void build_automix_matrix(float mx0, float mw);
     void draw_hud(Canvas &c);
     void draw_overview(Canvas &c);
     void draw_strips(Canvas &c);
     void draw_buses(Canvas &c);
+    void draw_dsp_inspector(Canvas &c);
+    void draw_automix_matrix(Canvas &c);
     void draw_side(Canvas &c);
     void draw_control(Canvas &c, const Control &k);
     std::vector<uint32_t> view_buses() const;
+    uint32_t current_glue_bus() const;
 
     Engine &e_;
     SessionConfig session_;
@@ -117,8 +125,14 @@ private:
     View view_ = View::Bank;
     uint32_t bank_ = 0u;     /* 8 banks of 32 channels */
     uint32_t dca_sel_ = 0u;  /* DCA spilled in View::Dca */
-    uint32_t sel_ = 0u;      /* selected channel (detail panel) */
+    uint32_t sel_ = 0u;      /* selected channel (detail panel & DSP Inspector) */
     uint32_t aux_sel_ = 0u;  /* the Aux / IEM send shown on the channel strips */
+    uint32_t eq_band_ = 0u;  /* selected band (0..7) in Channel DSP Inspector */
+    bool dsp_bus_mode_ = false; /* false = Channel DSP, true = Stereo Bus Glue */
+    uint32_t dsp_bus_idx_ = 0u; /* 0 = PGM, 1 = Clean, 2..9 = Stems 1..8 */
+    Rect eq_graph_rect_{};
+    dsp::ChannelDspSnapshot dsp_clip_{};
+    uint64_t dsp_clip_gen_ = 0u;
     std::string focus_, peer_text_;
     int node_mode_ = 0;      /* 0 tx, 1 rx, 2 duplex */
     std::vector<io::DeviceInfo> devices_;

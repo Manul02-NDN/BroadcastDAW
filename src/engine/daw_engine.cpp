@@ -8,6 +8,13 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
+
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__AVX2__)
+#include <immintrin.h>
+#endif
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -276,6 +283,30 @@ void Engine::set_input(uint32_t t, InKind k, uint16_t ch) {
     edit([&](RoutingPlan &p) { p.ch[t].in_kind = static_cast<uint8_t>(k); p.ch[t].in_ch = static_cast<uint16_t>(std::min<uint32_t>(ch, kMaxIo - 1u)); });
 }
 
+void Engine::set_input_matrix(uint32_t t, InputMatrix m) {
+    if (t >= kMaxTracks) return;
+    edit([&](RoutingPlan &p) { p.ch[t].in_matrix = static_cast<uint8_t>(m); });
+}
+
+void Engine::set_backup_input(uint32_t t, InKind k, uint16_t ch) {
+    if (t >= kMaxTracks) return;
+    edit([&](RoutingPlan &p) { p.ch[t].backup_kind = static_cast<uint8_t>(k); p.ch[t].backup_ch = static_cast<uint16_t>(std::min<uint32_t>(ch, kMaxIo - 1u)); });
+}
+
+void Engine::set_failover_mode(uint32_t t, FailoverMode m) {
+    if (t >= kMaxTracks) return;
+    tracks_[t]->failover_alert.store(false, std::memory_order_relaxed);
+    tracks_[t]->failover_reset_gen.fetch_add(1u, std::memory_order_relaxed);
+    edit([&](RoutingPlan &p) { p.ch[t].failover_mode = static_cast<uint8_t>(m); });
+}
+
+void Engine::reset_failover(uint32_t t) {
+    if (t >= kMaxTracks) return;
+    tracks_[t]->failover_alert.store(false, std::memory_order_relaxed);
+    tracks_[t]->failover_reset_gen.fetch_add(1u, std::memory_order_relaxed);
+    touch();
+}
+
 void Engine::set_output(uint32_t t, OutKind k, uint16_t ch) {
     if (t >= kMaxTracks) return;
     edit([&](RoutingPlan &p) {
@@ -344,7 +375,17 @@ bool Engine::reset_tracks() {
         t.pfl = false;
         t.afl = false;
         t.dca = 0u;
+        t.failover_using_b = false;
+        t.failover_alert = false;
+        t.failover_reset_gen.fetch_add(1u, std::memory_order_relaxed);
         for (auto &a : t.aux_db) a.store(0.0f);
+    }
+    for (auto &g : amx_groups_) g.reset();
+    for (auto &d : duck_buses_) d.reset();
+    for (auto &b : buses_) {
+        b->comp.reset();
+        b->duck_on = false;
+        b->duck_bus = 0u;
     }
     edit([](RoutingPlan &p) { for (auto &r : p.ch) r = ChanRoute{}; });
     return true;
@@ -444,8 +485,14 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
     hw_out_f_.assign(io, 0.0f);
     src_.assign(kMaxBlock, 0);
     src2_.assign(kMaxBlock, 0);
+    src_bak_.assign(kMaxBlock, 0);
+    src_part_.assign(kMaxBlock, 0);
     clipbuf_.assign(kMaxBlock, 0);
-    for (auto *v : { &x_, &pre_, &prem_, &tmp_, &win_, &wout_, &gm_, &out_l_, &out_r_ }) v->assign(kMaxBlock, 0.0f);
+    for (auto *v : { &x_, &pre_, &prem_, &tmp_, &win_, &wout_, &gm_, &out_l_, &out_r_, &sib_buf_ }) v->assign(kMaxBlock, 0.0f);
+    ch_x_.assign(static_cast<size_t>(kMaxTracks) * kMaxBlock, 0.0f);
+    ch_dsp_ptr_.assign(kMaxTracks, nullptr);
+    delay_cap_ = (c.sample_rate / 2u) + 8u; /* >= 500.0 ms sample-accurate Alignment Delay per channel */
+    delay_pool_.assign(static_cast<size_t>(kMaxTracks) * delay_cap_, 0.0f);
     acc_.assign(static_cast<size_t>(kAccCount + kBusCount * 2u) * kMaxBlock, 0.0f);
     cl_out_kind_.assign(kMaxIo, 0u);
     hw_out_kind_.assign(kMaxIo, 0u);
@@ -460,13 +507,23 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
         for (uint32_t k = 0; k < kAux; ++k) aux_g_[i * kAux + k] = db_to_gain(tracks_[i]->aux_db[k].load());
     mute_g_.assign(kMaxTracks, 1.0f);
     for (uint32_t i = 0; i < kMaxTracks; ++i) mute_g_[i] = tracks_[i]->p.mute.load() ? 0.0f : 1.0f;
-    for (uint32_t b = 0; b < kBusCount; ++b) bus_g_[b] = buses_[b]->mute.load() ? 0.0f : db_to_gain(buses_[b]->level_db.load());
-    for (auto &t : tracks_) {
-        if (!t->play.ready()) t->play.init(kRingFrames);
-        if (!t->rec.ready()) t->rec.init(kRecRingFrames);
-        t->play.clear();
-        t->rec.clear();
-        t->strip.prepare(c.sample_rate);
+    for (uint32_t b = 0; b < kBusCount; ++b) {
+        bus_g_[b] = buses_[b]->mute.load() ? 0.0f : db_to_gain(buses_[b]->level_db.load());
+        buses_[b]->comp_dsp.prepare(c.sample_rate);
+    }
+    automixer_.prepare(c.sample_rate);
+    ducker_.prepare(c.sample_rate);
+    hs_latched_b_.fill(false);
+    hs_bad_samps_.fill(0u);
+    hs_mix_.fill(0.0f);
+    for (uint32_t ti = 0; ti < kMaxTracks; ++ti) {
+        Track &t = *tracks_[ti];
+        if (!t.play.ready()) t.play.init(kRingFrames);
+        if (!t.rec.ready()) t.rec.init(kRecRingFrames);
+        t.play.clear();
+        t.rec.clear();
+        t.strip.prepare(c.sample_rate, delay_pool_.data() + static_cast<size_t>(ti) * delay_cap_, delay_cap_);
+        hs_seen_reset_[ti] = t.failover_reset_gen.load(std::memory_order_relaxed);
     }
     for (auto &r : bus_rec_) r.clear();
     master_g_ = master_mute.load() ? 0.0f : db_to_gain(master_db.load());
@@ -848,6 +905,8 @@ void Engine::disk_main() {
         for (SampleRing *r : R.rings) a = std::min<uint64_t>(a, r->available());
         return static_cast<uint32_t>(std::min<uint64_t>(a, kCapChunk));
     };
+    int64_t space_t0 = 0;
+    uint64_t cached_free_bytes = 0u;
     auto publish_rec = [&](bool force) {
         const int64_t now = mono_ns();
         if (!force && now - R.rate_t0 < 250000000LL) return;
@@ -857,12 +916,35 @@ void Engine::disk_main() {
             R.rate_bytes0 = b;
         }
         R.rate_t0 = now;
+        const SessionConfig c_now = config();
+        if (force || space_t0 == 0 || now - space_t0 >= 1000000000LL) {
+            space_t0 = now;
+            std::error_code ec;
+            std::filesystem::path probe = c_now.rec_dir.empty() ? std::filesystem::current_path(ec) : std::filesystem::path(c_now.rec_dir);
+            while (!probe.empty() && !std::filesystem::exists(probe, ec)) {
+                const auto par = probe.parent_path();
+                if (par == probe) break;
+                probe = par;
+            }
+            if (probe.empty()) probe = std::filesystem::current_path(ec);
+            const auto sp = std::filesystem::space(probe, ec);
+            if (!ec) cached_free_bytes = sp.available;
+        }
         std::lock_guard<std::mutex> g(rec_m_);
         RecorderStatus &s = rec_status_;
         s.active = R.open;
         s.channels = R.nch();
         s.preroll_sec = R.rate != 0u ? static_cast<double>(R.pr_cap) / R.rate : 0.0;
         s.preroll_fill_sec = R.rate != 0u ? static_cast<double>(R.pr_fill()) / R.rate : 0.0;
+        s.disk_free_bytes = cached_free_bytes;
+        if (R.nch() > 0u && c_now.sample_rate > 0u) {
+            const double bps = static_cast<double>(R.nch()) * static_cast<double>(c_now.sample_rate) * (c_now.rec_bits == 32u ? 4.0 : 3.0);
+            s.disk_rem_sec = bps > 0.0 ? static_cast<double>(cached_free_bytes) / bps : 0.0;
+            s.disk_warn = s.disk_rem_sec < 120.0 ? 2u : (s.disk_rem_sec < 600.0 ? 1u : 0u);
+        } else {
+            s.disk_rem_sec = 0.0;
+            s.disk_warn = 0u;
+        }
         if (R.open) {
             s.format = R.fmt == RecFormat::PolyWav ? "Poly-WAV RF64" : "Mono WAV";
             s.primary_path = R.path;
@@ -1243,16 +1325,38 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
     std::memset(used, 0, sizeof(used));
     float *const A = acc_.data();
     auto buf = [A](uint32_t b) { return A + static_cast<size_t>(b) * kMaxBlock; };
-    /* accumulate src * g (* w) into accumulator b (the first contribution copies) */
+    /* accumulate src * g (* w) into accumulator b (ARM NEON / x86 AVX2 SIMD accelerated) */
     auto acc = [&](uint32_t b, const float *src, float g, const float *w) {
         float *d = buf(b);
         if (used[b] == 0u) {
-            if (w != nullptr) for (uint32_t i = 0; i < n; ++i) d[i] = src[i] * g * w[i];
-            else for (uint32_t i = 0; i < n; ++i) d[i] = src[i] * g;
+            if (w != nullptr) {
+                for (uint32_t i = 0; i < n; ++i) d[i] = src[i] * g * w[i];
+            } else {
+                uint32_t i = 0u;
+#if defined(__ARM_NEON)
+                const float32x4_t vg = vdupq_n_f32(g);
+                for (; i + 4u <= n; i += 4u) vst1q_f32(d + i, vmulq_f32(vld1q_f32(src + i), vg));
+#elif defined(__AVX2__)
+                const __m256 vg = _mm256_set1_ps(g);
+                for (; i + 8u <= n; i += 8u) _mm256_storeu_ps(d + i, _mm256_mul_ps(_mm256_loadu_ps(src + i), vg));
+#endif
+                for (; i < n; ++i) d[i] = src[i] * g;
+            }
             used[b] = 1u;
         } else {
-            if (w != nullptr) for (uint32_t i = 0; i < n; ++i) d[i] += src[i] * g * w[i];
-            else for (uint32_t i = 0; i < n; ++i) d[i] += src[i] * g;
+            if (w != nullptr) {
+                for (uint32_t i = 0; i < n; ++i) d[i] += src[i] * g * w[i];
+            } else {
+                uint32_t i = 0u;
+#if defined(__ARM_NEON)
+                const float32x4_t vg = vdupq_n_f32(g);
+                for (; i + 4u <= n; i += 4u) vst1q_f32(d + i, vmlaq_f32(vld1q_f32(d + i), vld1q_f32(src + i), vg));
+#elif defined(__AVX2__)
+                const __m256 vg = _mm256_set1_ps(g);
+                for (; i + 8u <= n; i += 8u) _mm256_storeu_ps(d + i, _mm256_add_ps(_mm256_loadu_ps(d + i), _mm256_mul_ps(_mm256_loadu_ps(src + i), vg)));
+#endif
+                for (; i < n; ++i) d[i] += src[i] * g;
+            }
         }
     };
     auto acc_ramp = [&](uint32_t b, const float *src, float g0, float g1, const float *w) {
@@ -1297,7 +1401,30 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
     if (!onair) for (uint32_t i = 0; i < kMaxTracks && !any_solo; ++i) any_solo = tracks_[i]->p.solo.load(std::memory_order_relaxed);
     bool cue_any = false;
 
-    /* ================================ channels ================================ */
+    /* ================================ channels (Pass A: Input, Hot-Spare A/B, Pre-Fader DSP) ================================ */
+    bool any_amx = false, any_duck = false;
+    std::array<float, kMaxTracks> ch_dca_db{};
+    std::array<uint8_t, kMaxTracks> ch_dca_mute{};
+
+    auto fetch_line = [&](InKind ik, uint16_t ch, bool use_clip, bool clip_ok_flag, int32_t *d) -> bool {
+        if (use_clip) {
+            if (clip_ok_flag) std::memcpy(d, clipbuf_.data(), n * sizeof(int32_t));
+            else std::memset(d, 0, n * sizeof(int32_t));
+            return true;
+        }
+        if (ik == InKind::Hw) {
+            if (hw_in != nullptr && ch < hw_in_ch) std::memcpy(d, hw_in[ch], n * sizeof(int32_t));
+            else std::memset(d, 0, n * sizeof(int32_t));
+            return true;
+        }
+        if (ik == InKind::CrossLink && cl && ch < kMaxIo) {
+            std::memcpy(d, cl_in_ptr_[ch], n * sizeof(int32_t));
+            return true;
+        }
+        std::memset(d, 0, n * sizeof(int32_t));
+        return false;
+    };
+
     for (uint32_t ti = 0; ti < kMaxTracks; ++ti) {
         Track &t = *tracks_[ti];
         const ChanRoute &r = P.ch[ti];
@@ -1311,45 +1438,85 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             if (got < n && !t.clip_eof.load(std::memory_order_acquire)) disk_underruns_.fetch_add(1u, std::memory_order_relaxed);
             clip_ok = true;
         }
-        /* source of a route: the clip in soundcheck (or a playback track: no live input, not armed), else the input */
-        auto fetch = [&](const ChanRoute &q, int32_t *d) -> bool {
+        auto fetch_route_primary = [&](const ChanRoute &q, int32_t *d) -> bool {
             const auto ik = static_cast<InKind>(q.in_kind);
-            if (has_clip && (q.vsc || (ik == InKind::None && !armed))) {
-                if (clip_ok) std::memcpy(d, clipbuf_.data(), n * sizeof(int32_t));
-                else std::memset(d, 0, n * sizeof(int32_t));
-                return true;
-            }
-            if (ik == InKind::Hw) {
-                if (hw_in != nullptr && q.in_ch < hw_in_ch) std::memcpy(d, hw_in[q.in_ch], n * sizeof(int32_t));
-                else std::memset(d, 0, n * sizeof(int32_t));
-                return true;
-            }
-            if (ik == InKind::CrossLink && cl) { std::memcpy(d, cl_in_ptr_[q.in_ch], n * sizeof(int32_t)); return true; }
-            std::memset(d, 0, n * sizeof(int32_t));
-            return false;
+            const bool use_clip = has_clip && (q.vsc || (ik == InKind::None && !armed));
+            return fetch_line(ik, q.in_ch, use_clip, clip_ok, d);
         };
+
         int32_t *s = src_.data();
-        const bool act_new = fetch(r, s);
+        const bool act_new = fetch_route_primary(r, s);
         const bool in_xf = cx && !r.input_equal(ro);
         bool act_old = false;
-        if (in_xf) act_old = fetch(ro, src2_.data());
+        if (in_xf) act_old = fetch_route_primary(ro, src2_.data());
+
+        /* Hot-Spare Mic Failover (Primary A / Backup B with 5 ms raised-cosine crossfade) */
+        const uint32_t rgen = t.failover_reset_gen.load(std::memory_order_relaxed);
+        if (rgen != hs_seen_reset_[ti]) {
+            hs_seen_reset_[ti] = rgen;
+            hs_latched_b_[ti] = false;
+            hs_bad_samps_[ti] = 0u;
+        }
+        const auto fm = static_cast<FailoverMode>(r.failover_mode);
+        const auto bk = static_cast<InKind>(r.backup_kind);
+        const bool has_backup = (bk != InKind::None && !r.vsc);
+        bool act_bak = false;
+        float want_b = 0.0f;
+        if (fm == FailoverMode::Off || !has_backup) {
+            hs_latched_b_[ti] = false;
+            hs_bad_samps_[ti] = 0u;
+            want_b = 0.0f;
+        } else if (fm == FailoverMode::ManualB) {
+            act_bak = fetch_line(bk, r.backup_ch, false, false, src_bak_.data());
+            want_b = 1.0f;
+        } else { /* FailoverMode::Auto */
+            act_bak = fetch_line(bk, r.backup_ch, false, false, src_bak_.data());
+            if (!hs_latched_b_[ti]) {
+                double ea = 0.0, eb = 0.0;
+                uint32_t clips_a = 0u, clips_b = 0u;
+                for (uint32_t i = 0; i < n; ++i) {
+                    const float fa = s24_to_f(s[i]);
+                    const float fb = s24_to_f(src_bak_[i]);
+                    ea += static_cast<double>(fa) * fa;
+                    eb += static_cast<double>(fb) * fb;
+                    if (std::fabs(fa) >= 0.998f) ++clips_a;
+                    if (std::fabs(fb) >= 0.950f) ++clips_b;
+                }
+                const float rms_a = static_cast<float>(std::sqrt(ea / n));
+                const float rms_b = static_cast<float>(std::sqrt(eb / n));
+                /* Primary drops below -65 dBFS while Backup is active (> -52 dBFS), OR sustained digital clip */
+                const bool drop_fail = (rms_a < 0.00056234f && rms_b > 0.00251188f);
+                const bool clip_fail = (clips_a >= (n / 4u + 1u) && clips_b == 0u);
+                if (drop_fail || clip_fail) {
+                    hs_bad_samps_[ti] += n;
+                    if (hs_bad_samps_[ti] >= std::max<uint32_t>(n, rt_rate_ / 100u)) { /* ~10 ms confirmation */
+                        hs_latched_b_[ti] = true;
+                        t.failover_alert.store(true, std::memory_order_relaxed);
+                    }
+                } else {
+                    hs_bad_samps_[ti] = 0u;
+                }
+            }
+            want_b = hs_latched_b_[ti] ? 1.0f : 0.0f;
+        }
+        if (hs_mix_[ti] > 0.0f && !act_bak && has_backup) {
+            act_bak = fetch_line(bk, r.backup_ch, false, false, src_bak_.data());
+        }
+        t.failover_using_b.store(want_b > 0.5f, std::memory_order_relaxed);
+        const bool hs_clean_a = (want_b == 0.0f && hs_mix_[ti] == 0.0f);
+
         const bool pfl = t.pfl.load(std::memory_order_relaxed), afl = t.afl.load(std::memory_order_relaxed);
-        if (!act_new && !act_old) {
+        if (!act_new && !act_old && hs_clean_a) {
             cap_track(ti, s); /* zeros */
             t.meter.publish(0.0f, 0.0f, false);
+            ch_mode_[ti] = 0u;
+            ch_dsp_ptr_[ti] = nullptr;
+            ch_amx_grp_[ti] = 0u;
+            ch_duck_role_[ti] = 0u;
             continue;
         }
-        float *x = x_.data();
-        if (in_xf) {
-            const int32_t *so = src2_.data();
-            for (uint32_t i = 0; i < n; ++i) x[i] = s24_to_f(so[i]) * wout_[i] + s24_to_f(s[i]) * win_[i];
-            for (uint32_t i = 0; i < n; ++i) src2_[i] = f_to_s24(x[i]);
-            cap_track(ti, src2_.data());
-        } else {
-            cap_track(ti, s);
-        }
 
-        /* DCA */
+        /* DCA evaluation */
         const uint16_t dm = t.dca.load(std::memory_order_relaxed);
         float dca_db = 0.0f;
         bool dca_mute = false;
@@ -1358,42 +1525,193 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             dca_db += dcas_[d].level_db.load(std::memory_order_relaxed);
             dca_mute = dca_mute || dcas_[d].mute.load(std::memory_order_relaxed);
         }
-        const bool mute = t.p.mute.load(std::memory_order_relaxed);
+        ch_dca_db[ti] = dca_db;
+        ch_dca_mute[ti] = dca_mute ? 1u : 0u;
+
+        const auto imat = static_cast<InputMatrix>(r.in_matrix);
         const bool sends = r.pgm || r.clean || r.stem != 0u || r.aux_on != 0u || ro.pgm || ro.clean || ro.stem != 0u || ro.aux_on != 0u || pfl || afl;
-        const bool unity = !cx && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
-        if (unity && r.direct.kind != static_cast<uint8_t>(DestKind::None)) {
-            /* Unity Direct: 24-bit integers straight to the direct output */
-            if (r.direct.kind == static_cast<uint8_t>(DestKind::CrossLink) && cl) add_int(cl_out_kind_, cl_out_, cl_out_f_, r.direct.ch, s);
-            else if (r.direct.kind == static_cast<uint8_t>(DestKind::Hw) && hw_out != nullptr && r.direct.ch < hw_out_ch) add_int(hw_out_kind_, hw_out_i_, hw_out_f_, r.direct.ch, s);
+        const bool unity = !cx && hs_clean_a && (imat == InputMatrix::Mono) && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
+
+        if (unity) {
+            cap_track(ti, s);
+            if (r.direct.kind != static_cast<uint8_t>(DestKind::None)) {
+                /* Unity Direct: 24-bit integers straight to the direct output (0 float ops, max_err == 0) */
+                if (r.direct.kind == static_cast<uint8_t>(DestKind::CrossLink) && cl) add_int(cl_out_kind_, cl_out_, cl_out_f_, r.direct.ch, s);
+                else if (r.direct.kind == static_cast<uint8_t>(DestKind::Hw) && hw_out != nullptr && r.direct.ch < hw_out_ch) add_int(hw_out_kind_, hw_out_i_, hw_out_f_, r.direct.ch, s);
+            }
+            t.gr_db.store(0.0f, std::memory_order_relaxed);
+            mute_g_[ti] = 1.0f;
+            ch_dsp_ptr_[ti] = nullptr;
+            ch_amx_grp_[ti] = 0u;
+            ch_duck_role_[ti] = 0u;
+            if (!sends) {
+                int32_t pk = 0;
+                double e = 0.0;
+                for (uint32_t i = 0; i < n; ++i) {
+                    const int32_t v = s[i] < 0 ? -s[i] : s[i];
+                    pk = v > pk ? v : pk;
+                    e += static_cast<double>(s[i]) * s[i];
+                }
+                t.meter.publish(static_cast<float>(pk) * kS24Inv, static_cast<float>(std::sqrt(e / n)) * kS24Inv, pk >= kS24Max);
+                ch_mode_[ti] = 0u;
+                continue;
+            }
+            /* Fused SIMD s24_to_f + peak/RMS scan in a single pass */
+            float *x = ch_x_.data() + static_cast<size_t>(ti) * kMaxBlock;
+            float pk_f = 0.0f, e_f = 0.0f;
+            uint32_t i = 0u;
+#if defined(__ARM_NEON)
+            const float32x4_t vscale = vdupq_n_f32(kS24Inv);
+            float32x4_t vpk = vdupq_n_f32(0.0f), ven = vdupq_n_f32(0.0f);
+            for (; i + 4u <= n; i += 4u) {
+                const float32x4_t vf = vmulq_f32(vcvtq_f32_s32(vld1q_s32(s + i)), vscale);
+                vst1q_f32(x + i, vf);
+                vpk = vmaxq_f32(vpk, vabsq_f32(vf));
+                ven = vmlaq_f32(ven, vf, vf);
+            }
+            pk_f = vmaxvq_f32(vpk);
+            e_f = vaddvq_f32(ven);
+#elif defined(__AVX2__)
+            const __m256 vscale = _mm256_set1_ps(kS24Inv);
+            const __m256 vmask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+            __m256 vpk = _mm256_setzero_ps(), ven = _mm256_setzero_ps();
+            for (; i + 8u <= n; i += 8u) {
+                const __m256 vf = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(s + i))), vscale);
+                _mm256_storeu_ps(x + i, vf);
+                vpk = _mm256_max_ps(vpk, _mm256_and_ps(vf, vmask));
+                ven = _mm256_add_ps(ven, _mm256_mul_ps(vf, vf));
+            }
+            alignas(32) float tpk[8], ten[8];
+            _mm256_store_ps(tpk, vpk);
+            _mm256_store_ps(ten, ven);
+            for (int k = 0; k < 8; ++k) { pk_f = std::max(pk_f, tpk[k]); e_f += ten[k]; }
+#endif
+            for (; i < n; ++i) {
+                const float vf = s24_to_f(s[i]);
+                x[i] = vf;
+                pk_f = std::max(pk_f, std::fabs(vf));
+                e_f += vf * vf;
+            }
+            t.meter.publish(pk_f, std::sqrt(e_f / static_cast<float>(n)), pk_f >= static_cast<float>(kS24Max) * kS24Inv);
+            ch_mode_[ti] = 1u;
+            continue;
         }
+
+        /* Active non-unity channel: build float input (RCU crossfade + InputMatrix + Hot-Spare 5 ms cosine crossfade) */
+        float *x = ch_x_.data() + static_cast<size_t>(ti) * kMaxBlock;
+        if (in_xf) {
+            const int32_t *so = src2_.data();
+            for (uint32_t i = 0; i < n; ++i) x[i] = s24_to_f(so[i]) * wout_[i] + s24_to_f(s[i]) * win_[i];
+        } else {
+            for (uint32_t i = 0; i < n; ++i) x[i] = s24_to_f(s[i]);
+        }
+
+        /* Stereo / Mono / Mid-Side Input Matrix */
+        if (imat != InputMatrix::Mono && !r.vsc) {
+            const auto ik = static_cast<InKind>(r.in_kind);
+            const uint16_t ch_even = static_cast<uint16_t>(r.in_ch & ~1u);
+            const uint16_t ch_odd = static_cast<uint16_t>(std::min<uint32_t>(ch_even + 1u, kMaxIo - 1u));
+            const uint16_t partner_ch = (r.in_ch == ch_even) ? ch_odd : ch_even;
+            (void)fetch_line(ik, partner_ch, false, false, src_part_.data());
+            const bool is_odd_track = (ti & 1u) != 0u;
+            for (uint32_t i = 0; i < n; ++i) {
+                const float l = (r.in_ch == ch_even) ? x[i] : s24_to_f(src_part_[i]);
+                const float rr = (r.in_ch == ch_even) ? s24_to_f(src_part_[i]) : x[i];
+                if (imat == InputMatrix::StereoLR) x[i] = is_odd_track ? rr : l;
+                else if (imat == InputMatrix::MonoSum || imat == InputMatrix::Mid) x[i] = 0.5f * (l + rr);
+                else if (imat == InputMatrix::Side) x[i] = is_odd_track ? (0.5f * (rr - l)) : (0.5f * (l - rr));
+            }
+        }
+
+        /* Hot-Spare 5 ms raised-cosine crossfade Primary A <-> Backup B */
+        if (!hs_clean_a) {
+            const float step = 1.0f / static_cast<float>(std::max<uint32_t>(1u, xf_len_));
+            float mix = hs_mix_[ti];
+            for (uint32_t i = 0; i < n; ++i) {
+                if (mix < want_b) mix = std::min(want_b, mix + step);
+                else if (mix > want_b) mix = std::max(want_b, mix - step);
+                const float w = (mix <= 0.0f) ? 0.0f : (mix >= 1.0f ? 1.0f : (0.5f - 0.5f * std::cos(3.14159265358979f * mix)));
+                x[i] = x[i] * (1.0f - w) + s24_to_f(src_bak_[i]) * w;
+            }
+            hs_mix_[ti] = mix;
+        }
+
+        /* Capture raw input (or post-failover / post-input-xf clean input) to recorder ring */
+        if (in_xf || !hs_clean_a || imat != InputMatrix::Mono) {
+            for (uint32_t i = 0; i < n; ++i) src2_[i] = f_to_s24(x[i]);
+            cap_track(ti, src2_.data());
+        } else {
+            cap_track(ti, s);
+        }
+
+        /* Pre-fader Broadcast DSP chain */
+        bool sib_written = false;
+        t.strip.process_pre(t.p, x, n, sib_buf_.data(), &sib_written);
+        if (sib_written) {
+            acc(kAccCue, sib_buf_.data(), 1.0f, nullptr);
+            acc(kAccCue + 1u, sib_buf_.data(), 1.0f, nullptr);
+            cue_any = true;
+        }
+
+        ch_mode_[ti] = 2u;
+        ch_dsp_ptr_[ti] = x;
+        ch_amx_grp_[ti] = t.p.amx_group.load(std::memory_order_relaxed);
+        ch_amx_w_[ti] = t.p.amx_weight_db.load(std::memory_order_relaxed);
+        ch_duck_role_[ti] = t.p.duck_role.load(std::memory_order_relaxed);
+        ch_duck_bus_[ti] = t.p.duck_bus.load(std::memory_order_relaxed);
+        any_amx = any_amx || (ch_amx_grp_[ti] != 0u);
+        any_duck = any_duck || (ch_duck_role_[ti] != 0u);
+    }
+
+    /* ================================ Pass B: 64+ Ch Automixer & Smart Ducking Matrix ================================ */
+    for (uint32_t s = 0; s < kStems && !any_duck; ++s) {
+        any_duck = buses_[kBusStem0 + s]->duck_on.load(std::memory_order_relaxed);
+    }
+    if (any_amx) {
+        automixer_.process(amx_groups_, ch_dsp_ptr_.data(), ch_amx_grp_.data(), ch_amx_w_.data(), kMaxTracks, n);
+    }
+    if (any_duck) {
+        ducker_.process_channels(duck_buses_, ch_dsp_ptr_.data(), ch_duck_role_.data(), ch_duck_bus_.data(), kMaxTracks, n);
+    }
+
+    /* ================================ Pass C: Channel Faders, Meters & Bus Routing ================================ */
+    for (uint32_t ti = 0; ti < kMaxTracks; ++ti) {
+        const uint8_t mode = ch_mode_[ti];
+        if (mode == 0u) continue;
+        Track &t = *tracks_[ti];
+        const ChanRoute &r = P.ch[ti];
+        const bool cx = xf && chg_[ti] != 0u;
+        const ChanRoute &ro = cx ? PO.ch[ti] : r;
+        const bool pfl = t.pfl.load(std::memory_order_relaxed), afl = t.afl.load(std::memory_order_relaxed);
+        float *x = ch_x_.data() + static_cast<size_t>(ti) * kMaxBlock;
         float *pre = pre_.data(), *prem = prem_.data();
         float pl = 0.0f, pr = 0.0f;
         dsp::pan_gains(t.p.pan.load(std::memory_order_relaxed), pl, pr);
+
+        const bool need_pre_aux = ((r.aux_on & r.aux_pre) != 0u) || (cx && ((ro.aux_on & ro.aux_pre) != 0u));
+        const bool unity = (mode == 1u);
         if (unity) {
-            int32_t pk = 0;
-            double e = 0.0;
-            for (uint32_t i = 0; i < n; ++i) {
-                const int32_t v = s[i] < 0 ? -s[i] : s[i];
-                pk = v > pk ? v : pk;
-                e += static_cast<double>(s[i]) * s[i];
-            }
-            t.meter.publish(static_cast<float>(pk) * kS24Inv, static_cast<float>(std::sqrt(e / n)) * kS24Inv, pk >= kS24Max);
-            t.gr_db.store(0.0f, std::memory_order_relaxed);
-            if (!sends) { mute_g_[ti] = 1.0f; continue; }
-            for (uint32_t i = 0; i < n; ++i) x[i] = s24_to_f(s[i]);
-            std::memcpy(pre, x, n * sizeof(float));
-            std::memcpy(prem, x, n * sizeof(float));
-            mute_g_[ti] = 1.0f;
+            pre = x;
+            prem = x;
         } else {
-            if (!in_xf) for (uint32_t i = 0; i < n; ++i) x[i] = s24_to_f(s[i]);
-            t.strip.process_pre(t.p, x, n);
-            std::memcpy(pre, x, n * sizeof(float));
-            /* pre-fader sends follow the channel mute (ramped over the block); PFL does not */
+            if (pfl) std::memcpy(pre, x, n * sizeof(float));
+            const bool mute = t.p.mute.load(std::memory_order_relaxed);
             const float m1 = mute ? 0.0f : 1.0f, m0 = mute_g_[ti];
-            if (m0 == m1) { if (m1 == 1.0f) std::memcpy(prem, x, n * sizeof(float)); else std::memset(prem, 0, n * sizeof(float)); }
-            else for (uint32_t i = 0; i < n; ++i) prem[i] = x[i] * (m0 + (m1 - m0) * static_cast<float>(i + 1u) / static_cast<float>(n));
+            if (need_pre_aux) {
+                if (m0 == m1) {
+                    if (m1 == 1.0f) prem = x;
+                    else std::memset(prem, 0, n * sizeof(float));
+                } else {
+                    for (uint32_t i = 0; i < n; ++i) prem[i] = x[i] * (m0 + (m1 - m0) * static_cast<float>(i + 1u) / static_cast<float>(n));
+                }
+            }
             mute_g_[ti] = m1;
-            const float target = (mute || dca_mute) ? 0.0f : db_to_gain(std::min(t.p.fader_db.load(std::memory_order_relaxed) + dca_db, 12.0f));
+            const bool dca_mute = ch_dca_mute[ti] != 0u;
+            const float target = (mute || dca_mute) ? 0.0f : db_to_gain(std::min(t.p.fader_db.load(std::memory_order_relaxed) + ch_dca_db[ti], 12.0f));
+            if (need_pre_aux && prem == x && (t.strip.fader_gain() != 1.0f || target != 1.0f)) {
+                prem = prem_.data();
+                std::memcpy(prem, x, n * sizeof(float));
+            }
             t.strip.apply_fader(x, n, target);
             float pk = 0.0f;
             double e = 0.0;
@@ -1403,11 +1721,15 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
                 e += static_cast<double>(x[i]) * x[i];
             }
             t.meter.publish(pk, static_cast<float>(std::sqrt(e / n)), pk >= 1.0f);
-            t.gr_db.store(std::min({ t.strip.gate_gr_db(), t.strip.comp_gr_db(), t.strip.lim_gr_db() }), std::memory_order_relaxed);
+            float worst_gr = std::min({ t.strip.gate_gr_db(), t.strip.comp_gr_db(), t.strip.lim_gr_db(), t.strip.deess_gr_db() });
+            if (ch_amx_grp_[ti] != 0u) worst_gr = std::min(worst_gr, automixer_.channel_gain_db(ti));
+            if (ch_duck_role_[ti] == static_cast<uint8_t>(dsp::DuckRole::Target))
+                worst_gr = std::min(worst_gr, ducker_.bus_gr_db(ch_duck_bus_[ti]));
+            t.gr_db.store(worst_gr, std::memory_order_relaxed);
         }
+
         const float *post = x;
         const bool sip_mute = any_solo && !t.p.solo.load(std::memory_order_relaxed);
-        /* send gains for this block (shared by the old and the new route during a crossfade) */
         float *ag = aux_g_.data() + static_cast<size_t>(ti) * kAux;
         float at[kAux];
         for (uint32_t k = 0; k < kAux; ++k) at[k] = db_to_gain(t.aux_db[k].load(std::memory_order_relaxed));
@@ -1431,7 +1753,6 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             route_to(r, nullptr, !unity);
         }
         for (uint32_t k = 0; k < kAux; ++k) ag[k] = at[k];
-        /* cue: PFL pre-fader (centre), AFL post-fader post-pan */
         if (pfl) { acc(kAccCue, pre, 1.0f, nullptr); acc(kAccCue + 1u, pre, 1.0f, nullptr); cue_any = true; }
         if (afl) { acc(kAccCue, post, pl, nullptr); acc(kAccCue + 1u, post, pr, nullptr); cue_any = true; }
     }
@@ -1487,6 +1808,18 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             for (uint32_t i = 0; i < n; ++i) { ol[i] += l[i]; orr[i] += rr[i]; }
         }
         cue_bus(b, ol, orr, false);
+        /* v4.2 Stem Bus Glue VCA/Opto Compression + Smart Ducking (partition-coherent so Mix-Minus stays exact!) */
+        const bool stem_comp = bp.comp.on.load(std::memory_order_relaxed);
+        if (stem_comp) {
+            (void)bp.comp_dsp.process_stereo(bp.comp, ol, orr, n, out_l_.data());
+        } else {
+            bp.comp_dsp.process_stereo(bp.comp, ol, orr, 0u, nullptr);
+        }
+        const bool stem_duck = bp.duck_on.load(std::memory_order_relaxed);
+        const uint32_t s_db = bp.duck_bus.load(std::memory_order_relaxed) % dsp::kDuckBuses;
+        if (stem_duck) {
+            ducker_.apply_to_stereo(s_db, ol, orr, n);
+        }
         const bool unit = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
         apply(ol, unit);
         apply(orr, unit);
@@ -1496,6 +1829,12 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         for (uint32_t p = 0; p < kParts; ++p) {
             if (used[accStem(s, p, 0)] == 0u) continue;
             float *l = buf(accStem(s, p, 0)), *rr = buf(accStem(s, p, 1));
+            if (stem_comp) {
+                for (uint32_t i = 0; i < n; ++i) { l[i] *= out_l_[i]; rr[i] *= out_l_[i]; }
+            }
+            if (stem_duck) {
+                ducker_.apply_to_stereo(s_db, l, rr, n);
+            }
             apply(l, unit);
             apply(rr, unit);
             auto send = [&](const BusRoute &qq, const float *w) {
@@ -1520,9 +1859,18 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             for (uint32_t i = 0; i < n; ++i) { pl[i] += l[i]; pr[i] += rr[i]; }
         }
         cue_bus(kBusPgm, pl, pr, false);
+        const bool pgm_comp = buses_[kBusPgm]->comp.on.load(std::memory_order_relaxed);
+        if (pgm_comp) {
+            (void)buses_[kBusPgm]->comp_dsp.process_stereo(buses_[kBusPgm]->comp, pl, pr, n, out_l_.data());
+        } else {
+            buses_[kBusPgm]->comp_dsp.process_stereo(buses_[kBusPgm]->comp, pl, pr, 0u, nullptr);
+        }
         const float target = master_mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(master_db.load(std::memory_order_relaxed));
         const bool unit = gain_ramp(g, n, master_g_, target);
         std::memcpy(tmp_.data(), g, n * sizeof(float)); /* the master gain, shared with the Mix-Minus buses */
+        if (pgm_comp) {
+            for (uint32_t i = 0; i < n; ++i) tmp_[i] *= out_l_[i];
+        }
         apply(pl, unit);
         apply(pr, unit);
         cue_bus(kBusPgm, pl, pr, true);
@@ -1551,7 +1899,7 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
                 const float *l = buf(accPgm(p, 0)), *rr = buf(accPgm(p, 1));
                 for (uint32_t i = 0; i < n; ++i) { ml[i] += l[i]; mr[i] += rr[i]; }
             }
-            if (!unit) for (uint32_t i = 0; i < n; ++i) { ml[i] *= tmp_[i]; mr[i] *= tmp_[i]; }
+            if (!unit || pgm_comp) for (uint32_t i = 0; i < n; ++i) { ml[i] *= tmp_[i]; mr[i] *= tmp_[i]; }
             BusParams &bp = *buses_[b];
             cue_bus(b, ml, mr, false);
             const bool u2 = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
@@ -1571,6 +1919,11 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         std::memcpy(ol, buf(kAccClean), n * sizeof(float));
         std::memcpy(orr, buf(kAccClean + 1u), n * sizeof(float));
         cue_bus(b, ol, orr, false);
+        if (bp.comp.on.load(std::memory_order_relaxed)) {
+            (void)bp.comp_dsp.process_stereo(bp.comp, ol, orr, n);
+        } else {
+            bp.comp_dsp.process_stereo(bp.comp, ol, orr, 0u, nullptr);
+        }
         const bool unit = bus_gain(b, bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed)));
         apply(ol, unit);
         apply(orr, unit);
@@ -1715,6 +2068,7 @@ EngineStatus Engine::status() const {
     s.on_air_sec = s.on_air ? static_cast<double>(mono_ns() - on_air_t0_.load()) / 1e9 : 0.0;
     s.cue_active = cue_active();
     s.vsc_channels = vsc_count();
+    for (const auto &t : tracks_) s.failover_alerts += t->failover_alert.load(std::memory_order_relaxed) ? 1u : 0u;
     s.plan_swaps = plan_swaps_.load();
     s.plan_lines_faded = lines_faded_.load();
     s.crossfading = xf_busy_.load();

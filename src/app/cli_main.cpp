@@ -4,7 +4,7 @@
  *   broadcastdaw_cli [--clock pure|device] [--rate 48000|96000] [--block N] [--device NAME] [--shm-name NAME | --no-crosslink]
  *                    [--play DIR_OR_POLY] [--record DIR] [--rec-format poly|mono] [--preroll-sec S] [--mirror-dir DIR]
  *                    [--rec-pgm 0|1] [--rec-clean 0|1] [--bits 24|32] [--io N] [--direction cl-out|cl-in|both]
- *                    [--seconds S] [--start-delay-ms N] [--log-ms N]
+ *                    [--dsp-live32] [--cl-passthru] [--seconds S] [--start-delay-ms N] [--log-ms N]
  *
  *   --play DIR          loads DIR/track_NNN.wav; tracks 1..N go to CrossLink Out 1..N (Unity Direct, fader 0 dB, DSP off)
  *   --record DIR        CrossLink In 1..N -> tracks 1..N, armed, recorded raw (24/32-bit BWF)
@@ -35,7 +35,9 @@ void stat_line(const char *tag, const Engine &e, uint64_t alloc_rt) {
     const EngineStatus s = e.status();
     std::printf("%s t=%.3f state=%s pos=%llu blocks=%llu pill=\"%s\" wire=%.2f fill=%.3f pll=%+.3f healed=%u plc=%u eng_underruns=%u gaps=%u "
                 "disk_underruns=%llu rec_overruns=%llu cl_rx_underruns=%llu cl_tx_overruns=%llu dev_xruns=%llu late=%llu rec_frames=%llu files=%u "
-                "disk_max_ms=%.1f chunk_max_ms=%.2f preroll_w=%.2f mirror=%d/%llu dsp=%.1f cpu=%.1f ram=%.1f rt_alloc=%llu rec_path=\"%s\"\n",
+                "disk_max_ms=%.1f chunk_max_ms=%.2f preroll_w=%.2f mirror=%d/%llu disk_free_gib=%.2f disk_rem_s=%.0f "
+                "pgm_rms=%.1f clean_rms=%.1f mm1_rms=%.1f amx_pwr=%.1f duck1_gr=%.1f "
+                "dsp=%.1f cpu=%.1f ram=%.1f rt_alloc=%llu rec_path=\"%s\"\n",
                 tag, static_cast<double>(s.position) / (s.sample_rate ? s.sample_rate : 1u),
                 s.transport == TransportState::Recording ? "REC" : (s.transport == TransportState::Playing ? "PLAY" : "STOP"),
                 static_cast<unsigned long long>(s.position), static_cast<unsigned long long>(s.blocks), link_state_label(s.link.engine_state), s.link.wire_mbps,
@@ -44,6 +46,9 @@ void stat_line(const char *tag, const Engine &e, uint64_t alloc_rt) {
                 static_cast<unsigned long long>(s.cl_tx_overruns), static_cast<unsigned long long>(s.device_xruns), static_cast<unsigned long long>(s.late_blocks),
                 static_cast<unsigned long long>(s.recorded_frames), s.recording_files, s.disk_max_ms, s.rec.max_chunk_ms, s.rec.preroll_written_sec,
                 s.rec.mirror_on ? (s.rec.mirror_ok ? 1 : -1) : 0, static_cast<unsigned long long>(s.rec.mirror_dropped),
+                static_cast<double>(s.rec.disk_free_bytes) / (1024.0 * 1024.0 * 1024.0), s.rec.disk_rem_sec,
+                gain_to_db(e.master_l.rms.load()), gain_to_db(e.bus(kBusClean).ml.rms.load()), gain_to_db(e.bus(kBusMm0).ml.rms.load()),
+                e.automixer().group_power_db(0), e.ducker().bus_gr_db(0),
                 s.dsp_load_pct, s.cpu_pct, s.ram_mb, static_cast<unsigned long long>(alloc_rt), e.last_recording().c_str());
     std::fflush(stdout);
 }
@@ -55,6 +60,7 @@ int main(int argc, char **argv) {
     uint32_t io = 256u;
     double seconds = 10.0;
     int start_delay = 0, log_ms = 1000;
+    bool dsp_live32 = false, cl_passthru = false;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
         auto next = [&]() -> const char * { return i + 1 < argc ? argv[++i] : ""; };
@@ -77,6 +83,8 @@ int main(int argc, char **argv) {
         else if (eq(a, "--start-delay-ms")) start_delay = std::atoi(next());
         else if (eq(a, "--log-ms")) log_ms = std::max(50, std::atoi(next()));
         else if (eq(a, "--direction")) direction = next();
+        else if (eq(a, "--dsp-live32")) dsp_live32 = true;
+        else if (eq(a, "--cl-passthru")) cl_passthru = true;
         else { std::fprintf(stderr, "unknown option %s\n", a); return 2; }
     }
     (void)direction;
@@ -93,6 +101,50 @@ int main(int argc, char **argv) {
         e.patch_cl_outputs(io);
     }
     if (!rec_dir.empty()) e.patch_cl_inputs(io);
+    if (cl_passthru) {
+        /* Route CrossLink In 1..io through tracks 1..io out to CrossLink Out 1..io (channels 33..256 stay Unity Direct!) */
+        e.edit([io](RoutingPlan &p) {
+            for (uint32_t i = 0; i < io && i < kMaxTracks; ++i) {
+                p.ch[i].direct = Dest{ static_cast<uint8_t>(DestKind::CrossLink), static_cast<uint16_t>(i) };
+                if (i >= 32u) p.ch[i].pgm = false;
+            }
+        });
+    }
+    if (dsp_live32) {
+        /* Channels 1..32 run the full v4.2 live broadcast DSP chain (-> PGM, Clean Feed & Mix-Minus 1..8),
+           while Channels 33..256 remain 100% 24-bit Int32LSB Unity Direct (max_err == 0). */
+        for (uint32_t i = 0; i < 32u && i < io; ++i) {
+            if (i < 8u) e.track(i).p.apply_preset(dsp::ChannelPreset::HostMic);
+            else if (i < 24u) e.track(i).p.apply_preset(dsp::ChannelPreset::GuestHeadset);
+            else if (i < 28u) e.track(i).p.apply_preset(dsp::ChannelPreset::CrowdAmbience);
+            else e.track(i).p.apply_preset(dsp::ChannelPreset::PlaybackMusic);
+        }
+        e.edit([io](RoutingPlan &p) {
+            for (uint32_t i = 0; i < 32u && i < io; ++i) {
+                p.ch[i].pgm = true;
+                if (i < 24u) {
+                    p.ch[i].clean = false; /* dialogue excluded from M&E Clean Feed */
+                    p.ch[i].nm1 = static_cast<uint8_t>((i % kMixMinus) + 1u);
+                } else {
+                    p.ch[i].clean = true;  /* Crowd Ambience & Playback Music feed M&E Clean Feed */
+                    p.ch[i].stem = (i < 28u) ? 5u : 7u; /* Ambience (5) / Playback (7) */
+                }
+            }
+            for (uint32_t i = 32u; i < io && i < kMaxTracks; ++i) {
+                p.ch[i].pgm = false;
+                p.ch[i].clean = false;
+            }
+        });
+        e.bus(kBusPgm).comp.on = true;
+        e.bus(kBusPgm).comp.mode = static_cast<uint8_t>(dsp::CompMode::SmoothOpto);
+        e.bus(kBusPgm).comp.ratio = 2.0f;
+        e.bus(kBusPgm).comp.thresh_db = -14.0f;
+        e.bus(kBusClean).comp.on = true;
+        e.bus(kBusClean).comp.mode = static_cast<uint8_t>(dsp::CompMode::FastVca);
+        e.bus(kBusClean).comp.ratio = 2.5f;
+        e.bus(kBusClean).comp.thresh_db = -14.0f;
+        e.update_routing();
+    }
     const auto m = e.active_cl_mask();
     std::printf("DAW_INFO slot=%s rate=%u block=%u clock=%s mask=%016llx%016llx%016llx%016llx\n", c.cl_slot.c_str(), c.sample_rate, c.block,
                 c.clock == ClockMode::Hybrid ? "hybrid" : "pure", static_cast<unsigned long long>(m[3]), static_cast<unsigned long long>(m[2]),
