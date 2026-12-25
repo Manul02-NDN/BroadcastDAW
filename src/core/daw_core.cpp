@@ -17,12 +17,17 @@
 #include <psapi.h>
 #include <xmmintrin.h>
 #include <pmmintrin.h>
-#else
+#elif defined(__APPLE__)
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/thread_policy.h>
 #include <pthread.h>
 #include <sys/resource.h>
+#else
+#include <pthread.h>
+#include <sched.h>
+#include <sys/resource.h>
+#include <time.h>
 #endif
 
 namespace daw {
@@ -69,7 +74,7 @@ ProcSample proc_sample() {
     s.wall_ns = mono_ns();
     return s;
 }
-#else
+#elif defined(__APPLE__)
 int64_t mono_ns() {
     static const mach_timebase_info_data_t tb = [] { mach_timebase_info_data_t t; mach_timebase_info(&t); return t; }();
     const uint64_t t = mach_absolute_time();
@@ -128,6 +133,61 @@ ProcSample proc_sample() {
     task_vm_info_data_t vi{};
     mach_msg_type_number_t cnt = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&vi), &cnt) == KERN_SUCCESS) s.rss_bytes = vi.phys_footprint;
+    s.wall_ns = mono_ns();
+    return s;
+}
+#else
+int64_t mono_ns() {
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + static_cast<int64_t>(ts.tv_nsec);
+}
+
+void precise_wait_until(int64_t deadline_ns, int64_t spin_ns) {
+    const int64_t sleep_to = deadline_ns - spin_ns;
+    if (sleep_to > mono_ns()) {
+        struct timespec ts {};
+        ts.tv_sec  = static_cast<time_t>(sleep_to / 1000000000LL);
+        ts.tv_nsec = static_cast<long>(sleep_to % 1000000000LL);
+        (void)clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr);
+    }
+    while (mono_ns() < deadline_ns) {
+#if defined(__x86_64__)
+        __asm__ __volatile__("pause");
+#elif defined(__aarch64__)
+        __asm__ __volatile__("yield");
+#endif
+    }
+}
+
+void promote_audio_thread(uint32_t, uint32_t) {
+    struct sched_param sp {};
+    sp.sched_priority = 70;
+    (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+}
+
+void enable_ftz() {
+#if defined(__aarch64__)
+    uint64_t fpcr;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(fpcr));
+    fpcr |= (1ull << 24);
+    __asm__ __volatile__("msr fpcr, %0" : : "r"(fpcr));
+#elif defined(__x86_64__)
+    unsigned csr;
+    __asm__ __volatile__("stmxcsr %0" : "=m"(csr));
+    csr |= 0x8040u;
+    __asm__ __volatile__("ldmxcsr %0" : : "m"(csr));
+#endif
+}
+
+ProcSample proc_sample() {
+    ProcSample s;
+    struct rusage ru {};
+    if (getrusage(RUSAGE_SELF, &ru) == 0) {
+        s.cpu_ns = static_cast<uint64_t>(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000000ull +
+                   static_cast<uint64_t>(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) * 1000ull;
+        s.rss_bytes = static_cast<uint64_t>(ru.ru_maxrss) * 1024ull;
+    }
     s.wall_ns = mono_ns();
     return s;
 }
