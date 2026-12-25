@@ -1189,7 +1189,7 @@ void DawUi::build_master_dock(const Rect &r) {
     const uint32_t mbuses[3] = { kBusPgm, kBusClean, kBusCue };
     const char *mids[3] = { "pgm", "clean", "cue" };
     const float f_top = r.y + 56.0f;
-    const float f_bot = r.y + r.h - 332.0f;
+    const float f_bot = r.y + r.h - 358.0f;
     for (int i = 0; i < 3; ++i) {
         const float cx = r.x + 8.0f + i * (col_w + 4.0f);
         if (f_bot - f_top > 36.0f) {
@@ -1471,6 +1471,18 @@ void DawUi::build_master_dock(const Rect &r) {
     add("cfx.q24.mask", "Mask Radar", Kind::Toggle, { p2x + w2 + 4.0f, r10y, w2, 22.0f },
         [this] { cfx_mask_radar_ = !cfx_mask_radar_; ++view_epoch_; build(); },
         [this] { return cfx_mask_radar_; }, P.green, 5.0f);
+
+    /* v5.2.0 ChronoFX Wave 1 Browser (11 .cfx capsules) + IRC 1..5 Maximizer Profile */
+    const float r11y = r.y + r.h - 344.0f;
+    static const char *const kCfxShort[11] = {
+        "Q-24", "FBShld", "73-SSL", "Pultec", "DeBld", "Esser", "Stress", "Opto2A", "FET76", "VariMu", "IRC5"
+    };
+    add("cfx.browser.plug", std::string("CFX:") + kCfxShort[cfx_catalog_idx_ % 11u], Kind::Button, { p2x, r11y, w2, 22.0f },
+        [this] { cfx_catalog_idx_ = static_cast<uint8_t>((cfx_catalog_idx_ + 1u) % 11u); ++view_epoch_; build(); },
+        nullptr, P.blue, 5.0f);
+    add("cfx.irc.mode", "IRC " + std::to_string((cfx_irc_mode_ % 5u) + 1u), Kind::Button, { p2x + w2 + 4.0f, r11y, w2, 22.0f },
+        [this] { cfx_irc_mode_ = static_cast<uint8_t>((cfx_irc_mode_ + 1u) % 5u); ++view_epoch_; build(); },
+        nullptr, P.purple, 5.0f);
 }
 
 void DawUi::build_bottom_docks(const Rect &r) {
@@ -3180,6 +3192,8 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(cfx_quality_);
     put_u32(cfx_fb_catch_clicks_);
     put_b(cfx_mask_radar_);
+    put_u32(cfx_catalog_idx_);
+    put_u32(cfx_irc_mode_);
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());

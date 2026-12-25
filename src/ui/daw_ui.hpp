@@ -394,6 +394,10 @@ private:
     uint32_t cfx_fb_catch_clicks_ = 0u;
     bool     cfx_mask_radar_ = false;
 
+    /* v5.2.0 ChronoFX Wave 1 (11-plugin Great 10 Catalog) UI state */
+    uint8_t  cfx_catalog_idx_ = 0u; /* 0..10 */
+    uint8_t  cfx_irc_mode_ = 3u;    /* IRC 1..5 */
+
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};
     float peaks_[kMaxTracks] = {};

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 5.1.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 5.2.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -87,7 +87,7 @@ add_executable(daw_av_probe src/app/av_probe_main.cpp)
 target_link_libraries(daw_av_probe PRIVATE daw_engine)
 target_compile_options(daw_av_probe PRIVATE ${DAW_WARN})
 
-# ChronoFX v1.1 (.cfx) Tools & Flagship #01 ChronoQ-24.cfx
+# ChronoFX v1.1 (.cfx) Tools & Wave 0 + Wave 1 (11 Signed .cfx Capsules)
 add_executable(cfx_pack tools/cfx_pack.cpp)
 target_link_libraries(cfx_pack PRIVATE daw_engine)
 target_compile_options(cfx_pack PRIVATE ${DAW_WARN})
@@ -96,18 +96,36 @@ add_executable(cfx_validator tools/cfx_validator.cpp)
 target_link_libraries(cfx_validator PRIVATE daw_engine)
 target_compile_options(cfx_validator PRIVATE ${DAW_WARN})
 
-add_library(chrono_q24_dsp SHARED plugins_cfx/chrono_q24/chrono_q24.cpp)
-target_include_directories(chrono_q24_dsp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_options(chrono_q24_dsp PRIVATE ${DAW_WARN})
+set(CFX_ALL_OUTPUTS "")
+function(add_cfx_plugin target_name cfx_name src_file)
+    add_library(${target_name} SHARED ${src_file})
+    target_include_directories(${target_name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_compile_options(${target_name} PRIVATE ${DAW_WARN})
+    set(out_cfx "${CMAKE_BINARY_DIR}/PlugIns_CFX/${cfx_name}.cfx")
+    add_custom_command(
+        OUTPUT ${out_cfx}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/PlugIns_CFX
+        COMMAND $<TARGET_FILE:cfx_pack> --name ${cfx_name} --dsp $<TARGET_FILE:${target_name}> --out ${out_cfx}
+        DEPENDS cfx_pack ${target_name}
+        COMMENT "Packing & Ed25519-signing PlugIns_CFX/${cfx_name}.cfx"
+    )
+    list(APPEND CFX_ALL_OUTPUTS ${out_cfx})
+    set(CFX_ALL_OUTPUTS "${CFX_ALL_OUTPUTS}" PARENT_SCOPE)
+endfunction()
 
-add_custom_command(
-    OUTPUT ${CMAKE_BINARY_DIR}/PlugIns_CFX/ChronoQ-24.cfx
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/PlugIns_CFX
-    COMMAND $<TARGET_FILE:cfx_pack> --name ChronoQ-24 --dsp $<TARGET_FILE:chrono_q24_dsp> --out ${CMAKE_BINARY_DIR}/PlugIns_CFX/ChronoQ-24.cfx
-    DEPENDS cfx_pack chrono_q24_dsp
-    COMMENT "Packing & Ed25519-signing PlugIns_CFX/ChronoQ-24.cfx"
-)
-add_custom_target(chrono_q24_cfx ALL DEPENDS ${CMAKE_BINARY_DIR}/PlugIns_CFX/ChronoQ-24.cfx)
+add_cfx_plugin(chrono_q24_dsp          ChronoQ-24                 plugins_cfx/chrono_q24/chrono_q24.cpp)
+add_cfx_plugin(feedback_shield_dsp     FeedbackShield-Live        plugins_cfx/feedback_shield/feedback_shield.cpp)
+add_cfx_plugin(unison_strip_73_ssl_dsp UnisonStrip-British73-SSL  plugins_cfx/unison_strip_73_ssl/unison_strip_73_ssl.cpp)
+add_cfx_plugin(passive_tube_eq_dsp     PassiveTube-MasteringEQ    plugins_cfx/passive_tube_eq/passive_tube_eq.cpp)
+add_cfx_plugin(stage_gate_debleed_dsp  StageGate-DeBleed          plugins_cfx/stage_gate_debleed/stage_gate_debleed.cpp)
+add_cfx_plugin(split_esser_breath_dsp  SplitEsser-BreathControl   plugins_cfx/split_esser_breath/split_esser_breath.cpp)
+add_cfx_plugin(comp_stress_vcapro_dsp  CompStress-VCAPro          plugins_cfx/comp_stress_vcapro/comp_stress_vcapro.cpp)
+add_cfx_plugin(comp_opto_2a_dsp        CompOpto-2ADual            plugins_cfx/comp_opto_2a/comp_opto_2a.cpp)
+add_cfx_plugin(comp_fet_76_dsp         CompFET-76RevSuite         plugins_cfx/comp_fet_76/comp_fet_76.cpp)
+add_cfx_plugin(varimu_670_dsp          VariMu-TubeMaster670       plugins_cfx/varimu_670/varimu_670.cpp)
+add_cfx_plugin(truepeak_irc5_dsp       TruePeak-MaximizerIRC5     plugins_cfx/truepeak_irc5/truepeak_irc5.cpp)
+
+add_custom_target(cfx_all_plugins ALL DEPENDS ${CFX_ALL_OUTPUTS})
 
 if(DAW_BUILD_UI)
     if(APPLE)
