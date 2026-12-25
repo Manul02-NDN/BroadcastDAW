@@ -1189,7 +1189,7 @@ void DawUi::build_master_dock(const Rect &r) {
     const uint32_t mbuses[3] = { kBusPgm, kBusClean, kBusCue };
     const char *mids[3] = { "pgm", "clean", "cue" };
     const float f_top = r.y + 56.0f;
-    const float f_bot = r.y + r.h - 202.0f;
+    const float f_bot = r.y + r.h - 228.0f;
     for (int i = 0; i < 3; ++i) {
         const float cx = r.x + 8.0f + i * (col_w + 4.0f);
         if (f_bot - f_top > 36.0f) {
@@ -1368,6 +1368,43 @@ void DawUi::build_master_dock(const Rect &r) {
             build();
         },
         nullptr, P.purple, 5.0f);
+
+    /* v4.8.0 Phase 4 Operating Modes (Primary/Failsafe/Remote/Prep), TAKEOVER & Push Show */
+    const float r6y = r.y + r.h - 214.0f;
+    const auto cur_mode = static_cast<cluster::OperatingMode>(p4_mode_idx_ % 4u);
+    add("p4.mode", cluster::operating_mode_name(cur_mode), Kind::Button, { p2x, r6y, w3, 22.0f },
+        [this] {
+            if (e_.on_air() && e_.cluster().is_active_primary()) {
+                say("ON AIR: перемикання режиму Primary заблоковано");
+                ++view_epoch_;
+                return;
+            }
+            p4_mode_idx_ = static_cast<uint8_t>((p4_mode_idx_ + 1u) % 4u);
+            const auto next_m = static_cast<cluster::OperatingMode>(p4_mode_idx_);
+            (void)e_.cluster().set_operating_mode(next_m);
+            ++view_epoch_;
+            say(std::string("Mode: ") + cluster::operating_mode_name(next_m));
+            build();
+        },
+        nullptr, P.blue, 5.0f);
+    add("p4.takeover", "TAKEOVER", Kind::Danger, { p2x + w3 + 4.0f, r6y, w3, 22.0f },
+        [this] {
+            ++p4_takeover_clicks_;
+            if (e_.cluster().trigger_manual_takeover()) say("FAILSAFE ACTIVE PRIMARY (Takeover)");
+            else say("Takeover доступний лише в режимі Failsafe");
+            ++view_epoch_;
+            build();
+        },
+        nullptr, P.red, 5.0f);
+    add("p4.push_show", "Push Show", Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r6y, w3, 22.0f },
+        [this] {
+            ++p4_push_clicks_;
+            if (e_.on_air()) say("ON AIR: Push Show заблоковано");
+            else say("Prep Push Show ready");
+            ++view_epoch_;
+            build();
+        },
+        nullptr, P.green, 5.0f);
 }
 
 void DawUi::build_bottom_docks(const Rect &r) {
@@ -3063,6 +3100,9 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(p3_cue_triggers_);
     put_u32(p3_snap_clicks_);
     put_u32(p3_gpi_clicks_);
+    put_u32(p4_mode_idx_);
+    put_u32(p4_takeover_clicks_);
+    put_u32(p4_push_clicks_);
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());

@@ -42,6 +42,7 @@
 #include "dsp/spatial_formats.hpp"
 #include "dsp/spatial_fx.hpp"
 #include "engine/bus_graph.hpp"
+#include "engine/console_cluster.hpp"
 #include "engine/cue_player.hpp"
 #include "engine/iso_recorder.hpp"
 #include "engine/snapshots_actions.hpp"
@@ -568,6 +569,9 @@ private:
     show::SnapshotManager          snapshots_;
     show::ActionGpioEngine         actions_;
 
+    /* v4.8.0 Phase 4 Cluster Sync (BDWS1) & 4 Operating Modes (Primary / Failsafe / Remote / Prep) */
+    cluster::ConsoleClusterNode    cluster_;
+
 public:
     graph::BroadcastBusGraph       &bus_graph() noexcept { return bus_graph_; }
     dsp::FixedFxArena              &fx_arena() noexcept { return fx_arena_; }
@@ -583,6 +587,8 @@ public:
     show::IsoRecorderVsc           &iso_recorder() noexcept { return iso_rec_; }
     show::SnapshotManager          &snapshots() noexcept { return snapshots_; }
     show::ActionGpioEngine         &actions() noexcept { return actions_; }
+    cluster::ConsoleClusterNode    &cluster() noexcept { return cluster_; }
+    const cluster::ConsoleClusterNode &cluster() const noexcept { return cluster_; }
     show::ShowContext               show_context() noexcept {
         return { &bus_graph_, &fx_arena_, ch_chain_fx_, &solo_mon_, &tb_matrix_, &afv_engine_, &cue_player_, &snapshots_, &actions_ };
     }

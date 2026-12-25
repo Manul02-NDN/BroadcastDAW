@@ -374,6 +374,11 @@ private:
     uint32_t p3_snap_clicks_ = 0u;
     uint32_t p3_gpi_clicks_ = 0u;
 
+    /* v4.8.0 Phase 4 Operating Modes & Cluster Redundancy UI state */
+    uint8_t  p4_mode_idx_ = 0u; /* Primary / Failsafe / Remote / Prep */
+    uint32_t p4_takeover_clicks_ = 0u;
+    uint32_t p4_push_clicks_ = 0u;
+
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};
     float peaks_[kMaxTracks] = {};
