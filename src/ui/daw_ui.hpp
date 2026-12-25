@@ -15,6 +15,7 @@
 #define DAW_UI_HPP
 
 #include "engine/daw_engine.hpp"
+#include "lanvid/suite_auto_updater.hpp"
 
 #include <array>
 #include <cstdint>
@@ -346,6 +347,15 @@ private:
     int toast_ticks_ = 0;
     uint64_t view_epoch_ = 0u;
     uint32_t close_refusals_ = 0u;
+
+    /* v4.5.0 Phase 1 Console UI state & SuiteAutoUpdater */
+    bool     p1_flip_ = false;
+    bool     p1_spill_ = false;
+    uint8_t  p1_fmt_idx_ = 1u; /* BusFormat::Stereo */
+    uint8_t  p1_fx_idx_ = 0u;  /* FxType 0..29 */
+    bool     p1_gen_on_ = false;
+    uint32_t p1_upd_clicks_ = 0u;
+    lanvid::updater::SuiteAutoUpdater suite_upd_{"BroadcastDAW.exe", "3.8.0"};
 
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};

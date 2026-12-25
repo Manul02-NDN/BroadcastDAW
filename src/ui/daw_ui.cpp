@@ -767,6 +767,76 @@ void DawUi::build_mixer_subbar(float y) {
         add("menu.add", "+ Додати", Kind::Primary, { x + 4.0f, y + 4.0f, 76.0f, 28.0f },
             [this] { popover_ = (popover_ == PopoverKind::AddStrip ? PopoverKind::None : PopoverKind::AddStrip); ++view_epoch_; build(); },
             [this] { return popover_ == PopoverKind::AddStrip; }, { 0, 0, 0, 0 }, 8.0f);
+        x += 84.0f;
+    }
+
+    /* v4.5.0 Phase 1 Console Quick Controls: Flip | Spill | Format | ChainFX | Gen | Suite Update */
+    if (!ui_locked_ && w_ >= 1280.0f) {
+        add("p1.flip", "Flip", Kind::Toggle, { x, y + 4.0f, 44.0f, 28.0f },
+            [this] {
+                p1_flip_ = !p1_flip_;
+                e_.bus_graph().set_fader_flip(p1_flip_, 0u);
+                ++view_epoch_;
+                say(p1_flip_ ? "Fader Flip: Sends on Faders ON" : "Fader Flip OFF");
+                build();
+            },
+            [this] { return p1_flip_; }, P.amber, 7.0f);
+        x += 48.0f;
+        add("p1.spill", "Spill", Kind::Toggle, { x, y + 4.0f, 46.0f, 28.0f },
+            [this] {
+                p1_spill_ = !p1_spill_;
+                e_.bus_graph().set_spill(p1_spill_, 0u);
+                ++view_epoch_;
+                say(p1_spill_ ? "VCA/Bus Spill ON" : "VCA/Bus Spill OFF");
+                build();
+            },
+            [this] { return p1_spill_; }, P.cyan, 7.0f);
+        x += 50.0f;
+        const std::string fmt_lbl = dsp::bus_format_name(static_cast<dsp::BusFormat>(p1_fmt_idx_));
+        add("p1.fmt", fmt_lbl, Kind::Button, { x, y + 4.0f, 88.0f, 28.0f },
+            [this] {
+                if (e_.on_air()) { say("ON AIR: зміна формату шин заблокована"); ++view_epoch_; return; }
+                p1_fmt_idx_ = static_cast<uint8_t>((p1_fmt_idx_ + 1u) % static_cast<uint8_t>(dsp::BusFormat::Count));
+                (void)e_.bus_graph().set_main_format(0u, static_cast<dsp::BusFormat>(p1_fmt_idx_));
+                ++view_epoch_;
+                say(std::string("Main 1 Format: ") + dsp::bus_format_name(static_cast<dsp::BusFormat>(p1_fmt_idx_)));
+                build();
+            },
+            nullptr, P.blue, 7.0f);
+        x += 92.0f;
+        add("p1.chainfx", "ChainFX " + std::to_string(e_.chain_fx(sel_).count()), Kind::Button, { x, y + 4.0f, 76.0f, 28.0f },
+            [this] {
+                const auto ft = static_cast<dsp::ChainFxType>(p1_fx_idx_);
+                p1_fx_idx_ = static_cast<uint8_t>((p1_fx_idx_ + 1u) % static_cast<uint8_t>(dsp::ChainFxType::Count));
+                if (e_.chain_fx(sel_).count() >= dsp::kMaxChainFxPerChan) e_.chain_fx(sel_).clear(e_.fx_arena());
+                (void)e_.chain_fx(sel_).add_effect(e_.fx_arena(), ft, 0.5f, 0.5f);
+                ++view_epoch_;
+                say(std::string("ChainFX +") + dsp::chain_fx_name(ft));
+                build();
+            },
+            [this] { return e_.chain_fx(sel_).count() > 0u; }, P.purple, 7.0f);
+        x += 80.0f;
+        add("p1.gen", "Gen", Kind::Toggle, { x, y + 4.0f, 42.0f, 28.0f },
+            [this] {
+                if (e_.on_air() && !p1_gen_on_) { say("ON AIR: генератор у Main PGM заблоковано"); ++view_epoch_; return; }
+                p1_gen_on_ = !p1_gen_on_;
+                e_.signal_gen().set_waveform(p1_gen_on_ ? graph::GenWaveform::Ebu1kNeg20 : graph::GenWaveform::Off);
+                ++view_epoch_;
+                say(p1_gen_on_ ? "Generator 1 kHz -20 dBFS ON" : "Generator OFF");
+                build();
+            },
+            [this] { return p1_gen_on_; }, P.amber, 7.0f);
+        x += 46.0f;
+        add("upd.check", "Upd", Kind::Button, { x, y + 4.0f, 44.0f, 28.0f },
+            [this] {
+                ++p1_upd_clicks_;
+                ++view_epoch_;
+                const bool quiet = e_.on_air() || st_.transport == TransportState::Recording || st_.transport == TransportState::Playing;
+                if (quiet) say("Quiet Show Mode: оновлення призупинено під час ефіру/запису");
+                else say("Suite v" + suite_upd_.status().current_version + " (Ed25519 Auto-Update ready)");
+            },
+            nullptr, P.green, 7.0f);
+        x += 48.0f;
     }
 
     /* Right side of subbar: Rec | Panels | Lock | Grid | MG 1..4 */
@@ -2700,6 +2770,12 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(close_refusals_);
     put_i32(node_mode_);
     put_u32(hud_disk_clicks_);
+    put_b(p1_flip_);
+    put_b(p1_spill_);
+    put_u32(p1_fmt_idx_);
+    put_u32(p1_fx_idx_);
+    put_b(p1_gen_on_);
+    put_u32(p1_upd_clicks_);
     put_str(focus_);
     put_str(peer_text_);
     put_str(tandem_ip_text_);

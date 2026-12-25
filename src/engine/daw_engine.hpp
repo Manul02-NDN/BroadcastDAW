@@ -36,9 +36,12 @@
 #include "core/daw_core.hpp"
 #include "daw/daw_av_shm.h"
 #include "dsp/channel_strip.hpp"
+#include "dsp/chain_fx.hpp"
 #include "dsp/loudness_r128.hpp"
 #include "dsp/master_finalizer.hpp"
+#include "dsp/spatial_formats.hpp"
 #include "dsp/spatial_fx.hpp"
+#include "engine/bus_graph.hpp"
 #include "io/audio_device.hpp"
 #include "io/chrono_stage_tandem.hpp"
 #include "io/crosslink_direct.hpp"
@@ -541,6 +544,18 @@ private:
     std::thread disk_th_, clock_th_;
     std::string clip_src_;           /* files_m_ */
     bool clip_poly_ = false;         /* files_m_ */
+
+    /* v4.5.0 Phase 1 Broadcast Console Graph, FixedFxArena & Internal Signal Generator */
+    graph::BroadcastBusGraph       bus_graph_;
+    dsp::FixedFxArena              fx_arena_;
+    dsp::ChainFxRack               ch_chain_fx_[64];
+    graph::InternalSignalGenerator sig_gen_;
+
+public:
+    graph::BroadcastBusGraph       &bus_graph() noexcept { return bus_graph_; }
+    dsp::FixedFxArena              &fx_arena() noexcept { return fx_arena_; }
+    dsp::ChainFxRack               &chain_fx(uint32_t ch) noexcept { return ch_chain_fx_[ch % 64u]; }
+    graph::InternalSignalGenerator &signal_gen() noexcept { return sig_gen_; }
 };
 
 const char *link_state_label(uint32_t engine_state);
