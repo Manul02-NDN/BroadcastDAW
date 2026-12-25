@@ -42,8 +42,12 @@
 #include "dsp/spatial_formats.hpp"
 #include "dsp/spatial_fx.hpp"
 #include "engine/bus_graph.hpp"
+#include "engine/cue_player.hpp"
+#include "engine/iso_recorder.hpp"
+#include "engine/snapshots_actions.hpp"
 #include "engine/solo_monitor.hpp"
 #include "engine/talkback_afv.hpp"
+#include "project/show_package.hpp"
 #include "io/audio_device.hpp"
 #include "io/chrono_stage_tandem.hpp"
 #include "io/crosslink_direct.hpp"
@@ -558,6 +562,12 @@ private:
     monitor::TalkbackMatrix        tb_matrix_;
     monitor::AfvEngine             afv_engine_;
 
+    /* v4.7.0 Phase 3 Show Package, Cue Player, ISO Recorder/VSC, Snapshots & Actions/GPIO */
+    show::CuePlayer                cue_player_;
+    show::IsoRecorderVsc           iso_rec_;
+    show::SnapshotManager          snapshots_;
+    show::ActionGpioEngine         actions_;
+
 public:
     graph::BroadcastBusGraph       &bus_graph() noexcept { return bus_graph_; }
     dsp::FixedFxArena              &fx_arena() noexcept { return fx_arena_; }
@@ -569,6 +579,13 @@ public:
     const monitor::TalkbackMatrix  &talkback() const noexcept { return tb_matrix_; }
     monitor::AfvEngine             &afv() noexcept { return afv_engine_; }
     const monitor::AfvEngine       &afv() const noexcept { return afv_engine_; }
+    show::CuePlayer                &cue_player() noexcept { return cue_player_; }
+    show::IsoRecorderVsc           &iso_recorder() noexcept { return iso_rec_; }
+    show::SnapshotManager          &snapshots() noexcept { return snapshots_; }
+    show::ActionGpioEngine         &actions() noexcept { return actions_; }
+    show::ShowContext               show_context() noexcept {
+        return { &bus_graph_, &fx_arena_, ch_chain_fx_, &solo_mon_, &tb_matrix_, &afv_engine_, &cue_player_, &snapshots_, &actions_ };
+    }
 };
 
 const char *link_state_label(uint32_t engine_state);

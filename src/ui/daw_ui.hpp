@@ -367,6 +367,13 @@ private:
     bool     p2_tb_direct_ = false;
     bool     p2_afv_master_ = false;
 
+    /* v4.7.0 Phase 3 Show / Template / Cue Player / ISO VSC / Snapshots / Actions UI state */
+    uint8_t  p3_tmpl_idx_ = 0u;
+    bool     p3_vsc_on_ = false;
+    uint32_t p3_cue_triggers_ = 0u;
+    uint32_t p3_snap_clicks_ = 0u;
+    uint32_t p3_gpi_clicks_ = 0u;
+
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};
     float peaks_[kMaxTracks] = {};

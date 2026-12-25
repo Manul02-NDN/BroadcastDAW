@@ -1189,7 +1189,7 @@ void DawUi::build_master_dock(const Rect &r) {
     const uint32_t mbuses[3] = { kBusPgm, kBusClean, kBusCue };
     const char *mids[3] = { "pgm", "clean", "cue" };
     const float f_top = r.y + 56.0f;
-    const float f_bot = r.y + r.h - 148.0f;
+    const float f_bot = r.y + r.h - 202.0f;
     for (int i = 0; i < 3; ++i) {
         const float cx = r.x + 8.0f + i * (col_w + 4.0f);
         if (f_bot - f_top > 36.0f) {
@@ -1304,6 +1304,70 @@ void DawUi::build_master_dock(const Rect &r) {
             build();
         },
         [this] { return p2_tb_direct_; }, P.pink, 5.0f);
+
+    /* v4.7.0 Phase 3 Show/Template, ISO/VSC Loc1, Cue Player, Snapshots [Prev|Recall|Next] & GPI Action */
+    const float r4y = r.y + r.h - 188.0f;
+    add("p3.show.tmpl", "Show/Tmpl", Kind::Button, { p2x, r4y, w3, 22.0f },
+        [this] {
+            p3_tmpl_idx_ = static_cast<uint8_t>((p3_tmpl_idx_ + 1u) % static_cast<uint8_t>(show::FactoryTemplate::Count));
+            std::string er;
+            const auto tmpl = static_cast<show::FactoryTemplate>(p3_tmpl_idx_);
+            if (!show::ShowPackageManager::apply_factory_template(tmpl, e_.show_context(), e_.on_air(),
+                                                                  e_.transport() == TransportState::Recording, er)) {
+                say(er);
+            } else {
+                say(std::string("Template: ") + show::factory_template_name(tmpl));
+            }
+            ++view_epoch_;
+            build();
+        },
+        nullptr, P.blue, 5.0f);
+    add("p3.vsc.loc1", "VSC/Loc1", Kind::Toggle, { p2x + w3 + 4.0f, r4y, w3, 22.0f },
+        [this] {
+            if (!e_.iso_recorder().set_vsc_global(!p3_vsc_on_)) {
+                say("ON AIR: VSC заблоковано");
+            } else {
+                p3_vsc_on_ = !p3_vsc_on_;
+                e_.iso_recorder().set_locator(0u, st_.position, "Loc 1");
+            }
+            ++view_epoch_;
+            build();
+        },
+        [this] { return p3_vsc_on_; }, P.amber, 5.0f);
+    add("p3.cue.pad1", "Cue 1", Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r4y, w3, 22.0f },
+        [this] {
+            e_.cue_player().play_cue(0u);
+            ++p3_cue_triggers_;
+            ++view_epoch_;
+            build();
+        },
+        [this] { return e_.cue_player().is_playing(0u); }, P.green, 5.0f);
+
+    const float r5y = r.y + r.h - 162.0f;
+    const float w4 = (p2w - 9.0f) / 4.0f;
+    add("p3.snap.prev", "◀", Kind::Button, { p2x, r5y, w4, 22.0f },
+        [this] { (void)e_.snapshots().recall_prev(); ++p3_snap_clicks_; ++view_epoch_; build(); },
+        nullptr, P.cyan, 5.0f);
+    add("p3.snap.recall", "Snap", Kind::Button, { p2x + w4 + 3.0f, r5y, w4, 22.0f },
+        [this] {
+            if (e_.snapshots().used_count() == 0u) (void)e_.snapshots().store_snapshot(0u, "Scene 1", 250.0f);
+            (void)e_.snapshots().recall_snapshot(e_.snapshots().active_index());
+            ++p3_snap_clicks_;
+            ++view_epoch_;
+            build();
+        },
+        nullptr, P.cyan, 5.0f);
+    add("p3.snap.next", "▶", Kind::Button, { p2x + 2.0f * (w4 + 3.0f), r5y, w4, 22.0f },
+        [this] { (void)e_.snapshots().recall_next(); ++p3_snap_clicks_; ++view_epoch_; build(); },
+        nullptr, P.cyan, 5.0f);
+    add("p3.gpi.act1", "GPI 1", Kind::Button, { p2x + 3.0f * (w4 + 3.0f), r5y, w4, 22.0f },
+        [this] {
+            (void)e_.actions().trigger_gpi(0u, [](const show::ActionStep &) {});
+            ++p3_gpi_clicks_;
+            ++view_epoch_;
+            build();
+        },
+        nullptr, P.purple, 5.0f);
 }
 
 void DawUi::build_bottom_docks(const Rect &r) {
@@ -2994,6 +3058,11 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     for (uint32_t g = 0u; g < 4u; ++g) put_b(p2_tb_on_[g]);
     put_b(p2_tb_direct_);
     put_b(p2_afv_master_);
+    put_u32(p3_tmpl_idx_);
+    put_b(p3_vsc_on_);
+    put_u32(p3_cue_triggers_);
+    put_u32(p3_snap_clicks_);
+    put_u32(p3_gpi_clicks_);
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());
