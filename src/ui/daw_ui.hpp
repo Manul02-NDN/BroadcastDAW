@@ -355,7 +355,17 @@ private:
     uint8_t  p1_fx_idx_ = 0u;  /* FxType 0..29 */
     bool     p1_gen_on_ = false;
     uint32_t p1_upd_clicks_ = 0u;
-    lanvid::updater::SuiteAutoUpdater suite_upd_{"BroadcastDAW.exe", "3.8.0"};
+    lanvid::updater::SuiteAutoUpdater suite_upd_{"BroadcastDAW.exe", "3.9.0"};
+
+    /* v4.6.0 Phase 2 Solo / CR / Studio / Talkback / AFV UI state */
+    uint8_t  p2_solo_mode_ = 0u;
+    uint32_t p2_solo_clears_ = 0u;
+    bool     p2_cr_dim_ = false;
+    bool     p2_cr_bin_ = false;
+    bool     p2_stu_cut_ = true;
+    bool     p2_tb_on_[4]{};
+    bool     p2_tb_direct_ = false;
+    bool     p2_afv_master_ = false;
 
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};

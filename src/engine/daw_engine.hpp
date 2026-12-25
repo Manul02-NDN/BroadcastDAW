@@ -42,6 +42,8 @@
 #include "dsp/spatial_formats.hpp"
 #include "dsp/spatial_fx.hpp"
 #include "engine/bus_graph.hpp"
+#include "engine/solo_monitor.hpp"
+#include "engine/talkback_afv.hpp"
 #include "io/audio_device.hpp"
 #include "io/chrono_stage_tandem.hpp"
 #include "io/crosslink_direct.hpp"
@@ -551,11 +553,22 @@ private:
     dsp::ChainFxRack               ch_chain_fx_[64];
     graph::InternalSignalGenerator sig_gen_;
 
+    /* v4.6.0 Phase 2 Solo / Control Room / Studio Monitor, 4-Group Talkback & Native AFV */
+    monitor::SoloMonitorEngine     solo_mon_;
+    monitor::TalkbackMatrix        tb_matrix_;
+    monitor::AfvEngine             afv_engine_;
+
 public:
     graph::BroadcastBusGraph       &bus_graph() noexcept { return bus_graph_; }
     dsp::FixedFxArena              &fx_arena() noexcept { return fx_arena_; }
     dsp::ChainFxRack               &chain_fx(uint32_t ch) noexcept { return ch_chain_fx_[ch % 64u]; }
     graph::InternalSignalGenerator &signal_gen() noexcept { return sig_gen_; }
+    monitor::SoloMonitorEngine     &solo_monitor() noexcept { return solo_mon_; }
+    const monitor::SoloMonitorEngine &solo_monitor() const noexcept { return solo_mon_; }
+    monitor::TalkbackMatrix        &talkback() noexcept { return tb_matrix_; }
+    const monitor::TalkbackMatrix  &talkback() const noexcept { return tb_matrix_; }
+    monitor::AfvEngine             &afv() noexcept { return afv_engine_; }
+    const monitor::AfvEngine       &afv() const noexcept { return afv_engine_; }
 };
 
 const char *link_state_label(uint32_t engine_state);

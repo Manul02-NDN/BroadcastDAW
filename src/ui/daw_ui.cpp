@@ -1189,7 +1189,7 @@ void DawUi::build_master_dock(const Rect &r) {
     const uint32_t mbuses[3] = { kBusPgm, kBusClean, kBusCue };
     const char *mids[3] = { "pgm", "clean", "cue" };
     const float f_top = r.y + 56.0f;
-    const float f_bot = r.y + r.h - 74.0f;
+    const float f_bot = r.y + r.h - 148.0f;
     for (int i = 0; i < 3; ++i) {
         const float cx = r.x + 8.0f + i * (col_w + 4.0f);
         if (f_bot - f_top > 36.0f) {
@@ -1217,6 +1217,93 @@ void DawUi::build_master_dock(const Rect &r) {
                 [this] { return e_.cue_dim.load(); }, P.amber, 5.0f);
         }
     }
+
+    /* v4.6.0 Phase 2 Broadcast Monitoring: Solo Mode, CR Dim/Binaural, Studio Auto-Cut, TB 1..4, Talk Direct, AFV */
+    const float p2x = r.x + 8.0f;
+    const float p2w = r.w - 16.0f;
+    const float w3 = (p2w - 8.0f) / 3.0f;
+    const float r1y = r.y + r.h - 134.0f;
+    const char *kSoloLbl[6] = { "PFL", "AFL", "A+P", "SIP", "Hyb", "Bst" };
+    add("p2.solo.mode", std::string("Solo:") + kSoloLbl[p2_solo_mode_ % 6u], Kind::Button, { p2x, r1y, w3, 22.0f },
+        [this] {
+            p2_solo_mode_ = static_cast<uint8_t>((p2_solo_mode_ + 1u) % 6u);
+            e_.solo_monitor().set_solo_mode(static_cast<monitor::SoloMode>(p2_solo_mode_));
+            ++view_epoch_;
+            build();
+        },
+        nullptr, P.blue, 5.0f);
+    add("p2.solo.clear", "Clr Solo", Kind::Button, { p2x + w3 + 4.0f, r1y, w3, 22.0f },
+        [this] {
+            e_.solo_monitor().clear_all_solo();
+            e_.clear_cue();
+            ++p2_solo_clears_;
+            ++view_epoch_;
+            build();
+        },
+        nullptr, P.amber, 5.0f);
+    add("p2.afv.master", "AFV", Kind::Toggle, { p2x + 2.0f * (w3 + 4.0f), r1y, w3, 22.0f },
+        [this] {
+            p2_afv_master_ = !p2_afv_master_;
+            e_.afv().set_master_enable(p2_afv_master_);
+            ++view_epoch_;
+            say(p2_afv_master_ ? "AFV (Audio Follows Video) ON" : "AFV OFF");
+            build();
+        },
+        [this] { return p2_afv_master_; }, P.green, 5.0f);
+
+    const float r2y = r.y + r.h - 108.0f;
+    add("p2.cr.dim", "CR Dim", Kind::Toggle, { p2x, r2y, w3, 22.0f },
+        [this] {
+            p2_cr_dim_ = !p2_cr_dim_;
+            auto cfg = e_.solo_monitor().cr_config();
+            cfg.dim_on = p2_cr_dim_;
+            e_.solo_monitor().set_cr_config(cfg);
+            ++view_epoch_;
+            build();
+        },
+        [this] { return p2_cr_dim_; }, P.amber, 5.0f);
+    add("p2.cr.bin", "Binaural", Kind::Toggle, { p2x + w3 + 4.0f, r2y, w3, 22.0f },
+        [this] {
+            p2_cr_bin_ = !p2_cr_bin_;
+            auto cfg = e_.solo_monitor().cr_config();
+            cfg.binaural_hrtf = p2_cr_bin_;
+            e_.solo_monitor().set_cr_config(cfg);
+            ++view_epoch_;
+            build();
+        },
+        [this] { return p2_cr_bin_; }, P.cyan, 5.0f);
+    add("p2.stu.cut", "StuCut", Kind::Toggle, { p2x + 2.0f * (w3 + 4.0f), r2y, w3, 22.0f },
+        [this] {
+            p2_stu_cut_ = !p2_stu_cut_;
+            auto cfg = e_.solo_monitor().studio_config();
+            cfg.auto_cut_on_mic = p2_stu_cut_;
+            e_.solo_monitor().set_studio_config(cfg);
+            ++view_epoch_;
+            build();
+        },
+        [this] { return p2_stu_cut_; }, P.red, 5.0f);
+
+    const float r3y = r.y + r.h - 82.0f;
+    const float w5 = (p2w - 12.0f) / 5.0f;
+    for (uint32_t g = 0u; g < 4u; ++g) {
+        add("p2.tb." + std::to_string(g + 1u), "TB" + std::to_string(g + 1u), Kind::Toggle,
+            { p2x + static_cast<float>(g) * (w5 + 3.0f), r3y, w5, 22.0f },
+            [this, g] {
+                p2_tb_on_[g] = !p2_tb_on_[g];
+                e_.talkback().set_group_pressed(g, p2_tb_on_[g]);
+                ++view_epoch_;
+                build();
+            },
+            [this, g] { return p2_tb_on_[g]; }, P.purple, 5.0f);
+    }
+    add("p2.tb.direct", "TDir", Kind::Toggle, { p2x + 4.0f * (w5 + 3.0f), r3y, w5, 22.0f },
+        [this] {
+            p2_tb_direct_ = !p2_tb_direct_;
+            e_.talkback().set_talk_direct(p2_tb_direct_, 1u, 1u);
+            ++view_epoch_;
+            build();
+        },
+        [this] { return p2_tb_direct_; }, P.pink, 5.0f);
 }
 
 void DawUi::build_bottom_docks(const Rect &r) {
@@ -2899,6 +2986,14 @@ std::string DawUi::fingerprint(bool with_epochs) const {
         put_f32(fp.limiter_drive_db.load());
         put_f32(fp.ceiling_dbtp.load());
     }
+    put_u32(p2_solo_mode_);
+    put_u32(p2_solo_clears_);
+    put_b(p2_cr_dim_);
+    put_b(p2_cr_bin_);
+    put_b(p2_stu_cut_);
+    for (uint32_t g = 0u; g < 4u; ++g) put_b(p2_tb_on_[g]);
+    put_b(p2_tb_direct_);
+    put_b(p2_afv_master_);
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());
