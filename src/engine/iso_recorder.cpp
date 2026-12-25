@@ -25,10 +25,12 @@ BwfTimecodeInfo IsoRecorderVsc::current_bwf_timecode(uint32_t sample_rate) {
 #else
     localtime_r(&now, &lt);
 #endif
-    char d_buf[16]{};
-    char t_buf[16]{};
-    std::snprintf(d_buf, sizeof(d_buf), "%04d-%02d-%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
-    std::snprintf(t_buf, sizeof(t_buf), "%02d:%02d:%02d", lt.tm_hour, lt.tm_min, lt.tm_sec);
+    char d_buf[32]{};
+    char t_buf[32]{};
+    std::snprintf(d_buf, sizeof(d_buf), "%04d-%02d-%02d",
+                  (lt.tm_year + 1900) % 10000, (lt.tm_mon + 1) % 100, lt.tm_mday % 100);
+    std::snprintf(t_buf, sizeof(t_buf), "%02d:%02d:%02d",
+                  lt.tm_hour % 100, lt.tm_min % 100, lt.tm_sec % 100);
     tc.origination_date = d_buf;
     tc.origination_time = t_buf;
     const uint64_t secs_since_midnight =

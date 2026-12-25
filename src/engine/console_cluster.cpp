@@ -200,7 +200,7 @@ bool ConsoleClusterNode::send_packet_to(const BdwsPacket &pkt, const std::string
     const ssize_t r = ::sendto(static_cast<int>(sock_), &pkt, sizeof(BdwsPacket), 0,
                                reinterpret_cast<const sockaddr *>(&dst), sizeof(dst));
 #endif
-    return r == static_cast<decltype(r)>(sizeof(BdwsPacket));
+    return static_cast<intptr_t>(r) == static_cast<intptr_t>(sizeof(BdwsPacket));
 }
 
 void ConsoleClusterNode::broadcast_packet(const BdwsPacket &pkt) {
@@ -484,7 +484,7 @@ void ConsoleClusterNode::net_thread_main() {
             const ssize_t n = ::recvfrom(static_cast<int>(sock_), &pkt, sizeof(BdwsPacket), 0,
                                          reinterpret_cast<sockaddr *>(&src), &slen);
 #endif
-            if (n != static_cast<decltype(n)>(sizeof(BdwsPacket))) break;
+            if (static_cast<intptr_t>(n) != static_cast<intptr_t>(sizeof(BdwsPacket))) break;
             char ip_buf[64]{};
             (void)inet_ntop(AF_INET, &src.sin_addr, ip_buf, sizeof(ip_buf));
             (void)process_incoming_packet(pkt, ip_buf, ntohs(src.sin_port));

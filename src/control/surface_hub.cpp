@@ -263,7 +263,7 @@ std::vector<uint8_t> SurfaceHub::build_mcu_scribble_sysex(uint32_t unit, const s
     const SurfaceNavContext nav = surface_nav(SurfaceKind::Mcu);
     for (uint32_t i = 0u; i < 8u; ++i) {
         const uint32_t c = (nav.bank_offset + unit * 8u + i) % kSurfaceMaxChans;
-        char b[16]{};
+        char b[32]{};
         std::snprintf(b, sizeof(b), "%+5.1fdB", static_cast<double>(ch_[c].fader_db.load(std::memory_order_relaxed)));
         for (uint32_t k = 0u; k < 7u; ++k) syx.push_back(static_cast<uint8_t>(b[k] != '\0' ? b[k] : ' '));
     }
@@ -387,7 +387,7 @@ std::string SurfaceHub::handle_tablet_http_request(const std::string &req) {
     tablet_rx_.fetch_add(1u, std::memory_order_relaxed);
     if (req.find("GET /api/v1/tablet/state") != std::string::npos) {
         const SurfaceNavContext nav = surface_nav(SurfaceKind::Tablet);
-        char body[256]{};
+        char body[512]{};
         std::snprintf(body, sizeof(body),
                       "{\"ok\":true,\"version\":\"5.0.0\",\"tablet_sel\":%u,\"tablet_bank\":%u,\"ch0_fader_db\":%.2f}",
                       nav.selected_channel, nav.bank_offset,
