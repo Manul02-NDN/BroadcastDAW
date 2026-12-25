@@ -10,6 +10,7 @@
 #include "core/daw_core.hpp"
 #include "dsp/loudness_r128.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
