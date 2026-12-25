@@ -19,7 +19,9 @@
 #else
 #include <csignal>
 #include <fcntl.h>
+#if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#endif
 #include <spawn.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -126,11 +128,19 @@ std::string exe_dir() {
     char b[MAX_PATH];
     const DWORD n = GetModuleFileNameA(nullptr, b, MAX_PATH);
     std::string s(b, n);
-#else
+#elif defined(__APPLE__)
     std::string s;
     char b[4096];
     uint32_t sz = sizeof(b);
     if (_NSGetExecutablePath(b, &sz) == 0) s = b;
+#else
+    std::string s;
+    char b[4096];
+    const ssize_t n = readlink("/proc/self/exe", b, sizeof(b) - 1u);
+    if (n > 0) {
+        b[n] = '\0';
+        s = b;
+    }
 #endif
     const size_t k = s.find_last_of("/\\");
     return k == std::string::npos ? std::string(".") : s.substr(0, k);
