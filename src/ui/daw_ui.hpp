@@ -335,8 +335,9 @@ private:
     int8_t drag_hover_pane_ = -1;
 
     /* Text input, devices, callbacks, telemetry */
-    std::string focus_, peer_text_;
+    std::string focus_, peer_text_, tandem_ip_text_;
     int node_mode_ = 0;
+    uint32_t hud_disk_clicks_ = 0u;
     std::vector<io::DeviceInfo> devices_;
     std::function<std::string(const char *)> pick_folder_;
     std::function<bool(std::string &)> open_studio_;

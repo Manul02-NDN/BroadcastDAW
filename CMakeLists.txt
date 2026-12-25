@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 4.3.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 4.4.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -21,12 +21,12 @@ endif()
 
 if(MSVC)
     # C4324: alignas(64) padding of the SHM / ring structures is intended (cache-line separation)
-    set(DAW_WARN /W4 /permissive- /utf-8 /arch:AVX2 /wd4324)
+    set(DAW_WARN /W4 /WX /permissive- /utf-8 /arch:AVX2 /wd4324)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
     # Match macOS/Linux 8 MiB main-thread stack size across all executables and tests
     add_link_options(/STACK:8388608)
 else()
-    set(DAW_WARN -Wall -Wextra -Wpedantic)
+    set(DAW_WARN -Wall -Wextra -Wpedantic -Werror)
 endif()
 
 add_library(daw_engine STATIC
@@ -41,6 +41,7 @@ add_library(daw_engine STATIC
     src/dsp/spatial_fx.cpp
     src/disk/wav.cpp
     src/disk/poly_wav.cpp
+    src/io/chrono_stage_tandem.cpp
     src/io/crosslink_direct.cpp
     src/engine/daw_engine.cpp
     src/ui/daw_ui.cpp
@@ -50,7 +51,7 @@ if(APPLE)
     target_link_libraries(daw_engine PUBLIC "-framework CoreAudio" "-framework CoreFoundation")
 elseif(WIN32)
     target_sources(daw_engine PRIVATE src/io/audio_device_win.cpp)
-    target_link_libraries(daw_engine PUBLIC ole32 avrt psapi winmm)
+    target_link_libraries(daw_engine PUBLIC ole32 avrt psapi winmm ws2_32)
 endif()
 target_include_directories(daw_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(daw_engine PRIVATE ${DAW_WARN})

@@ -440,6 +440,8 @@ Color DawUi::strip_type_color(StripType t) const {
 std::string DawUi::strip_title(const StripItem &it) const {
     switch (it.type) {
     case StripType::Channel:
+        if (it.index < kMaxTracks && st_.tandem.ch_names[it.index][0] != '\0')
+            return std::string(st_.tandem.ch_names[it.index]);
         return (it.index < 20u) ? std::string(kDefaultChNames[it.index]) : ("Канал " + std::to_string(it.index + 1u));
     case StripType::Stem:
         return std::string("Bus · ") + kStemNames[it.index % kStems];
@@ -558,20 +560,20 @@ void DawUi::build() {
 
 void DawUi::build_topbar() {
     const Palette &P = palette(dark_theme_);
-    const bool compact = (w_ <= 1220.0f);
+    const bool compact = (w_ <= 1280.0f);
 
     /* Center 5-tab segmented capsule */
     struct NavItem { const char *id; const char *lbl; View v; float w; };
     const NavItem navs[5] = {
-        { "nav.mixer",   "Мікшер",          View::Mixer,     compact ? 74.0f : 86.0f },
-        { "nav.dsp",     "Обробка",         View::Dsp,       compact ? 78.0f : 92.0f },
-        { "nav.automix", "Автомікс і FX",   View::Automix,   compact ? 102.0f : 118.0f },
-        { "nav.master",  "Мастер та Ефір",  View::Mastering, compact ? 110.0f : 126.0f },
-        { "nav.system",  "Запис і Мережа",  View::System,    compact ? 114.0f : 134.0f },
+        { "nav.mixer",   "Мікшер",          View::Mixer,     compact ? 70.0f : 82.0f },
+        { "nav.dsp",     "Обробка",         View::Dsp,       compact ? 74.0f : 88.0f },
+        { "nav.automix", "Автомікс і FX",   View::Automix,   compact ? 96.0f : 114.0f },
+        { "nav.master",  "Мастер та Ефір",  View::Mastering, compact ? 104.0f : 122.0f },
+        { "nav.system",  "Запис і Мережа",  View::System,    compact ? 108.0f : 128.0f },
     };
     float nav_tot = 6.0f;
     for (const auto &ni : navs) nav_tot += ni.w + 2.0f;
-    float nx = std::max(188.0f, (w_ - nav_tot) * 0.5f - 42.0f);
+    float nx = std::max(188.0f, (w_ - nav_tot) * 0.5f - (compact ? 74.0f : 118.0f));
     for (const auto &ni : navs) {
         const View tv = ni.v;
         add(ni.id, ni.lbl, Kind::Segment, { nx + 3.0f, 13.0f, ni.w, 28.0f },
@@ -579,8 +581,9 @@ void DawUi::build_topbar() {
             [this, tv] { return view_ == tv; }, { 0, 0, 0, 0 }, 7.5f);
         nx += ni.w + 2.0f;
     }
+    const float nav_end = nx + 6.0f;
 
-    /* Right controls: ••• | Theme | Scale (- 100% +) | ON AIR | LIVE/VSC | CUE */
+    /* Right controls: ••• | Theme | Scale (- 100% +) | ON AIR | LIVE/VSC | STAGE TB | DISK REC TIME | CUE */
     float rx = w_ - 16.0f;
 
     rx -= 30.0f;
@@ -607,7 +610,7 @@ void DawUi::build_topbar() {
     rx -= 8.0f;
 
     /* ON AIR */
-    const float oa_w = st_.on_air ? 128.0f : 78.0f;
+    const float oa_w = st_.on_air ? 124.0f : 76.0f;
     rx -= oa_w;
     add("onair", st_.on_air ? ("● ON AIR " + hms(st_.on_air_sec)) : "● ON AIR", Kind::Danger,
         { rx, 12.0f, oa_w, 30.0f },
@@ -621,8 +624,8 @@ void DawUi::build_topbar() {
     rx -= 6.0f;
 
     /* LIVE / VSC */
-    rx -= 58.0f;
-    add("vsc.toggle", st_.vsc_channels > 0u ? "VSC" : "LIVE", Kind::Toggle, { rx, 12.0f, 58.0f, 30.0f },
+    rx -= 54.0f;
+    add("vsc.toggle", st_.vsc_channels > 0u ? "VSC" : "LIVE", Kind::Toggle, { rx, 12.0f, 54.0f, 30.0f },
         [this] {
             const bool want = (e_.vsc_count() == 0u);
             if (!e_.set_vsc_all(want)) say("VSC заблоковано в ON AIR");
@@ -631,10 +634,52 @@ void DawUi::build_topbar() {
         [this] { return st_.vsc_channels > 0u; }, P.blue, 8.0f);
     rx -= 6.0f;
 
-    /* CUE pill (always clickable when active; hidden when inactive unless in wide mode) */
-    if (st_.cue_active) {
-        rx -= 76.0f;
-        add("cue.clear", "● CUE", Kind::Toggle, { rx, 12.0f, 76.0f, 30.0f },
+    /* Engineer Tie-Line Talkback (STAGE TB, Ch 255/256) */
+    const float tb_w = compact ? 66.0f : 78.0f;
+    if (rx - tb_w > nav_end + 4.0f) {
+        rx -= tb_w;
+        const bool tb_in = st_.tandem.stage_tb_incoming;
+        add("hud.stagetb", tb_in ? "● STG IN" : "STAGE TB", Kind::Toggle, { rx, 12.0f, tb_w, 30.0f },
+            [this] {
+                e_.set_stage_talkback(!e_.stage_talkback());
+                st_ = e_.status();
+                build();
+            },
+            [this] { return e_.stage_talkback() || st_.tandem.stage_tb_incoming; }, tb_in ? P.amber : P.cyan, 8.0f);
+        rx -= 6.0f;
+    }
+
+    /* Live DISK REC TIME / DISK_LOW_SAFE_STOP Broadcast HUD Pill */
+    const float dk_w = compact ? 92.0f : 114.0f;
+    if (rx - dk_w > nav_end + 4.0f) {
+        rx -= dk_w;
+        std::string dlbl;
+        if (st_.rec.disk_low_safe_stop) {
+            dlbl = "SAFE STOP";
+        } else if (st_.rec.disk_rem_sec > 0.0) {
+            const long mins = static_cast<long>(st_.rec.disk_rem_sec / 60.0);
+            dlbl = mins >= 600L ? ("DISK " + std::to_string(mins / 60L) + "h+")
+                                : ("REC " + hms(st_.rec.disk_rem_sec));
+        } else {
+            dlbl = "DISK --:--";
+        }
+        const Color dcol = st_.rec.disk_low_safe_stop ? P.red : (st_.rec.disk_warn == 2u ? P.red : (st_.rec.disk_warn == 1u ? P.amber : P.green));
+        add("hud.disk", dlbl, st_.rec.disk_low_safe_stop ? Kind::Danger : Kind::Chip, { rx, 12.0f, dk_w, 30.0f },
+            [this] {
+                e_.clear_disk_safe_stop_alert();
+                e_.refresh_disk_space();
+                ++hud_disk_clicks_;
+                st_ = e_.status();
+                build();
+            },
+            [this] { return st_.rec.active || st_.rec.disk_low_safe_stop; }, dcol, 8.0f);
+        rx -= 6.0f;
+    }
+
+    /* CUE pill (always clickable when active) */
+    if (st_.cue_active && rx - 72.0f > nav_end) {
+        rx -= 72.0f;
+        add("cue.clear", "● CUE", Kind::Toggle, { rx, 12.0f, 72.0f, 30.0f },
             [this] { e_.clear_cue(); st_ = e_.status(); build(); },
             [this] { return st_.cue_active; }, P.amber, 8.0f);
     }
@@ -1529,6 +1574,37 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
     add("cl.studio", "CrossLink Studio ↗", Kind::Button, { x2 + 292.0f, y0 + 114.0f, 128.0f, 26.0f },
         [this] { std::string er; if (open_studio_ && open_studio_(er)) ++studio_opens_; else if (!er.empty()) say(er); },
         nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
+
+    /* ChronoOS v1.4 Stagebox Tandem (CSPL2 256-ch HMAC + Preamp Auto-Comp + STAGE TB) */
+    add("tandem.ip", tandem_ip_text_.empty() ? "Stagebox IP (Auto)…" : tandem_ip_text_, Kind::Field,
+        { x2 + 12.0f, y0 + 230.0f, 134.0f, 26.0f },
+        [this] { focus_ = "tandem.ip"; ++view_epoch_; build(); }, [this] { return focus_ == "tandem.ip"; }, P.cyan, 6.0f, ov);
+    add("tandem.enable", e_.tandem_running() ? "● Tandem ON" : "Stage Tandem", Kind::Toggle,
+        { x2 + 152.0f, y0 + 230.0f, 108.0f, 26.0f },
+        [this] {
+            if (e_.tandem_running()) e_.stop_tandem();
+            else if (!e_.start_tandem(tandem_ip_text_)) say("Помилка сокета Stagebox Tandem");
+            st_ = e_.status(); build();
+        }, [this] { return e_.tandem_running(); }, P.green, 6.0f, ov);
+    add("tandem.autocomp", "Auto Gain Comp", Kind::Toggle,
+        { x2 + 266.0f, y0 + 230.0f, 120.0f, 26.0f },
+        [this] { e_.set_tandem_auto_gain(!e_.tandem_auto_gain()); st_ = e_.status(); build(); },
+        [this] { return e_.tandem_auto_gain(); }, P.cyan, 6.0f, ov);
+
+    add("tandem.lockref", "Lock Ref Gains", Kind::Button,
+        { x2 + 12.0f, y0 + 262.0f, 118.0f, 26.0f },
+        [this] { e_.lock_tandem_reference_gains(); say("Зафіксовано референсні гейни 256 преампів"); st_ = e_.status(); build(); },
+        nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
+    add("tandem.tap", e_.stage_tap_post_clean(sel_) ? "Tap: POST-CLEAN" : "Tap: PRE-DSP", Kind::Toggle,
+        { x2 + 136.0f, y0 + 262.0f, 134.0f, 26.0f },
+        [this] {
+            (void)e_.set_stage_tap_post_clean(sel_, !e_.stage_tap_post_clean(sel_));
+            st_ = e_.status(); build();
+        }, [this] { return e_.stage_tap_post_clean(sel_); }, P.amber, 6.0f, ov);
+    add("tandem.tb", "STAGE TB", Kind::Toggle,
+        { x2 + 276.0f, y0 + 262.0f, 110.0f, 26.0f },
+        [this] { e_.set_stage_talkback(!e_.stage_talkback()); st_ = e_.status(); build(); },
+        [this] { return e_.stage_talkback(); }, P.cyan, 6.0f, ov);
 }
 
 /* ============================================================================
@@ -1713,7 +1789,7 @@ void DawUi::draw_topbar(Canvas &c) {
     c.text({ 48.0f, 14.0f, 108.0f, 26.0f }, "BroadcastDAW", Font::Bold, P.text_primary);
     const Rect vtag{ 150.0f, 18.0f, 34.0f, 18.0f };
     c.fill_rounded(vtag, 6.0f, P.bg_pill_track);
-    c.text(vtag, "v4.3", Font::Small, P.text_secondary, Align::Center);
+    c.text(vtag, "v4.4", Font::Small, P.text_secondary, Align::Center);
 
     /* Center segmented capsule track behind nav.* controls */
     float min_x = 1e9f, max_x = 0.0f;
@@ -1801,9 +1877,15 @@ void DawUi::draw_strip(Canvas &c, const StripItem &it, const Rect &sr) {
     /* 2.5px top type accent bar */
     c.fill_rounded({ sr.x + 6.0f, sr.y + 1.0f, sr.w - 12.0f, 2.5f }, 1.2f, tcol);
 
-    /* Top drag header */
-    const std::string idx_s = (ui_locked_ ? "" : "⠿ ") + f1("%02.0f", static_cast<double>(it.index + 1u));
-    c.text({ sr.x + 6.0f, sr.y + 4.0f, sr.w - 28.0f, 14.0f }, idx_s, Font::Mono, P.text_muted);
+    /* Top drag header (+ Stagebox Tandem Preamp / +48V / CLN badge when online) */
+    std::string idx_s = (ui_locked_ ? "" : "⠿ ") + f1("%02.0f", static_cast<double>(it.index + 1u));
+    if (it.type == StripType::Channel && st_.tandem.online && it.index < kMaxTracks) {
+        idx_s += f1(" %+.1f", static_cast<double>(st_.tandem.analog_gain_db_x10[it.index]) * 0.1);
+        if (st_.tandem.has_48v(it.index)) idx_s += " 48V";
+        if (st_.tandem.is_tap_post_clean(it.index)) idx_s += " CLN";
+    }
+    c.text({ sr.x + 6.0f, sr.y + 4.0f, sr.w - 26.0f, 14.0f }, idx_s, Font::Mono,
+           (it.type == StripType::Channel && st_.tandem.is_clipped(it.index)) ? P.red : P.text_muted);
     c.text({ sr.x + 6.0f, sr.y + 18.0f, sr.w - 12.0f, 16.0f }, strip_title(it), Font::Bold, P.text_primary);
     c.line(sr.x + 6.0f, sr.y + 35.0f, sr.x + sr.w - 6.0f, sr.y + 35.0f, P.border_subtle, 1.0f);
 
@@ -2188,16 +2270,31 @@ void DawUi::draw_system_view(Canvas &c, const Rect &r, bool modal_mode) {
     c.text({ c1.x + 12.0f, c1.y + 218.0f, c1.w - 24.0f, 18.0f },
            f1("Speed: %.1f MB/s · ", st_.rec.mb_s) + f1("Max Chunk: %.2f ms · ", st_.rec.max_chunk_ms) +
            "Overruns: " + std::to_string(st_.rec_overruns), Font::Mono, st_.rec_overruns == 0u ? P.green : P.red);
+    c.text({ c1.x + 12.0f, c1.y + 242.0f, c1.w - 24.0f, 18.0f },
+           f1("DISK Free: %.2f GiB · ", static_cast<double>(st_.rec.disk_free_bytes) / (1024.0 * 1024.0 * 1024.0)) +
+           "DISK REC TIME: " + hms(st_.rec.disk_rem_sec) +
+           (st_.rec.disk_low_safe_stop ? " · [DISK_LOW_SAFE_STOP]" : " · Guard 512 MiB OK"),
+           Font::Mono, st_.rec.disk_low_safe_stop ? P.red : P.green);
 
     c.fill_rounded(c2, 10.0f, P.bg_inset);
     c.stroke_rounded(c2, 10.0f, P.border, 1.0f);
     c.text({ c2.x + 12.0f, c2.y + 10.0f, c2.w - 24.0f, 18.0f }, "Мережа CrossLink_DAW_Direct та ChronoAnchor SHM", Font::Bold, P.text_primary);
-    c.text({ c2.x + 12.0f, c2.y + 158.0f, c2.w - 24.0f, 20.0f },
+    c.text({ c2.x + 12.0f, c2.y + 152.0f, c2.w - 24.0f, 20.0f },
            "Link Status: " + pill_text() + f1(" · Wire %.2f Mbps · ", st_.link.wire_mbps) + f1("DSP %.1f%%", st_.dsp_load_pct),
            Font::Mono, P.green);
-    c.text({ c2.x + 12.0f, c2.y + 184.0f, c2.w - 24.0f, 18.0f },
+    c.text({ c2.x + 12.0f, c2.y + 176.0f, c2.w - 24.0f, 18.0f },
            "CrossLink SHM: " + session_.cl_slot + " · ChronoAV SHM: " + (st_.av_shm_open ? st_.av_shm_slot : "closed"),
            Font::Mono, P.text_secondary);
+    c.line(c2.x + 12.0f, c2.y + 202.0f, c2.x + c2.w - 12.0f, c2.y + 202.0f, P.border_subtle, 1.0f);
+    c.text({ c2.x + 12.0f, c2.y + 206.0f, c2.w - 24.0f, 18.0f },
+           "ChronoOS Stagebox Tandem (CSPL2 256-ch HMAC-SHA256-64)", Font::Bold, P.text_primary);
+    c.text({ c2.x + 12.0f, c2.y + 294.0f, c2.w - 24.0f, 18.0f },
+           std::string("Stagebox: ") + (st_.tandem.online ? (std::string("ONLINE ") + st_.tandem.stagebox_ip) : (st_.tandem.enabled ? "DISCOVERING (:50300)" : "OFF")) +
+           " · Ch" + std::to_string(sel_ + 1u) +
+           f1(" Pre %+.1f dB", static_cast<double>(st_.tandem.analog_gain_db_x10[sel_]) * 0.1) +
+           f1(" · Comp %+.1f dB", static_cast<double>(st_.tandem.comp_trim_db_x10[sel_]) * 0.1) +
+           " · HMAC Rej " + std::to_string(st_.tandem.auth_rejected),
+           Font::Mono, st_.tandem.online ? P.green : P.text_secondary);
 }
 
 void DawUi::draw_popover(Canvas &c) {
@@ -2534,11 +2631,14 @@ bool DawUi::key_shortcut(char ch, bool cmd_or_ctrl) {
 
 void DawUi::key_text(const std::string &utf8) {
     if (focus_ == "cl.peer") { peer_text_ += utf8; ++view_epoch_; build(); }
+    else if (focus_ == "tandem.ip") { tandem_ip_text_ += utf8; ++view_epoch_; build(); }
 }
 void DawUi::key_backspace() {
     if (focus_ == "cl.peer" && !peer_text_.empty()) { peer_text_.pop_back(); ++view_epoch_; build(); }
+    else if (focus_ == "tandem.ip" && !tandem_ip_text_.empty()) { tandem_ip_text_.pop_back(); ++view_epoch_; build(); }
 }
 void DawUi::key_enter() {
+    if (focus_ == "tandem.ip") { e_.tandem_client().set_stagebox_target(tandem_ip_text_); }
     if (!focus_.empty()) { focus_.clear(); ++view_epoch_; build(); }
 }
 void DawUi::key_escape() {
@@ -2599,8 +2699,16 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(studio_opens_);
     put_u32(close_refusals_);
     put_i32(node_mode_);
+    put_u32(hud_disk_clicks_);
     put_str(focus_);
     put_str(peer_text_);
+    put_str(tandem_ip_text_);
+    put_b(e_.tandem_running());
+    put_b(e_.tandem_auto_gain());
+    put_u32(e_.tandem_ref_lock_gen());
+    put_b(e_.stage_talkback());
+    put_b(e_.stage_tap_post_clean(sel_));
+    put_b(s.rec.disk_low_safe_stop);
     put_b(panel_master_dock_);
     put_b(panel_dock_dsp_);
     put_b(panel_dock_r128_);

@@ -175,6 +175,7 @@ Engine::Engine() {
 
 Engine::~Engine() {
     stop();
+    stop_tandem();
     stop_node();
 }
 
@@ -183,12 +184,28 @@ SessionConfig Engine::config() const {
     return cfg_;
 }
 
-void Engine::set_record_dir(const std::string &dir) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.rec_dir = dir; } touch(); }
+void Engine::set_record_dir(const std::string &dir) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.rec_dir = dir; } disk_probe_gen_.fetch_add(1u, std::memory_order_relaxed); touch(); }
 void Engine::set_mirror_dir(const std::string &dir) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.mirror_dir = dir; } touch(); }
 void Engine::set_rec_bits(uint16_t bits) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.rec_bits = bits == 32u ? 32u : 24u; } touch(); }
 void Engine::set_rec_format(RecFormat f) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.rec_format = f; } touch(); }
 void Engine::set_preroll_sec(double s) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.preroll_sec = std::clamp(s, 0.0, 60.0); } touch(); }
 void Engine::set_rec_buses(bool pgm, bool clean) { { std::lock_guard<std::mutex> g(cfg_m_); cfg_.rec_pgm = pgm; cfg_.rec_clean = clean; } touch(); }
+void Engine::set_low_disk_limit_bytes(uint64_t bytes) {
+    low_disk_limit_bytes_.store(bytes, std::memory_order_release);
+    disk_probe_gen_.fetch_add(1u, std::memory_order_release);
+    touch();
+}
+void Engine::refresh_disk_space() {
+    disk_probe_gen_.fetch_add(1u, std::memory_order_release);
+    touch();
+}
+void Engine::clear_disk_safe_stop_alert() {
+    {
+        std::lock_guard<std::mutex> g(rec_m_);
+        rec_status_.disk_low_safe_stop = false;
+    }
+    touch();
+}
 
 bool Engine::guard(const char *) const { return !on_air(); }
 
@@ -514,6 +531,10 @@ std::array<uint64_t, 4> Engine::active_cl_mask() const {
         set(d.ch);
         if (bus_stereo(b)) set(d.ch + 1u);
     }
+    if (stage_tb_active_.load(std::memory_order_relaxed) || tandem_.running()) {
+        set(254u);
+        set(255u);
+    }
     return m;
 }
 
@@ -586,6 +607,10 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
         for (uint32_t k = 0; k < kAux; ++k) aux_g_[i * kAux + k] = db_to_gain(tracks_[i]->aux_db[k].load());
     mute_g_.assign(kMaxTracks, 1.0f);
     for (uint32_t i = 0; i < kMaxTracks; ++i) mute_g_[i] = tracks_[i]->p.mute.load() ? 0.0f : 1.0f;
+    tandem_g_.assign(kMaxTracks, 1.0f);
+    for (uint32_t i = 0; i < kMaxTracks; ++i) tandem_g_[i] = db_to_gain(tandem_.rt_comp_db(i));
+    tb_gain_ = stage_tb_active_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+    tb_osc_phase_ = 0.0f;
     for (uint32_t b = 0; b < kBusCount; ++b) {
         bus_g_[b] = buses_[b]->mute.load() ? 0.0f : db_to_gain(buses_[b]->level_db.load());
         buses_[b]->comp_dsp.prepare(c.sample_rate);
@@ -1014,10 +1039,32 @@ void Engine::disk_main() {
         return static_cast<uint32_t>(std::min<uint64_t>(a, kCapChunk));
     };
     int64_t space_t0 = 0;
+    uint32_t seen_probe_gen = 0u;
     uint64_t cached_free_bytes = 0u;
+    auto query_free_bytes = [&](const std::string &rec_dir) -> uint64_t {
+        std::error_code ec;
+        std::filesystem::path probe = rec_dir.empty() ? std::filesystem::current_path(ec) : std::filesystem::path(rec_dir);
+        while (!probe.empty() && !std::filesystem::exists(probe, ec)) {
+            const auto par = probe.parent_path();
+            if (par == probe) break;
+            probe = par;
+        }
+        if (probe.empty()) probe = std::filesystem::current_path(ec);
+#if defined(_WIN32)
+        ULARGE_INTEGER avail_caller{}, total_b{}, free_b{};
+        const std::wstring wprobe = probe.wstring();
+        if (!wprobe.empty() && GetDiskFreeSpaceExW(wprobe.c_str(), &avail_caller, &total_b, &free_b) != 0) {
+            return static_cast<uint64_t>(avail_caller.QuadPart);
+        }
+#endif
+        const auto sp = std::filesystem::space(probe, ec);
+        return ec ? cached_free_bytes : sp.available;
+    };
     auto publish_rec = [&](bool force) {
         const int64_t now = mono_ns();
-        if (!force && now - R.rate_t0 < 250000000LL) return;
+        const uint32_t cur_probe = disk_probe_gen_.load(std::memory_order_acquire);
+        const bool probe_due = (cur_probe != seen_probe_gen);
+        if (!force && !probe_due && now - R.rate_t0 < 250000000LL) return;
         if (R.rate_t0 != 0 && now > R.rate_t0) {
             const uint64_t b = R.open && R.fmt == RecFormat::PolyWav ? R.poly.data_bytes() : R.file_frames * R.nch() * 3u;
             R.mb_s = static_cast<double>(b - std::min(b, R.rate_bytes0)) / (static_cast<double>(now - R.rate_t0) / 1e9) / 1e6;
@@ -1025,19 +1072,12 @@ void Engine::disk_main() {
         }
         R.rate_t0 = now;
         const SessionConfig c_now = config();
-        if (force || space_t0 == 0 || now - space_t0 >= 1000000000LL) {
+        if (force || probe_due || space_t0 == 0 || now - space_t0 >= 1000000000LL) {
             space_t0 = now;
-            std::error_code ec;
-            std::filesystem::path probe = c_now.rec_dir.empty() ? std::filesystem::current_path(ec) : std::filesystem::path(c_now.rec_dir);
-            while (!probe.empty() && !std::filesystem::exists(probe, ec)) {
-                const auto par = probe.parent_path();
-                if (par == probe) break;
-                probe = par;
-            }
-            if (probe.empty()) probe = std::filesystem::current_path(ec);
-            const auto sp = std::filesystem::space(probe, ec);
-            if (!ec) cached_free_bytes = sp.available;
+            seen_probe_gen = cur_probe;
+            cached_free_bytes = query_free_bytes(c_now.rec_dir);
         }
+        const uint64_t low_lim = low_disk_limit_bytes_.load(std::memory_order_relaxed);
         std::lock_guard<std::mutex> g(rec_m_);
         RecorderStatus &s = rec_status_;
         s.active = R.open;
@@ -1045,13 +1085,18 @@ void Engine::disk_main() {
         s.preroll_sec = R.rate != 0u ? static_cast<double>(R.pr_cap) / R.rate : 0.0;
         s.preroll_fill_sec = R.rate != 0u ? static_cast<double>(R.pr_fill()) / R.rate : 0.0;
         s.disk_free_bytes = cached_free_bytes;
-        if (R.nch() > 0u && c_now.sample_rate > 0u) {
-            const double bps = static_cast<double>(R.nch()) * static_cast<double>(c_now.sample_rate) * (c_now.rec_bits == 32u ? 4.0 : 3.0);
-            s.disk_rem_sec = bps > 0.0 ? static_cast<double>(cached_free_bytes) / bps : 0.0;
-            s.disk_warn = s.disk_rem_sec < 120.0 ? 2u : (s.disk_rem_sec < 600.0 ? 1u : 0u);
+        s.disk_low_limit_bytes = low_lim;
+        const uint64_t usable_bytes = cached_free_bytes > low_lim ? (cached_free_bytes - low_lim) : 0u;
+        const uint32_t eff_ch = R.nch() > 0u ? R.nch() : 1u;
+        if (c_now.sample_rate > 0u) {
+            const double bps = static_cast<double>(eff_ch) * static_cast<double>(c_now.sample_rate) * (c_now.rec_bits == 32u ? 4.0 : 3.0);
+            s.disk_rem_sec = bps > 0.0 ? static_cast<double>(usable_bytes) / bps : 0.0;
+            s.disk_warn = (s.disk_low_safe_stop || cached_free_bytes < low_lim || s.disk_rem_sec < 120.0)
+                              ? 2u
+                              : (s.disk_rem_sec < 600.0 ? 1u : 0u);
         } else {
             s.disk_rem_sec = 0.0;
-            s.disk_warn = 0u;
+            s.disk_warn = s.disk_low_safe_stop ? 2u : 0u;
         }
         if (R.open) {
             s.format = R.fmt == RecFormat::PolyWav ? "Poly-WAV RF64" : "Mono WAV";
@@ -1256,11 +1301,29 @@ void Engine::disk_main() {
             fill(true);
             if (rq == ReqRecord) {
                 const SessionConfig c = config();
+                cached_free_bytes = query_free_bytes(c.rec_dir);
+                space_t0 = mono_ns();
+                const uint64_t low_lim = low_disk_limit_bytes_.load(std::memory_order_relaxed);
+                if (low_lim > 0u && cached_free_bytes < low_lim) {
+                    {
+                        std::lock_guard<std::mutex> g(rec_m_);
+                        rec_status_.disk_low_safe_stop = true;
+                        ++rec_status_.safe_stop_count;
+                    }
+                    state_.store(static_cast<uint8_t>(TransportState::Stopped), std::memory_order_release);
+                    publish_rec(true);
+                    touch();
+                    continue;
+                }
                 const std::vector<uint16_t> want = desired_set();
                 if (want != R.set || c.preroll_sec != R.pr_sec_req) set_capture(want, c.preroll_sec, c.sample_rate);
                 const uint64_t ss0 = rec_start_seq_.load(std::memory_order_acquire);
                 const uint64_t pr_frames = R.pr_fill();
                 const bool opened = open_sinks(pos >= pr_frames ? pos - pr_frames : 0u);
+                if (opened) {
+                    std::lock_guard<std::mutex> g(rec_m_);
+                    rec_status_.disk_low_safe_stop = false;
+                }
                 run_state_.store(static_cast<uint8_t>(TransportState::Recording), std::memory_order_release);
                 wait_rt_state(static_cast<uint8_t>(TransportState::Recording));
                 if (opened) {
@@ -1299,6 +1362,32 @@ void Engine::disk_main() {
             if (want != R.set || c.preroll_sec != R.pr_sec_req) set_capture(want, c.preroll_sec, c.sample_rate);
         }
         publish_rec(false);
+        if (R.open) {
+            const uint64_t low_lim = low_disk_limit_bytes_.load(std::memory_order_relaxed);
+            if ((low_lim > 0u && cached_free_bytes < low_lim) || R.failed || R.poly.failed()) {
+                const uint64_t es0 = rec_end_seq_.load(std::memory_order_acquire);
+                run_state_.store(static_cast<uint8_t>(TransportState::Stopped), std::memory_order_release);
+                wait_rt_state(static_cast<uint8_t>(TransportState::Stopped));
+                const uint64_t end = rec_end_seq_.load(std::memory_order_acquire) != es0
+                                         ? rec_end_mark_.load(std::memory_order_acquire)
+                                         : cap_frames_.load(std::memory_order_acquire);
+                if (!R.failed && !R.poly.failed()) {
+                    for (int i = 0; i < 500 && R.consumed < end; ++i) {
+                        if (!drain(end, true)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    }
+                }
+                recorded_frames_.store(R.file_frames);
+                close_sinks();
+                {
+                    std::lock_guard<std::mutex> g(rec_m_);
+                    rec_status_.disk_low_safe_stop = true;
+                    ++rec_status_.safe_stop_count;
+                }
+                state_.store(static_cast<uint8_t>(TransportState::Stopped), std::memory_order_release);
+                publish_rec(true);
+                touch();
+            }
+        }
         const int64_t pass = mono_ns() - pass0;
         if (pass > disk_max_ns_.load(std::memory_order_relaxed)) disk_max_ns_.store(pass, std::memory_order_relaxed);
         if (!busy) std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1638,7 +1727,9 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
 
         const auto imat = static_cast<InputMatrix>(r.in_matrix);
         const bool sends = r.pgm || r.clean || r.stem != 0u || r.aux_on != 0u || ro.pgm || ro.clean || ro.stem != 0u || ro.aux_on != 0u || pfl || afl;
-        const bool unity = !cx && hs_clean_a && (imat == InputMatrix::Mono) && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
+        const float tand_db = tandem_.rt_comp_db(ti);
+        const bool tand_unity = (tand_db == 0.0f && tandem_g_[ti] == 1.0f);
+        const bool unity = !cx && hs_clean_a && tand_unity && (imat == InputMatrix::Mono) && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
 
         if (unity) {
             cap_track(ti, s);
@@ -1750,6 +1841,14 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             cap_track(ti, src2_.data());
         } else {
             cap_track(ti, s);
+        }
+
+        /* ChronoOS 256-ch Stagebox Preamp Auto-Compensation (-Delta analog gain, micro-ramped, 0 clicks) */
+        if (!tand_unity) {
+            float *tg = gm_.data();
+            if (!gain_ramp(tg, n, tandem_g_[ti], db_to_gain(tand_db))) {
+                for (uint32_t i = 0; i < n; ++i) x[i] *= tg[i];
+            }
         }
 
         /* Pre-fader Broadcast DSP chain */
@@ -2132,11 +2231,19 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
                 orr[i] = m;
             }
         }
+        const bool stage_tb_in = cl && tandem_.rt_stage_tb_incoming();
         float cue_target = bp.mute.load(std::memory_order_relaxed) ? 0.0f : db_to_gain(bp.level_db.load(std::memory_order_relaxed));
-        if (cue_dim.load(std::memory_order_relaxed)) cue_target *= 0.10f; /* exact -20.0 dB engineering dim */
+        if (cue_dim.load(std::memory_order_relaxed) || stage_tb_in) cue_target *= 0.10f; /* exact -20.0 dB engineering dim */
         const bool unit = bus_gain(b, cue_target);
         apply(ol, unit);
         apply(orr, unit);
+        if (stage_tb_in) {
+            const int32_t *tl_l = cl_in_ptr_[254], *tl_r = cl_in_ptr_[255];
+            for (uint32_t i = 0; i < n; ++i) {
+                ol[i]  += s24_to_f(tl_l[i]);
+                orr[i] += s24_to_f(tl_r[i]);
+            }
+        }
         meter2(bp, ol, orr);
     }
     /* v4.3 Master A/V Lip-Sync Delay (0..1000 ms on PGM & Clean ONLY) + BroadcastDAW_ChronoAV_v1 20-ch SHM Bridge */
@@ -2256,7 +2363,29 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
     }
     cap_ack_.store(capon, std::memory_order_release);
 
-    /* finalize outputs */
+    /* finalize outputs (+ Studio -> Stage Engineer Tie-Line Talkback on CrossLink Ch 255/256, isolated from PGM/Clean) */
+    const float tb_want = stage_tb_active_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+    if (cl && (tb_want > 0.0f || tb_gain_ > 0.0f)) {
+        float *tbg = gm_.data();
+        (void)gain_ramp(tbg, n, tb_gain_, tb_want);
+        const int32_t tb_trk = tb_src_track_.load(std::memory_order_relaxed);
+        float *tbs = out_l_.data();
+        if (tb_trk >= 0 && tb_trk < 254 && ch_mode_[static_cast<size_t>(tb_trk)] != 0u) {
+            const float *src_ch = ch_x_.data() + static_cast<size_t>(tb_trk) * kMaxBlock;
+            for (uint32_t i = 0; i < n; ++i) tbs[i] = src_ch[i] * tbg[i];
+        } else {
+            const float dphi = 6.283185307179586f * 440.0f / static_cast<float>(std::max<uint32_t>(1u, rt_rate_));
+            float phi = tb_osc_phase_;
+            for (uint32_t i = 0; i < n; ++i) {
+                tbs[i] = 0.12589254f * std::sin(phi) * tbg[i]; /* -18.0 dBFS 440 Hz talkback slate */
+                phi += dphi;
+                if (phi >= 6.283185307179586f) phi -= 6.283185307179586f;
+            }
+            tb_osc_phase_ = phi;
+        }
+        add_float(cl_out_kind_, cl_out_, cl_out_f_, 254u, tbs, nullptr);
+        add_float(cl_out_kind_, cl_out_, cl_out_f_, 255u, tbs, nullptr);
+    }
     if (hw_out != nullptr)
         for (uint32_t c = 0; c < hw_out_ch; ++c) {
             int32_t *d = hw_out[c];
@@ -2343,6 +2472,10 @@ EngineStatus Engine::status() const {
         std::lock_guard<std::mutex> g(rec_m_);
         s.rec = rec_status_;
     }
+    if (s.rec.disk_low_safe_stop) {
+        s.message = "DISK_LOW_SAFE_STOP: RF64 recording finalized safely (< free-space floor)";
+    }
+    s.tandem = tandem_.snapshot();
     s.pgm_loudness = r128_pgm_.snapshot();
     s.clean_loudness = r128_clean_.snapshot();
     s.pgm_limiter_gr_db = fin_pgm_.limiter_gr_db();
@@ -2381,5 +2514,55 @@ void Engine::stop_node() {
 
 std::string Engine::last_node_args() const { return node_args_; }
 
+bool Engine::start_tandem(const std::string &stagebox_ip, uint16_t manifest_port, uint16_t discovery_port) {
+    const bool ok = tandem_.start(stagebox_ip, manifest_port, discovery_port);
+    if (ok && stage_tb_active_.load(std::memory_order_relaxed)) {
+        (void)tandem_.send_set_talkback(true);
+    }
+    update_routing();
+    touch();
+    return ok;
+}
+
+void Engine::stop_tandem() {
+    tandem_.stop();
+    update_routing();
+    touch();
+}
+
+void Engine::set_tandem_auto_gain(bool on) noexcept {
+    tandem_.set_auto_gain_tracking(on);
+    touch();
+}
+
+void Engine::lock_tandem_reference_gains() noexcept {
+    tandem_.lock_reference_gains();
+    touch();
+}
+
+bool Engine::set_stage_tap_post_clean(uint32_t ch, bool post_clean) {
+    if (ch >= kMaxTracks) return false;
+    const bool ok = tandem_.send_set_tap_post_clean(static_cast<uint16_t>(ch), post_clean);
+    touch();
+    return ok;
+}
+
+bool Engine::stage_tap_post_clean(uint32_t ch) const noexcept {
+    return tandem_.snapshot().is_tap_post_clean(ch);
+}
+
+void Engine::set_stage_talkback(bool active) {
+    stage_tb_active_.store(active, std::memory_order_release);
+    (void)tandem_.send_set_talkback(active);
+    update_routing();
+    touch();
+}
+
+std::string Engine::stage_track_name(uint32_t ch) const {
+    if (ch >= kMaxTracks) return std::string();
+    const io::StageTandemSnapshot ts = tandem_.snapshot();
+    if (ts.ch_names[ch][0] != '\0') return std::string(ts.ch_names[ch]);
+    return std::string();
+}
 
 } /* namespace daw */

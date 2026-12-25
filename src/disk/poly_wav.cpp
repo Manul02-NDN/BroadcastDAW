@@ -79,6 +79,7 @@ bool RawFile::make_sparse() {
 }
 bool RawFile::close() {
     if (h_ == nullptr) return true;
+    (void)FlushFileBuffers(static_cast<HANDLE>(h_));
     const bool ok = CloseHandle(static_cast<HANDLE>(h_)) != FALSE;
     h_ = nullptr;
     return ok;
@@ -126,6 +127,11 @@ bool RawFile::preallocate(uint64_t total) {
 bool RawFile::make_sparse() { return fd_ >= 0; /* APFS / ext4: holes are sparse by default */ }
 bool RawFile::close() {
     if (fd_ < 0) return true;
+#if defined(__APPLE__)
+    (void)::fsync(fd_);
+#else
+    (void)::fdatasync(fd_);
+#endif
     const bool ok = ::close(fd_) == 0;
     fd_ = -1;
     return ok;

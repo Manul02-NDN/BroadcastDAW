@@ -40,6 +40,7 @@
 #include "dsp/master_finalizer.hpp"
 #include "dsp/spatial_fx.hpp"
 #include "io/audio_device.hpp"
+#include "io/chrono_stage_tandem.hpp"
 #include "io/crosslink_direct.hpp"
 
 #include <array>
@@ -196,8 +197,11 @@ struct RecorderStatus {
     uint64_t mirror_dropped = 0u;
     double mirror_max_chunk_ms = 0.0;
     uint64_t disk_free_bytes = 0u;   /* free space on record drive */
+    uint64_t disk_low_limit_bytes = 512ull << 20;
     double disk_rem_sec = 0.0;       /* remaining record time for armed channels (seconds) */
-    uint8_t disk_warn = 0u;          /* 0 = OK, 1 = < 10 min (yellow), 2 = < 2 min (red) */
+    uint8_t disk_warn = 0u;          /* 0 = OK, 1 = < 10 min (yellow), 2 = < 2 min / SAFE STOP (red) */
+    bool disk_low_safe_stop = false; /* latched when recording auto-finalized due to low free space or write error */
+    uint32_t safe_stop_count = 0u;
     bool failed = false;
 };
 
@@ -240,6 +244,8 @@ struct EngineStatus {
     double video_latency_ms = 0.0;
     double av_offset_ms = 0.0;
     bool av_auto_sync = false;
+    /* v4.4 ChronoOS Stagebox Tandem (CSPL2 256-ch HMAC) & Engineer Tie-Line Talkback */
+    io::StageTandemSnapshot tandem;
     std::string message;
 };
 
@@ -261,6 +267,10 @@ public:
     void set_rec_format(RecFormat f);
     void set_preroll_sec(double s);
     void set_rec_buses(bool pgm, bool clean);
+    void set_low_disk_limit_bytes(uint64_t bytes);
+    uint64_t low_disk_limit_bytes() const { return low_disk_limit_bytes_.load(std::memory_order_relaxed); }
+    void refresh_disk_space();
+    void clear_disk_safe_stop_alert();
 
     Track &track(uint32_t i) { return *tracks_[i]; }
     const Track &track(uint32_t i) const { return *tracks_[i]; }
@@ -375,6 +385,27 @@ public:
     bool open_studio(std::string &err) { return io::NodeLauncher::open_studio(err); }
     std::string last_node_args() const;
 
+    /* v4.4 ChronoOS Stagebox Tandem (CSPL2 256-ch HMAC + Preamp Auto-Comp + Tie-Line Talkback Ch 255/256) */
+    bool start_tandem(const std::string &stagebox_ip = std::string(),
+                      uint16_t manifest_port = CHRONO_PORT_MANIFEST,
+                      uint16_t discovery_port = CHRONO_PORT_CLNK_DISC);
+    void stop_tandem();
+    bool tandem_running() const noexcept { return tandem_.running(); }
+    io::ChronoStageTandemClient &tandem_client() noexcept { return tandem_; }
+    const io::ChronoStageTandemClient &tandem_client() const noexcept { return tandem_; }
+    io::StageTandemSnapshot tandem_snapshot() const noexcept { return tandem_.snapshot(); }
+    void set_tandem_auto_gain(bool on) noexcept;
+    bool tandem_auto_gain() const noexcept { return tandem_.auto_gain_tracking(); }
+    void lock_tandem_reference_gains() noexcept;
+    uint32_t tandem_ref_lock_gen() const noexcept { return tandem_.ref_lock_gen(); }
+    bool set_stage_tap_post_clean(uint32_t ch, bool post_clean);
+    bool stage_tap_post_clean(uint32_t ch) const noexcept;
+    void set_stage_talkback(bool active);
+    bool stage_talkback() const noexcept { return stage_tb_active_.load(std::memory_order_relaxed); }
+    void set_talkback_source_track(int32_t trk) noexcept { tb_src_track_.store(trk, std::memory_order_relaxed); }
+    int32_t talkback_source_track() const noexcept { return tb_src_track_.load(std::memory_order_relaxed); }
+    std::string stage_track_name(uint32_t ch) const;
+
     /* the real-time entry point (public for tests that drive the engine block by block) */
     void process(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *const *hw_out, uint32_t hw_out_ch, uint32_t n, int64_t t_ns);
 
@@ -454,10 +485,15 @@ private:
     mutable std::mutex rec_m_;                           /* recorder status snapshot */
     RecorderStatus rec_status_;
     std::string last_rec_path_;
+    std::atomic<uint64_t> low_disk_limit_bytes_{512ull << 20};
+    std::atomic<uint32_t> disk_probe_gen_{1u};
 
-    /* broadcast */
+    /* broadcast & v4.4 stagebox tandem */
     std::atomic<bool> on_air_{false};
     std::atomic<int64_t> on_air_t0_{0};
+    std::atomic<bool> stage_tb_active_{false};
+    std::atomic<int32_t> tb_src_track_{-1};
+    io::ChronoStageTandemClient tandem_;
 
     /* audio-thread state (allocated in start) */
     std::vector<int32_t> cl_in_, cl_out_, hw_out_i_, src_, src2_, src_bak_, src_part_, clipbuf_;
@@ -478,6 +514,9 @@ private:
     std::vector<int32_t *> cl_in_ptr_, cl_out_ptr_;
     std::vector<float> aux_g_;        /* [track][aux] smoothed send gains */
     std::vector<float> mute_g_;       /* [track] smoothed mute gain of pre-fader sends */
+    std::vector<float> tandem_g_;     /* [track] smoothed stagebox preamp auto-compensation gain */
+    float tb_gain_ = 0.0f;            /* smoothed studio->stage talkback gain */
+    float tb_osc_phase_ = 0.0f;       /* 440 Hz talkback slate phase when tb_src_track_ < 0 */
     std::array<float, kBusCount> bus_g_{};
     std::array<uint8_t, kMaxTracks> chg_{};
     std::array<uint8_t, kBusCount> bus_chg_{};

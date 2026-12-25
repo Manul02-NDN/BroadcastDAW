@@ -38,7 +38,7 @@ void stat_line(const char *tag, const Engine &e, uint64_t alloc_rt) {
                 "disk_max_ms=%.1f chunk_max_ms=%.2f preroll_w=%.2f mirror=%d/%llu disk_free_gib=%.2f disk_rem_s=%.0f "
                 "pgm_rms=%.1f clean_rms=%.1f mm1_rms=%.1f amx_pwr=%.1f duck1_gr=%.1f "
                 "lufs_s=%.2f lufs_i=%.2f dbtp=%.2f max_dbtp=%.2f lim_gr=%.2f av_dly_ms=%.2f av_delta_ms=%+.2f "
-                "dsp=%.1f cpu=%.1f ram=%.1f rt_alloc=%llu rec_path=\"%s\"\n",
+                "dsp=%.1f cpu=%.1f ram=%.1f rt_alloc=%llu safe_stop=%d/%u tandem=%d/%llu/%llu ch1_db=%.3f ch128_db=%.3f ch256_db=%.3f ch1_nm=\"%s\" rec_path=\"%s\"\n",
                 tag, static_cast<double>(s.position) / (s.sample_rate ? s.sample_rate : 1u),
                 s.transport == TransportState::Recording ? "REC" : (s.transport == TransportState::Playing ? "PLAY" : "STOP"),
                 static_cast<unsigned long long>(s.position), static_cast<unsigned long long>(s.blocks), link_state_label(s.link.engine_state), s.link.wire_mbps,
@@ -52,7 +52,11 @@ void stat_line(const char *tag, const Engine &e, uint64_t alloc_rt) {
                 e.automixer().group_power_db(0), e.ducker().bus_gr_db(0),
                 s.pgm_loudness.short_term_lufs, s.pgm_loudness.integrated_lufs, s.pgm_loudness.true_peak_dbtp, s.pgm_loudness.max_true_peak_dbtp,
                 s.pgm_limiter_gr_db, s.av_delay_ms, s.av_offset_ms,
-                s.dsp_load_pct, s.cpu_pct, s.ram_mb, static_cast<unsigned long long>(alloc_rt), e.last_recording().c_str());
+                s.dsp_load_pct, s.cpu_pct, s.ram_mb, static_cast<unsigned long long>(alloc_rt),
+                s.rec.disk_low_safe_stop ? 1 : 0, s.rec.safe_stop_count,
+                s.tandem.online ? 1 : 0, static_cast<unsigned long long>(s.tandem.rx_manifests), static_cast<unsigned long long>(s.tandem.auth_rejected),
+                gain_to_db(e.track(0).meter.rms.load()), gain_to_db(e.track(127).meter.rms.load()), gain_to_db(e.track(255).meter.rms.load()),
+                s.tandem.ch_names[0], e.last_recording().c_str());
     std::fflush(stdout);
 }
 } /* namespace */
@@ -64,6 +68,10 @@ int main(int argc, char **argv) {
     double seconds = 10.0;
     int start_delay = 0, log_ms = 1000;
     bool dsp_live32 = false, cl_passthru = false, master_stream = false, fx_live = false, av_auto = false;
+    bool patch_in_only = false, stage_tb = false, tandem_on = false;
+    int tandem_lock_ms = -1, tandem_tap_clean_ch = -1;
+    uint64_t low_disk_bytes = 0ull, raise_low_disk_ms = 0ull, raise_low_disk_bytes = 0ull;
+    std::string tandem_ip, tandem_key_hex;
     double av_dly_ms = -1.0;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
@@ -95,6 +103,16 @@ int main(int argc, char **argv) {
         else if (eq(a, "--fx-live")) fx_live = true;
         else if (eq(a, "--av-auto-sync")) av_auto = std::atoi(next()) != 0;
         else if (eq(a, "--av-delay-ms")) av_dly_ms = std::atof(next());
+        else if (eq(a, "--patch-in")) patch_in_only = true;
+        else if (eq(a, "--tandem")) tandem_on = true;
+        else if (eq(a, "--tandem-ip")) { tandem_ip = next(); tandem_on = true; }
+        else if (eq(a, "--tandem-key-hex")) tandem_key_hex = next();
+        else if (eq(a, "--tandem-lock-ref-ms")) tandem_lock_ms = std::atoi(next());
+        else if (eq(a, "--tandem-tap-clean-ch")) tandem_tap_clean_ch = std::atoi(next());
+        else if (eq(a, "--stage-tb")) stage_tb = std::atoi(next()) != 0;
+        else if (eq(a, "--low-disk-bytes")) low_disk_bytes = std::strtoull(next(), nullptr, 10);
+        else if (eq(a, "--raise-low-disk-ms")) raise_low_disk_ms = std::strtoull(next(), nullptr, 10);
+        else if (eq(a, "--raise-low-disk-bytes")) raise_low_disk_bytes = std::strtoull(next(), nullptr, 10);
         else { std::fprintf(stderr, "unknown option %s\n", a); return 2; }
     }
     (void)direction;
@@ -102,8 +120,13 @@ int main(int argc, char **argv) {
     std::signal(SIGTERM, on_sig);
     c.rec_dir = rec_dir;
     Engine e;
+    if (low_disk_bytes > 0ull) e.set_low_disk_limit_bytes(low_disk_bytes);
+    if (!tandem_key_hex.empty()) (void)e.tandem_client().set_tandem_key_hex(tandem_key_hex);
     std::string err;
     if (!e.start(c, err)) { std::fprintf(stderr, "DAW_ERROR %s\n", err.c_str()); return 1; }
+    if (patch_in_only) e.patch_cl_inputs(io);
+    if (tandem_on) (void)e.start_tandem(tandem_ip);
+    if (stage_tb) e.set_stage_talkback(true);
     if (!play_dir.empty()) {
         const int n = e.load_clips(play_dir, err);
         if (n <= 0) { std::fprintf(stderr, "DAW_ERROR clips: %s\n", err.c_str()); return 1; }
@@ -199,9 +222,23 @@ int main(int argc, char **argv) {
     else if (!play_dir.empty()) (void)e.play();
     const auto t0 = std::chrono::steady_clock::now();
     auto t_log = t0;
+    bool locked_done = false, tap_done = false, raised_done = false;
     while (!g_stop.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         const auto now = std::chrono::steady_clock::now();
+        const double el_ms = std::chrono::duration<double, std::milli>(now - t0).count();
+        if (!locked_done && tandem_lock_ms >= 0 && el_ms >= static_cast<double>(tandem_lock_ms)) {
+            e.lock_tandem_reference_gains();
+            locked_done = true;
+        }
+        if (!tap_done && tandem_tap_clean_ch >= 0 && el_ms >= 400.0) {
+            (void)e.set_stage_tap_post_clean(static_cast<uint32_t>(tandem_tap_clean_ch), true);
+            tap_done = true;
+        }
+        if (!raised_done && raise_low_disk_ms > 0ull && el_ms >= static_cast<double>(raise_low_disk_ms)) {
+            e.set_low_disk_limit_bytes(raise_low_disk_bytes);
+            raised_done = true;
+        }
         if (now - t_log >= std::chrono::milliseconds(log_ms)) {
             t_log = now;
             stat_line("DAW_STAT", e, AllocProbe::count().load() - a0);

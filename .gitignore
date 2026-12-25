@@ -1,7 +1,9 @@
-# Build directories
+# Build & Secret directories
 build/
 build-*/
 cmake-build-*/
+.secrets/
+probe_logs/
 
 # OS & IDE files
 .DS_Store

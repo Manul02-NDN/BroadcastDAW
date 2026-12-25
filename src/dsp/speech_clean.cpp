@@ -48,22 +48,23 @@ struct RealFftTwiddles {
     float c128[65], s128[65];
 };
 
+const RealFftTwiddles kRealFftTwiddles = []() {
+    RealFftTwiddles out{};
+    for (uint32_t k = 0; k <= 32u; ++k) {
+        const double a = 2.0 * kPi * static_cast<double>(k) / 64.0;
+        out.c64[k] = static_cast<float>(std::cos(a));
+        out.s64[k] = static_cast<float>(std::sin(a));
+    }
+    for (uint32_t k = 0; k <= 64u; ++k) {
+        const double a = 2.0 * kPi * static_cast<double>(k) / 128.0;
+        out.c128[k] = static_cast<float>(std::cos(a));
+        out.s128[k] = static_cast<float>(std::sin(a));
+    }
+    return out;
+}();
+
 const RealFftTwiddles &real_fft_twiddles() {
-    static const RealFftTwiddles T = []() {
-        RealFftTwiddles out{};
-        for (uint32_t k = 0; k <= 32u; ++k) {
-            const double a = 2.0 * kPi * static_cast<double>(k) / 64.0;
-            out.c64[k] = static_cast<float>(std::cos(a));
-            out.s64[k] = static_cast<float>(std::sin(a));
-        }
-        for (uint32_t k = 0; k <= 64u; ++k) {
-            const double a = 2.0 * kPi * static_cast<double>(k) / 128.0;
-            out.c128[k] = static_cast<float>(std::cos(a));
-            out.s128[k] = static_cast<float>(std::sin(a));
-        }
-        return out;
-    }();
-    return T;
+    return kRealFftTwiddles;
 }
 
 /* Precomputed twiddle steps for small power-of-two radix-2 FFT (N <= 256, 0 runtime trig calls) */
@@ -72,18 +73,19 @@ struct SmallFftLut {
     float sin_step[9];
 };
 
+const SmallFftLut kSmallFftLut = []() {
+    SmallFftLut out{};
+    for (uint32_t s = 1u; s <= 8u; ++s) {
+        const uint32_t len = 1u << s;
+        const double ang = 2.0 * kPi / static_cast<double>(len);
+        out.cos_step[s] = static_cast<float>(std::cos(ang));
+        out.sin_step[s] = static_cast<float>(std::sin(ang));
+    }
+    return out;
+}();
+
 const SmallFftLut &small_fft_lut() {
-    static const SmallFftLut L = []() {
-        SmallFftLut out{};
-        for (uint32_t s = 1u; s <= 8u; ++s) {
-            const uint32_t len = 1u << s;
-            const double ang = 2.0 * kPi / static_cast<double>(len);
-            out.cos_step[s] = static_cast<float>(std::cos(ang));
-            out.sin_step[s] = static_cast<float>(std::sin(ang));
-        }
-        return out;
-    }();
-    return L;
+    return kSmallFftLut;
 }
 
 /* In-place power-of-two radix-2 complex FFT (N <= 128, 0 allocations, 0 trig calls) */

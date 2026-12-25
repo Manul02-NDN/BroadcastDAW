@@ -67,54 +67,55 @@ double ellip_sne_real(double u, double k) {
     return ellip_sne(std::complex<double>(u, 0.0), k).real();
 }
 
+const Elliptic10Proto kCauer10Proto = []() {
+    Elliptic10Proto out{};
+    constexpr int N = 10;
+    constexpr double Rp_db = 0.05;
+    constexpr double As_db = 95.0;
+    const double ep = std::sqrt(std::pow(10.0, Rp_db * 0.1) - 1.0);
+    const double es = std::sqrt(std::pow(10.0, As_db * 0.1) - 1.0);
+    const double k1 = ep / es;
+    const double k1p = std::sqrt(std::max(1e-30, (1.0 - k1) * (1.0 + k1)));
+    const double target_ratio = ellip_K(k1p) / ellip_K(k1); /* = N * K(kp) / K(k) */
+
+    /* Bisection for exact selectivity k = Wp / Ws */
+    double lo = 0.1, hi = 0.9999;
+    for (int it = 0; it < 64; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        const double mp = std::sqrt(std::max(1e-30, (1.0 - mid) * (1.0 + mid)));
+        const double r = static_cast<double>(N) * ellip_K(mp) / ellip_K(mid);
+        if (r > target_ratio) lo = mid; /* K(kp)/K(k) decreases monotonically with k */
+        else hi = mid;
+    }
+    const double k = 0.5 * (lo + hi);
+
+    /* Solve sn(N * v0 * K(k1'), k1') = 1 / sqrt(1 + ep^2) for normalized imaginary shift v0 */
+    const double want_sn = 1.0 / std::sqrt(1.0 + ep * ep);
+    double vlo = 0.0, vhi = 1.0;
+    for (int it = 0; it < 64; ++it) {
+        const double vm = 0.5 * (vlo + vhi);
+        if (ellip_sne_real(vm, k1p) < want_sn) vlo = vm;
+        else vhi = vm;
+    }
+    const double kp = std::sqrt(std::max(1e-30, (1.0 - k) * (1.0 + k)));
+    const double v0_norm = (0.5 * (vlo + vhi)) * (ellip_K(kp) / ellip_K(k));
+
+    for (int m = 1; m <= 5; ++m) {
+        const double um = static_cast<double>(2 * m - 1) / static_cast<double>(N);
+        const double cd_u = ellip_cde(std::complex<double>(um, 0.0), k).real();
+        const double wz = 1.0 / (k * cd_u);
+        const std::complex<double> p = std::complex<double>(0.0, 1.0) * ellip_cde(std::complex<double>(um, -v0_norm), k);
+        const double wp = std::abs(p);
+        const double re_abs = std::max(1e-12, std::abs(p.real()));
+        const double qp = wp / (2.0 * re_abs);
+        out.s[static_cast<size_t>(m - 1)] = { wp, qp, wz };
+    }
+    out.dc_corr = 1.0 / std::sqrt(1.0 + ep * ep);
+    return out;
+}();
+
 const Elliptic10Proto &cauer10_proto() {
-    static const Elliptic10Proto P = []() {
-        Elliptic10Proto out{};
-        constexpr int N = 10;
-        constexpr double Rp_db = 0.05;
-        constexpr double As_db = 95.0;
-        const double ep = std::sqrt(std::pow(10.0, Rp_db * 0.1) - 1.0);
-        const double es = std::sqrt(std::pow(10.0, As_db * 0.1) - 1.0);
-        const double k1 = ep / es;
-        const double k1p = std::sqrt(std::max(1e-30, (1.0 - k1) * (1.0 + k1)));
-        const double target_ratio = ellip_K(k1p) / ellip_K(k1); /* = N * K(kp) / K(k) */
-
-        /* Bisection for exact selectivity k = Wp / Ws */
-        double lo = 0.1, hi = 0.9999;
-        for (int it = 0; it < 64; ++it) {
-            const double mid = 0.5 * (lo + hi);
-            const double mp = std::sqrt(std::max(1e-30, (1.0 - mid) * (1.0 + mid)));
-            const double r = static_cast<double>(N) * ellip_K(mp) / ellip_K(mid);
-            if (r > target_ratio) lo = mid; /* K(kp)/K(k) decreases monotonically with k */
-            else hi = mid;
-        }
-        const double k = 0.5 * (lo + hi);
-
-        /* Solve sn(N * v0 * K(k1'), k1') = 1 / sqrt(1 + ep^2) for normalized imaginary shift v0 */
-        const double want_sn = 1.0 / std::sqrt(1.0 + ep * ep);
-        double vlo = 0.0, vhi = 1.0;
-        for (int it = 0; it < 64; ++it) {
-            const double vm = 0.5 * (vlo + vhi);
-            if (ellip_sne_real(vm, k1p) < want_sn) vlo = vm;
-            else vhi = vm;
-        }
-        const double kp = std::sqrt(std::max(1e-30, (1.0 - k) * (1.0 + k)));
-        const double v0_norm = (0.5 * (vlo + vhi)) * (ellip_K(kp) / ellip_K(k));
-
-        for (int m = 1; m <= 5; ++m) {
-            const double um = static_cast<double>(2 * m - 1) / static_cast<double>(N);
-            const double cd_u = ellip_cde(std::complex<double>(um, 0.0), k).real();
-            const double wz = 1.0 / (k * cd_u);
-            const std::complex<double> p = std::complex<double>(0.0, 1.0) * ellip_cde(std::complex<double>(um, -v0_norm), k);
-            const double wp = std::abs(p);
-            const double re_abs = std::max(1e-12, std::abs(p.real()));
-            const double qp = wp / (2.0 * re_abs);
-            out.s[static_cast<size_t>(m - 1)] = { wp, qp, wz };
-        }
-        out.dc_corr = 1.0 / std::sqrt(1.0 + ep * ep);
-        return out;
-    }();
-    return P;
+    return kCauer10Proto;
 }
 
 void set_svf_core(ZdfSvf &s, double g, double k, double m0, double m1, double m2) {
