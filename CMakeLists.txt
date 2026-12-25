@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 5.0.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 5.1.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -44,6 +44,8 @@ add_library(daw_engine STATIC
     src/dsp/chain_fx.cpp
     src/dsp/meter_bridge.cpp
     src/control/surface_hub.cpp
+    src/cfx/cfx_container.cpp
+    src/cfx/cfx_host.cpp
     src/disk/wav.cpp
     src/disk/poly_wav.cpp
     src/io/chrono_stage_tandem.cpp
@@ -84,6 +86,28 @@ target_compile_options(daw_testwav PRIVATE ${DAW_WARN})
 add_executable(daw_av_probe src/app/av_probe_main.cpp)
 target_link_libraries(daw_av_probe PRIVATE daw_engine)
 target_compile_options(daw_av_probe PRIVATE ${DAW_WARN})
+
+# ChronoFX v1.1 (.cfx) Tools & Flagship #01 ChronoQ-24.cfx
+add_executable(cfx_pack tools/cfx_pack.cpp)
+target_link_libraries(cfx_pack PRIVATE daw_engine)
+target_compile_options(cfx_pack PRIVATE ${DAW_WARN})
+
+add_executable(cfx_validator tools/cfx_validator.cpp)
+target_link_libraries(cfx_validator PRIVATE daw_engine)
+target_compile_options(cfx_validator PRIVATE ${DAW_WARN})
+
+add_library(chrono_q24_dsp SHARED plugins_cfx/chrono_q24/chrono_q24.cpp)
+target_include_directories(chrono_q24_dsp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(chrono_q24_dsp PRIVATE ${DAW_WARN})
+
+add_custom_command(
+    OUTPUT ${CMAKE_BINARY_DIR}/PlugIns_CFX/ChronoQ-24.cfx
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_BINARY_DIR}/PlugIns_CFX
+    COMMAND $<TARGET_FILE:cfx_pack> --name ChronoQ-24 --dsp $<TARGET_FILE:chrono_q24_dsp> --out ${CMAKE_BINARY_DIR}/PlugIns_CFX/ChronoQ-24.cfx
+    DEPENDS cfx_pack chrono_q24_dsp
+    COMMENT "Packing & Ed25519-signing PlugIns_CFX/ChronoQ-24.cfx"
+)
+add_custom_target(chrono_q24_cfx ALL DEPENDS ${CMAKE_BINARY_DIR}/PlugIns_CFX/ChronoQ-24.cfx)
 
 if(DAW_BUILD_UI)
     if(APPLE)

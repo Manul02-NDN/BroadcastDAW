@@ -387,6 +387,13 @@ private:
     uint32_t p5_clip_clears_ = 0u;
     uint32_t p5_surf_clicks_ = 0u;
 
+    /* v5.1.0 ChronoFX v1.1 Shell & Flagship ChronoQ-24 UI state */
+    uint8_t  cfx_ab_slot_ = 0u;    /* A/B/C/D */
+    bool     cfx_macro_view_ = false;
+    uint8_t  cfx_quality_ = 0u;    /* Stage 0-smp / Natural / HQ */
+    uint32_t cfx_fb_catch_clicks_ = 0u;
+    bool     cfx_mask_radar_ = false;
+
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};
     float peaks_[kMaxTracks] = {};

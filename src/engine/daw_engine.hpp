@@ -43,6 +43,7 @@
 #include "dsp/spatial_formats.hpp"
 #include "dsp/spatial_fx.hpp"
 #include "control/surface_hub.hpp"
+#include "cfx/cfx_host.hpp"
 #include "engine/bus_graph.hpp"
 #include "engine/console_cluster.hpp"
 #include "engine/cue_player.hpp"
@@ -578,6 +579,9 @@ private:
     dsp::MeterBridgeEngine         meter_bridge_;
     control::SurfaceHub            surface_hub_;
 
+    /* v5.1.0 ChronoFX v1.1 (.cfx) Host Sandbox & Zero-Copy Cross-Track Bus */
+    cfx::CfxHost                   cfx_host_;
+
 public:
     graph::BroadcastBusGraph       &bus_graph() noexcept { return bus_graph_; }
     dsp::FixedFxArena              &fx_arena() noexcept { return fx_arena_; }
@@ -599,6 +603,8 @@ public:
     const dsp::MeterBridgeEngine   &meter_bridge() const noexcept { return meter_bridge_; }
     control::SurfaceHub            &surface_hub() noexcept { return surface_hub_; }
     const control::SurfaceHub      &surface_hub() const noexcept { return surface_hub_; }
+    cfx::CfxHost                   &cfx_host() noexcept { return cfx_host_; }
+    const cfx::CfxHost             &cfx_host() const noexcept { return cfx_host_; }
     show::ShowContext               show_context() noexcept {
         return { &bus_graph_, &fx_arena_, ch_chain_fx_, &solo_mon_, &tb_matrix_, &afv_engine_, &cue_player_, &snapshots_, &actions_ };
     }

@@ -1189,7 +1189,7 @@ void DawUi::build_master_dock(const Rect &r) {
     const uint32_t mbuses[3] = { kBusPgm, kBusClean, kBusCue };
     const char *mids[3] = { "pgm", "clean", "cue" };
     const float f_top = r.y + 56.0f;
-    const float f_bot = r.y + r.h - 280.0f;
+    const float f_bot = r.y + r.h - 332.0f;
     for (int i = 0; i < 3; ++i) {
         const float cx = r.x + 8.0f + i * (col_w + 4.0f);
         if (f_bot - f_top > 36.0f) {
@@ -1448,6 +1448,29 @@ void DawUi::build_master_dock(const Rect &r) {
             build();
         },
         nullptr, P.purple, 5.0f);
+
+    /* v5.1.0 ChronoFX v1.1 Shell & Flagship #01 ChronoQ-24 Quick Controls */
+    const float r9y = r.y + r.h - 318.0f;
+    const char *kAbLbl[4] = { "CFX:A", "CFX:B", "CFX:C", "CFX:D" };
+    const char *kQualLbl[3] = { "0-smp", "NatPh", "LinHQ" };
+    add("cfx.shell.ab", kAbLbl[cfx_ab_slot_ % 4u], Kind::Button, { p2x, r9y, w3, 22.0f },
+        [this] { cfx_ab_slot_ = static_cast<uint8_t>((cfx_ab_slot_ + 1u) % 4u); ++view_epoch_; build(); },
+        nullptr, P.cyan, 5.0f);
+    add("cfx.shell.macro", cfx_macro_view_ ? "Macro" : "Expert", Kind::Toggle, { p2x + w3 + 4.0f, r9y, w3, 22.0f },
+        [this] { cfx_macro_view_ = !cfx_macro_view_; ++view_epoch_; build(); },
+        [this] { return cfx_macro_view_; }, P.blue, 5.0f);
+    add("cfx.shell.qual", kQualLbl[cfx_quality_ % 3u], Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r9y, w3, 22.0f },
+        [this] { cfx_quality_ = static_cast<uint8_t>((cfx_quality_ + 1u) % 3u); ++view_epoch_; build(); },
+        nullptr, P.amber, 5.0f);
+
+    const float r10y = r.y + r.h - 292.0f;
+    const float w2 = (p2w - 4.0f) * 0.5f;
+    add("cfx.q24.fb_catch", "FB Catch", Kind::Button, { p2x, r10y, w2, 22.0f },
+        [this] { ++cfx_fb_catch_clicks_; ++view_epoch_; say("ChronoQ-24 Feedback Catch armed"); build(); },
+        nullptr, P.red, 5.0f);
+    add("cfx.q24.mask", "Mask Radar", Kind::Toggle, { p2x + w2 + 4.0f, r10y, w2, 22.0f },
+        [this] { cfx_mask_radar_ = !cfx_mask_radar_; ++view_epoch_; build(); },
+        [this] { return cfx_mask_radar_; }, P.green, 5.0f);
 }
 
 void DawUi::build_bottom_docks(const Rect &r) {
@@ -3152,6 +3175,11 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_b(p5_bridge_pre_);
     put_u32(p5_clip_clears_);
     put_u32(p5_surf_clicks_);
+    put_u32(cfx_ab_slot_);
+    put_b(cfx_macro_view_);
+    put_u32(cfx_quality_);
+    put_u32(cfx_fb_catch_clicks_);
+    put_b(cfx_mask_radar_);
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());

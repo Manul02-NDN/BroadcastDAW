@@ -11,7 +11,7 @@ if(NOT DAW_NODE)
 endif()
 message(STATUS "crosslink_node for the tests: ${DAW_NODE}")
 
-foreach(t test_daw_disk_and_dsp test_daw_ui_all_controls_bound test_broadcast_rcu_and_buses test_rf64_preroll_and_vsc test_broadcast_eq_and_clean test_automixer_rider_and_ducking test_loudness_r128_and_true_peak test_master_finalizer_and_limiter test_spatial_fx_and_av_bridge test_daw_crosslink_256ch_bitexact test_u4_tandem_and_disk_guard test_phase1_buses_formats_chainfx test_phase2_solo_monitor_tb_afv test_phase3_show_cue_iso_snapshots test_phase4_modes_failsafe_remote_prep test_phase5_ui_surfaces_soak)
+foreach(t test_daw_disk_and_dsp test_daw_ui_all_controls_bound test_broadcast_rcu_and_buses test_rf64_preroll_and_vsc test_broadcast_eq_and_clean test_automixer_rider_and_ducking test_loudness_r128_and_true_peak test_master_finalizer_and_limiter test_spatial_fx_and_av_bridge test_daw_crosslink_256ch_bitexact test_u4_tandem_and_disk_guard test_phase1_buses_formats_chainfx test_phase2_solo_monitor_tb_afv test_phase3_show_cue_iso_snapshots test_phase4_modes_failsafe_remote_prep test_phase5_ui_surfaces_soak test_cfx_sdk_and_chronoq24)
     add_executable(${t} ${t}.cpp)
     target_link_libraries(${t} PRIVATE daw_engine)
     target_compile_options(${t} PRIVATE ${DAW_WARN})
@@ -19,7 +19,7 @@ foreach(t test_daw_disk_and_dsp test_daw_ui_all_controls_bound test_broadcast_rc
         target_compile_options(${t} PRIVATE -Wno-mismatched-new-delete)
     endif()
     add_test(NAME ${t} COMMAND ${t})
-    set_tests_properties(${t} PROPERTIES ENVIRONMENT "CROSSLINK_NODE=${DAW_NODE};DAW_AV_PROBE=$<TARGET_FILE:daw_av_probe>" RUN_SERIAL TRUE TIMEOUT 180)
+    set_tests_properties(${t} PROPERTIES ENVIRONMENT "CROSSLINK_NODE=${DAW_NODE};DAW_AV_PROBE=$<TARGET_FILE:daw_av_probe>;CFX_CHRONOQ24_PATH=${CMAKE_BINARY_DIR}/PlugIns_CFX/ChronoQ-24.cfx" RUN_SERIAL TRUE TIMEOUT 180)
 endforeach()
 
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
