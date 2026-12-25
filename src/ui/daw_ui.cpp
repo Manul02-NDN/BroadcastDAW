@@ -1189,7 +1189,7 @@ void DawUi::build_master_dock(const Rect &r) {
     const uint32_t mbuses[3] = { kBusPgm, kBusClean, kBusCue };
     const char *mids[3] = { "pgm", "clean", "cue" };
     const float f_top = r.y + 56.0f;
-    const float f_bot = r.y + r.h - 228.0f;
+    const float f_bot = r.y + r.h - 280.0f;
     for (int i = 0; i < 3; ++i) {
         const float cx = r.x + 8.0f + i * (col_w + 4.0f);
         if (f_bot - f_top > 36.0f) {
@@ -1405,6 +1405,49 @@ void DawUi::build_master_dock(const Rect &r) {
             build();
         },
         nullptr, P.green, 5.0f);
+
+    /* v5.0.0 Phase 5 Modular Panes (Index / Meter Bridge / Inspector) + Meter Tap/Clear + Surface Hub */
+    const float r7y = r.y + r.h - 266.0f;
+    add("p5.index.toggle", "Index", Kind::Toggle, { p2x, r7y, w3, 22.0f },
+        [this] { p5_index_open_ = !p5_index_open_; ++view_epoch_; build(); },
+        [this] { return p5_index_open_; }, P.cyan, 5.0f);
+    add("p5.bridge.toggle", "Bridge", Kind::Toggle, { p2x + w3 + 4.0f, r7y, w3, 22.0f },
+        [this] { p5_bridge_open_ = !p5_bridge_open_; ++view_epoch_; build(); },
+        [this] { return p5_bridge_open_; }, P.green, 5.0f);
+    add("p5.insp.toggle", "Inspector", Kind::Toggle, { p2x + 2.0f * (w3 + 4.0f), r7y, w3, 22.0f },
+        [this] { p5_inspector_open_ = !p5_inspector_open_; ++view_epoch_; build(); },
+        [this] { return p5_inspector_open_; }, P.blue, 5.0f);
+
+    const float r8y = r.y + r.h - 240.0f;
+    add("p5.bridge.tap", p5_bridge_pre_ ? "Mtr:Pre" : "Mtr:Post", Kind::Toggle, { p2x, r8y, w3, 22.0f },
+        [this] {
+            p5_bridge_pre_ = !p5_bridge_pre_;
+            auto cfg = e_.meter_bridge().config();
+            cfg.tap_mode = p5_bridge_pre_ ? dsp::MeterTapMode::PreFader : dsp::MeterTapMode::PostFader;
+            e_.meter_bridge().set_config(cfg);
+            ++view_epoch_;
+            build();
+        },
+        [this] { return p5_bridge_pre_; }, P.amber, 5.0f);
+    add("p5.bridge.clr", "Clr Clip", Kind::Button, { p2x + w3 + 4.0f, r8y, w3, 22.0f },
+        [this] {
+            e_.meter_bridge().clear_all_clips_and_peaks();
+            ++p5_clip_clears_;
+            ++view_epoch_;
+            build();
+        },
+        nullptr, P.red, 5.0f);
+    add("p5.surf.dual", "MCU/OSC", Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r8y, w3, 22.0f },
+        [this] {
+            ++p5_surf_clicks_;
+            control::SurfaceNavContext nav = e_.surface_hub().surface_nav(control::SurfaceKind::Desktop);
+            nav.selected_channel = sel_;
+            e_.surface_hub().set_surface_nav(control::SurfaceKind::Desktop, nav);
+            ++view_epoch_;
+            say("SurfaceHub Dual Operation (MCU / OSC / Tablet) ready");
+            build();
+        },
+        nullptr, P.purple, 5.0f);
 }
 
 void DawUi::build_bottom_docks(const Rect &r) {
@@ -3103,6 +3146,12 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(p4_mode_idx_);
     put_u32(p4_takeover_clicks_);
     put_u32(p4_push_clicks_);
+    put_b(p5_index_open_);
+    put_b(p5_bridge_open_);
+    put_b(p5_inspector_open_);
+    put_b(p5_bridge_pre_);
+    put_u32(p5_clip_clears_);
+    put_u32(p5_surf_clicks_);
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());

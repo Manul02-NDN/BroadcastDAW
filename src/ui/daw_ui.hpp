@@ -355,7 +355,7 @@ private:
     uint8_t  p1_fx_idx_ = 0u;  /* FxType 0..29 */
     bool     p1_gen_on_ = false;
     uint32_t p1_upd_clicks_ = 0u;
-    lanvid::updater::SuiteAutoUpdater suite_upd_{"BroadcastDAW.exe", "3.9.0"};
+    lanvid::updater::SuiteAutoUpdater suite_upd_{"BroadcastDAW.exe", "4.0.0"};
 
     /* v4.6.0 Phase 2 Solo / CR / Studio / Talkback / AFV UI state */
     uint8_t  p2_solo_mode_ = 0u;
@@ -378,6 +378,14 @@ private:
     uint8_t  p4_mode_idx_ = 0u; /* Primary / Failsafe / Remote / Prep */
     uint32_t p4_takeover_clicks_ = 0u;
     uint32_t p4_push_clicks_ = 0u;
+
+    /* v5.0.0 Phase 5 Modular Index + Meter Bridge + Inspector & Surfaces UI state */
+    bool     p5_index_open_ = false;
+    bool     p5_bridge_open_ = true;
+    bool     p5_inspector_open_ = false;
+    bool     p5_bridge_pre_ = false;
+    uint32_t p5_clip_clears_ = 0u;
+    uint32_t p5_surf_clicks_ = 0u;
 
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};
