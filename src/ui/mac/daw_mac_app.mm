@@ -4,15 +4,14 @@
  * frameworks only.
  *
  *   BroadcastDAW                                   the application
- *   BroadcastDAW --snapshot FILE.png [SECONDS] [--clips DIR] [--shm-name NAME] [--patch N]
- *                                                  renders the window offscreen (2x) after running the engine for SECONDS
- *                                                  (playing DIR to CrossLink Out 1..N when given), writes a PNG and exits
+ *   BroadcastDAW --snapshot FILE.png [SECONDS] [--clips DIR] [--shm-name NAME] [--patch N] [--light] [--tab NAME]
  */
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
 
 #include "ui/daw_ui.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -29,35 +28,74 @@ using URect = daw::ui::Rect; /* MacTypes.h also declares a QuickDraw Rect */
 class CgCanvas final : public Canvas {
 public:
     CGContextRef cg = nullptr;
+    float scale_ = 1.0f;
 
     CgCanvas() {
-        fonts_[0] = CTFontCreateWithName(CFSTR("SF Pro Text"), 10.5, nullptr);
+        fonts_[0] = CTFontCreateWithName(CFSTR("SF Pro Text"), 10.0, nullptr);
         fonts_[1] = CTFontCreateWithName(CFSTR("SF Pro Text"), 12.0, nullptr);
         fonts_[2] = CTFontCreateWithName(CFSTR("SF Pro Text Semibold"), 12.5, nullptr);
         fonts_[3] = CTFontCreateWithName(CFSTR("SF Mono"), 18.0, nullptr);
-        fonts_[4] = CTFontCreateWithName(CFSTR("SF Mono"), 11.0, nullptr);
+        fonts_[4] = CTFontCreateWithName(CFSTR("SF Mono"), 10.5, nullptr);
     }
     ~CgCanvas() override {
         for (auto f : fonts_) if (f != nullptr) CFRelease(f);
     }
+    void set_scale(float s) override {
+        if (cg == nullptr) return;
+        scale_ = s > 0.1f ? s : 1.0f;
+        CGContextScaleCTM(cg, scale_, scale_);
+    }
+    void push_clip(const URect &r) override {
+        CGContextSaveGState(cg);
+        CGContextClipToRect(cg, CGRectMake(r.x, r.y, r.w, r.h));
+    }
+    void pop_clip() override {
+        CGContextRestoreGState(cg);
+    }
     void fill(const URect &r, Color c) override {
+        if (r.w <= 0.0f || r.h <= 0.0f || c.a <= 0.0f) return;
         CGContextSetRGBFillColor(cg, c.r, c.g, c.b, c.a);
         CGContextFillRect(cg, CGRectMake(r.x, r.y, r.w, r.h));
     }
     void stroke(const URect &r, Color c, float w) override {
+        if (r.w <= 1.0f || r.h <= 1.0f || c.a <= 0.0f) return;
         CGContextSetRGBStrokeColor(cg, c.r, c.g, c.b, c.a);
-        CGContextStrokeRectWithWidth(cg, CGRectMake(r.x + 0.5, r.y + 0.5, r.w - 1, r.h - 1), w);
+        CGContextStrokeRectWithWidth(cg, CGRectMake(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0), w);
     }
-    void line(float x0, float y0, float x1, float y1, Color c, float w) override {
+    void fill_rounded(const URect &r, float radius, Color c) override {
+        if (r.w <= 0.0f || r.h <= 0.0f || c.a <= 0.0f) return;
+        const float rad = std::clamp(radius, 0.0f, std::min(r.w, r.h) * 0.5f);
+        if (rad < 0.5f) { fill(r, c); return; }
+        CGPathRef path = CGPathCreateWithRoundedRect(CGRectMake(r.x, r.y, r.w, r.h), rad, rad, nullptr);
+        CGContextSetRGBFillColor(cg, c.r, c.g, c.b, c.a);
+        CGContextAddPath(cg, path);
+        CGContextFillPath(cg);
+        CGPathRelease(path);
+    }
+    void stroke_rounded(const URect &r, float radius, Color c, float w) override {
+        if (r.w <= 1.0f || r.h <= 1.0f || c.a <= 0.0f) return;
+        const CGRect cr = CGRectMake(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0);
+        const float rad = std::clamp(radius, 0.0f, static_cast<float>(std::min(cr.size.width, cr.size.height)) * 0.5f);
+        if (rad < 0.5f) { stroke(r, c, w); return; }
+        CGPathRef path = CGPathCreateWithRoundedRect(cr, rad, rad, nullptr);
         CGContextSetRGBStrokeColor(cg, c.r, c.g, c.b, c.a);
         CGContextSetLineWidth(cg, w);
+        CGContextAddPath(cg, path);
+        CGContextStrokePath(cg);
+        CGPathRelease(path);
+    }
+    void line(float x0, float y0, float x1, float y1, Color c, float w) override {
+        if (c.a <= 0.0f) return;
+        CGContextSetRGBStrokeColor(cg, c.r, c.g, c.b, c.a);
+        CGContextSetLineWidth(cg, w);
+        CGContextSetLineCap(cg, kCGLineCapRound);
         CGContextBeginPath(cg);
         CGContextMoveToPoint(cg, x0, y0);
         CGContextAddLineToPoint(cg, x1, y1);
         CGContextStrokePath(cg);
     }
     void text(const URect &r, const std::string &s, Font f, Color c, Align a) override {
-        if (s.empty()) return;
+        if (s.empty() || r.w <= 2.0f || c.a <= 0.0f) return;
         CFStringRef str = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8 *>(s.data()), static_cast<CFIndex>(s.size()), kCFStringEncodingUTF8, false);
         if (str == nullptr) return;
         CGColorRef col = CGColorCreateSRGB(c.r, c.g, c.b, c.a);
@@ -70,17 +108,17 @@ public:
         double w = CTLineGetTypographicBounds(line, &asc, &desc, &lead);
         CTLineRef draw = line;
         CTLineRef trunc = nullptr;
-        if (w > r.w - 4 && r.w > 8) {
+        if (w > r.w - 4.0 && r.w > 8.0) {
             CFAttributedStringRef ell = CFAttributedStringCreate(nullptr, CFSTR("…"), attrs);
             CTLineRef el = CTLineCreateWithAttributedString(ell);
-            trunc = CTLineCreateTruncatedLine(line, r.w - 4, kCTLineTruncationEnd, el);
+            trunc = CTLineCreateTruncatedLine(line, r.w - 4.0, kCTLineTruncationEnd, el);
             CFRelease(el);
             CFRelease(ell);
             if (trunc != nullptr) { draw = trunc; w = CTLineGetTypographicBounds(trunc, nullptr, nullptr, nullptr); }
         }
-        CGFloat x = r.x + 2;
+        CGFloat x = r.x + 2.0;
         if (a == Align::Center) x = r.x + (r.w - w) * 0.5;
-        if (a == Align::Right) x = r.x + r.w - w - 2;
+        if (a == Align::Right) x = r.x + r.w - w - 2.0;
         const CGFloat baseline = r.y + (r.h + asc - desc) * 0.5;
         CGContextSaveGState(cg);
         CGContextSetTextMatrix(cg, CGAffineTransformMakeScale(1.0, -1.0)); /* flipped view */
@@ -122,6 +160,8 @@ std::string choose_folder(const char *title) {
     std::unique_ptr<DawUi> _ui;
     std::unique_ptr<CgCanvas> _canvas;
     NSTimer *_timer;
+    NSTrackingArea *_tracking;
+    bool _lastDark;
 }
 
 - (instancetype)initWithFrame:(NSRect)r {
@@ -130,6 +170,7 @@ std::string choose_folder(const char *title) {
         _ui = std::make_unique<DawUi>(*_engine);
         _ui->set_folder_picker([](const char *t) { return choose_folder(t); });
         _canvas = std::make_unique<CgCanvas>();
+        _lastDark = _ui->dark_theme();
         _ui->layout(static_cast<float>(r.size.width), static_cast<float>(r.size.height));
         __weak DawView *weakSelf = self;
         _timer = [NSTimer timerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *) {
@@ -141,8 +182,25 @@ std::string choose_folder(const char *title) {
     }
     return self;
 }
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_tracking != nil) [self removeTrackingArea:_tracking];
+    _tracking = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                             options:NSTrackingMouseMoved | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect
+                                               owner:self
+                                            userInfo:nil];
+    [self addTrackingArea:_tracking];
+}
+- (void)syncAppearance {
+    const bool dark = _ui->dark_theme();
+    if (dark != _lastDark) {
+        _lastDark = dark;
+        self.window.appearance = [NSAppearance appearanceNamed:(dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+    }
+}
 - (void)tick {
     _ui->tick();
+    [self syncAppearance];
     [self setNeedsDisplay:YES];
 }
 - (BOOL)mayClose {
@@ -164,21 +222,52 @@ std::string choose_folder(const char *title) {
 }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
-    _canvas->cg = [[NSGraphicsContext currentContext] CGContext];
+    CGContextRef ctx = [[NSGraphicsContext currentContext] CGContext];
+    CGContextSaveGState(ctx);
+    _canvas->cg = ctx;
     _ui->draw(*_canvas);
+    CGContextRestoreGState(ctx);
 }
 - (void)mouseDown:(NSEvent *)ev {
     const NSPoint p = [self convertPoint:ev.locationInWindow fromView:nil];
-    _ui->click(static_cast<float>(p.x), static_cast<float>(p.y));
+    _ui->pointer_down(static_cast<float>(p.x), static_cast<float>(p.y), static_cast<int>(ev.clickCount));
     [self.window makeFirstResponder:self];
+    [self syncAppearance];
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseDragged:(NSEvent *)ev {
+    const NSPoint p = [self convertPoint:ev.locationInWindow fromView:nil];
+    _ui->pointer_move(static_cast<float>(p.x), static_cast<float>(p.y), true);
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseMoved:(NSEvent *)ev {
+    const NSPoint p = [self convertPoint:ev.locationInWindow fromView:nil];
+    _ui->pointer_move(static_cast<float>(p.x), static_cast<float>(p.y), false);
+    [self setNeedsDisplay:YES];
+}
+- (void)mouseUp:(NSEvent *)ev {
+    const NSPoint p = [self convertPoint:ev.locationInWindow fromView:nil];
+    _ui->pointer_up(static_cast<float>(p.x), static_cast<float>(p.y));
+    [self setNeedsDisplay:YES];
+}
+- (void)scrollWheel:(NSEvent *)ev {
+    const NSPoint p = [self convertPoint:ev.locationInWindow fromView:nil];
+    const float mult = ev.hasPreciseScrollingDeltas ? 1.0f : 18.0f;
+    _ui->scroll(static_cast<float>(p.x), static_cast<float>(p.y),
+                static_cast<float>(ev.scrollingDeltaX) * mult, static_cast<float>(ev.scrollingDeltaY) * mult);
     [self setNeedsDisplay:YES];
 }
 - (void)keyDown:(NSEvent *)ev {
     const unsigned short code = ev.keyCode;
+    const bool cmd = (ev.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) != 0;
+    if (cmd && ev.charactersIgnoringModifiers.length > 0) {
+        const char ch = static_cast<char>([ev.charactersIgnoringModifiers characterAtIndex:0]);
+        if (_ui->key_shortcut(ch, true)) { [self setNeedsDisplay:YES]; return; }
+    }
     if (code == 51) _ui->key_backspace();
     else if (code == 36 || code == 76) _ui->key_enter();
     else if (code == 53) _ui->key_escape();
-    else if (ev.characters.length > 0) _ui->key_text(ev.characters.UTF8String);
+    else if (!cmd && ev.characters.length > 0) _ui->key_text(ev.characters.UTF8String);
     [self setNeedsDisplay:YES];
 }
 @end
@@ -197,9 +286,9 @@ std::string choose_folder(const char *title) {
                                                         NSWindowStyleMaskResizable
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
-    self.window.title = @"BroadcastDAW — CrossLink Direct";
+    self.window.title = @"BroadcastDAW v4.3 — LanVid Studio";
     self.window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    self.window.contentMinSize = NSMakeSize(1600, 900);
+    self.window.contentMinSize = NSMakeSize(900, 620);
     self.window.delegate = self;
     self.view = [[DawView alloc] initWithFrame:frame];
     self.window.contentView = self.view;
@@ -218,14 +307,20 @@ std::string choose_folder(const char *title) {
 @end
 
 static int snapshot(const char *path, double seconds, int argc, const char **argv) {
-    Engine e;
+    auto ep = std::make_unique<Engine>();
+    Engine &e = *ep;
     DawUi ui(e);
-    std::string clips;
+    std::string clips, tab;
     uint32_t patch = 0u;
-    for (int i = 0; i + 1 < argc; ++i) {
-        if (std::strcmp(argv[i], "--clips") == 0) clips = argv[i + 1];
-        if (std::strcmp(argv[i], "--shm-name") == 0) ui.session().cl_slot = argv[i + 1];
-        if (std::strcmp(argv[i], "--patch") == 0) patch = static_cast<uint32_t>(std::atoi(argv[i + 1]));
+    bool light = false;
+    for (int i = 0; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--light") == 0) light = true;
+        if (i + 1 < argc) {
+            if (std::strcmp(argv[i], "--clips") == 0) clips = argv[i + 1];
+            if (std::strcmp(argv[i], "--shm-name") == 0) ui.session().cl_slot = argv[i + 1];
+            if (std::strcmp(argv[i], "--patch") == 0) patch = static_cast<uint32_t>(std::atoi(argv[i + 1]));
+            if (std::strcmp(argv[i], "--tab") == 0) tab = argv[i + 1];
+        }
     }
     std::string err;
     if (seconds > 0.0) {
@@ -240,6 +335,11 @@ static int snapshot(const char *path, double seconds, int argc, const char **arg
         }
     }
     ui.layout(1600, 940);
+    if (light) ui.press("theme.toggle");
+    if (tab == "dsp") ui.press("nav.dsp");
+    else if (tab == "automix") ui.press("nav.automix");
+    else if (tab == "master") ui.press("nav.master");
+    else if (tab == "system") ui.press("nav.system");
     const int frames = static_cast<int>(seconds * 60.0);
     for (int i = 0; i < frames; ++i) { ui.tick(); usleep(16667); }
     ui.tick();

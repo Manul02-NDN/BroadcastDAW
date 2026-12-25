@@ -2,8 +2,6 @@
  * BroadcastDAW — Windows shell: Win32 window, Direct2D (HwndRenderTarget) + DirectWrite (ui::Canvas), per-monitor DPI
  * aware, 60 FPS redraw from a high-resolution timer thread posting WM_APP (the UI thread does all drawing), the shell's
  * IFileOpenDialog (FOS_PICKFOLDERS) as the folder chooser. Own code on Windows system libraries only.
- * --snapshot <file.bmp> [seconds] [--clips DIR] [--shm-name NAME] [--patch N]: renders the window into a 32-bit BMP
- * through an offscreen D2D DC render target (documentation / CI).
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -12,6 +10,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <windowsx.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <shellscalingapi.h>
@@ -19,6 +18,7 @@
 
 #include "ui/daw_ui.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -75,6 +75,17 @@ std::string choose_folder(HWND owner, const char *title) {
     return out;
 }
 
+void set_win_dark_titlebar(HWND hwnd, bool dark) {
+    if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
+        using SetAttr = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+        if (auto f = reinterpret_cast<SetAttr>(reinterpret_cast<void *>(GetProcAddress(dwm, "DwmSetWindowAttribute")))) {
+            const BOOL on = dark ? TRUE : FALSE;
+            f(hwnd, 20, &on, sizeof(on));
+        }
+        FreeLibrary(dwm);
+    }
+}
+
 class D2dCanvas final : public Canvas {
 public:
     ID2D1RenderTarget *rt = nullptr;
@@ -83,9 +94,9 @@ public:
 
     bool init_text(IDWriteFactory *dw) {
         const struct { const wchar_t *face; float size; DWRITE_FONT_WEIGHT w; } spec[5] = {
-            { L"Segoe UI", 10.5f, DWRITE_FONT_WEIGHT_NORMAL },  { L"Segoe UI", 12.0f, DWRITE_FONT_WEIGHT_NORMAL },
+            { L"Segoe UI", 10.0f, DWRITE_FONT_WEIGHT_NORMAL },  { L"Segoe UI", 12.0f, DWRITE_FONT_WEIGHT_NORMAL },
             { L"Segoe UI", 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD }, { L"Consolas", 18.0f, DWRITE_FONT_WEIGHT_NORMAL },
-            { L"Consolas", 11.0f, DWRITE_FONT_WEIGHT_NORMAL } };
+            { L"Consolas", 10.5f, DWRITE_FONT_WEIGHT_NORMAL } };
         for (int i = 0; i < 5; ++i) {
             if (FAILED(dw->CreateTextFormat(spec[i].face, nullptr, spec[i].w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, spec[i].size, L"en-us", &fmt[i])))
                 return false;
@@ -102,21 +113,47 @@ public:
     }
     void release_text() { for (auto &f : fmt) safe_release(f); }
 
+    void set_scale(float s) override {
+        if (rt == nullptr) return;
+        const float sc = s > 0.1f ? s : 1.0f;
+        rt->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc));
+    }
+    void push_clip(const Rect &r) override {
+        if (rt != nullptr) rt->PushAxisAlignedClip(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    }
+    void pop_clip() override {
+        if (rt != nullptr) rt->PopAxisAlignedClip();
+    }
     void color(Color c) { brush->SetColor(D2D1::ColorF(c.r, c.g, c.b, c.a)); }
     void fill(const Rect &r, Color c) override {
+        if (r.w <= 0.0f || r.h <= 0.0f || c.a <= 0.0f) return;
         color(c);
         rt->FillRectangle(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), brush);
     }
     void stroke(const Rect &r, Color c, float w) override {
+        if (r.w <= 1.0f || r.h <= 1.0f || c.a <= 0.0f) return;
         color(c);
         rt->DrawRectangle(D2D1::RectF(r.x + 0.5f, r.y + 0.5f, r.x + r.w - 0.5f, r.y + r.h - 0.5f), brush, w);
     }
+    void fill_rounded(const Rect &r, float radius, Color c) override {
+        if (r.w <= 0.0f || r.h <= 0.0f || c.a <= 0.0f) return;
+        const float rad = std::clamp(radius, 0.0f, std::min(r.w, r.h) * 0.5f);
+        color(c);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), rad, rad), brush);
+    }
+    void stroke_rounded(const Rect &r, float radius, Color c, float w) override {
+        if (r.w <= 1.0f || r.h <= 1.0f || c.a <= 0.0f) return;
+        const float rad = std::clamp(radius, 0.0f, std::min(r.w - 1.0f, r.h - 1.0f) * 0.5f);
+        color(c);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.x + 0.5f, r.y + 0.5f, r.x + r.w - 0.5f, r.y + r.h - 0.5f), rad, rad), brush, w);
+    }
     void line(float x0, float y0, float x1, float y1, Color c, float w) override {
+        if (c.a <= 0.0f) return;
         color(c);
         rt->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), brush, w);
     }
     void text(const Rect &r, const std::string &s, Font f, Color c, Align a) override {
-        if (s.empty()) return;
+        if (s.empty() || r.w <= 2.0f || c.a <= 0.0f) return;
         IDWriteTextFormat *tf = fmt[static_cast<int>(f)];
         tf->SetTextAlignment(a == Align::Center ? DWRITE_TEXT_ALIGNMENT_CENTER : (a == Align::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING));
         const std::wstring w = widen(s);
@@ -135,6 +172,8 @@ struct App {
     std::unique_ptr<Engine> engine;
     std::unique_ptr<DawUi> ui;
     float dpi = 96.0f;
+    bool last_dark = true;
+    bool dragging = false;
     std::atomic<bool> quit{ false };
     std::thread ticker;
 
@@ -155,6 +194,12 @@ struct App {
         safe_release(rt);
         canvas.rt = nullptr;
     }
+    void sync_theme() {
+        if (ui && ui->dark_theme() != last_dark) {
+            last_dark = ui->dark_theme();
+            set_win_dark_titlebar(hwnd, last_dark);
+        }
+    }
     void paint() {
         if (!make_target()) return;
         rt->BeginDraw();
@@ -166,7 +211,7 @@ struct App {
         if (rt != nullptr) rt->Resize(D2D1::SizeU(w, h));
         ui->layout(static_cast<float>(w) * 96.0f / dpi, static_cast<float>(h) * 96.0f / dpi);
     }
-    float dip(LPARAM v) const { return static_cast<float>(static_cast<short>(v)) * 96.0f / dpi; }
+    float dip(int v) const { return static_cast<float>(v) * 96.0f / dpi; }
 };
 App *g_app = nullptr;
 
@@ -174,7 +219,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     App *a = g_app;
     switch (m) {
     case WM_APP:
-        if (a != nullptr && a->ui) { a->ui->tick(); InvalidateRect(h, nullptr, FALSE); }
+        if (a != nullptr && a->ui) { a->ui->tick(); a->sync_theme(); InvalidateRect(h, nullptr, FALSE); }
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
@@ -199,14 +244,68 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: {
         auto *mm = reinterpret_cast<MINMAXINFO *>(lp);
         const float s = a != nullptr ? a->dpi / 96.0f : 1.0f;
-        mm->ptMinTrackSize.x = static_cast<LONG>(1600 * s);
-        mm->ptMinTrackSize.y = static_cast<LONG>(900 * s);
+        mm->ptMinTrackSize.x = static_cast<LONG>(900 * s);
+        mm->ptMinTrackSize.y = static_cast<LONG>(620 * s);
         return 0;
     }
     case WM_LBUTTONDOWN:
-        if (a != nullptr && a->ui) { a->ui->click(a->dip(LOWORD(lp)), a->dip(HIWORD(lp))); InvalidateRect(h, nullptr, FALSE); }
+        if (a != nullptr && a->ui) {
+            a->dragging = true;
+            SetCapture(h);
+            a->ui->pointer_down(a->dip(GET_X_LPARAM(lp)), a->dip(GET_Y_LPARAM(lp)), 1);
+            a->sync_theme();
+            InvalidateRect(h, nullptr, FALSE);
+        }
         SetFocus(h);
         return 0;
+    case WM_LBUTTONDBLCLK:
+        if (a != nullptr && a->ui) {
+            a->ui->pointer_down(a->dip(GET_X_LPARAM(lp)), a->dip(GET_Y_LPARAM(lp)), 2);
+            a->sync_theme();
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+        if (a != nullptr && a->ui) {
+            a->ui->pointer_move(a->dip(GET_X_LPARAM(lp)), a->dip(GET_Y_LPARAM(lp)), a->dragging && ((wp & MK_LBUTTON) != 0));
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONUP:
+        if (a != nullptr && a->ui) {
+            a->dragging = false;
+            ReleaseCapture();
+            a->ui->pointer_up(a->dip(GET_X_LPARAM(lp)), a->dip(GET_Y_LPARAM(lp)));
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_MOUSEWHEEL:
+        if (a != nullptr && a->ui) {
+            POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            ScreenToClient(h, &pt);
+            const float dy = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / 3.0f;
+            a->ui->scroll(a->dip(pt.x), a->dip(pt.y), 0.0f, dy);
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_MOUSEHWHEEL:
+        if (a != nullptr && a->ui) {
+            POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+            ScreenToClient(h, &pt);
+            const float dx = -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / 3.0f;
+            a->ui->scroll(a->dip(pt.x), a->dip(pt.y), dx, 0.0f);
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if (a != nullptr && a->ui && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            char ch = 0;
+            if (wp == '0' || wp == VK_NUMPAD0) ch = '0';
+            else if (wp == VK_OEM_PLUS || wp == VK_ADD) ch = '+';
+            else if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) ch = '-';
+            if (ch != 0 && a->ui->key_shortcut(ch, true)) { InvalidateRect(h, nullptr, FALSE); return 0; }
+        }
+        break;
     case WM_CHAR:
         if (a != nullptr && a->ui) {
             const wchar_t ch = static_cast<wchar_t>(wp);
@@ -218,7 +317,6 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_CLOSE:
-        /* ON AIR: the window close is refused until ON AIR is released */
         if (a != nullptr && a->ui && !a->ui->request_close()) { InvalidateRect(h, nullptr, FALSE); return 0; }
         DestroyWindow(h);
         return 0;
@@ -254,7 +352,8 @@ bool write_bmp(const char *path, const void *bgra, int w, int h) {
 }
 
 int snapshot(const char *path, double seconds, int argc, char **argv) {
-    Engine e;
+    auto ep = std::make_unique<Engine>();
+    Engine &e = *ep;
     DawUi ui(e);
     std::string clips;
     uint32_t patch = 0u;
@@ -340,6 +439,7 @@ int main(int argc, char **argv) {
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
@@ -349,18 +449,11 @@ int main(int argc, char **argv) {
     const UINT sys_dpi = GetDpiForSystem();
     app.dpi = static_cast<float>(sys_dpi);
     const int w = MulDiv(1600, static_cast<int>(sys_dpi), 96), h = MulDiv(940, static_cast<int>(sys_dpi), 96);
-    app.hwnd = CreateWindowExW(0, wc.lpszClassName, L"BroadcastDAW — CrossLink Direct", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
+    app.hwnd = CreateWindowExW(0, wc.lpszClassName, L"BroadcastDAW v4.3 — LanVid Studio", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
                                nullptr, nullptr, wc.hInstance, nullptr);
     if (app.hwnd == nullptr) return 1;
     app.dpi = static_cast<float>(GetDpiForWindow(app.hwnd));
-    /* dark title bar (DWMWA_USE_IMMERSIVE_DARK_MODE = 20), best effort without linking dwmapi */
-    if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
-        using SetAttr = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
-        if (auto f = reinterpret_cast<SetAttr>(reinterpret_cast<void *>(GetProcAddress(dwm, "DwmSetWindowAttribute")))) {
-            const BOOL on = TRUE;
-            f(app.hwnd, 20, &on, sizeof(on));
-        }
-    }
+    set_win_dark_titlebar(app.hwnd, app.ui->dark_theme());
     ShowWindow(app.hwnd, SW_SHOWDEFAULT);
     RECT rc;
     GetClientRect(app.hwnd, &rc);
@@ -382,8 +475,8 @@ int main(int argc, char **argv) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    app.quit.store(true);
-    app.ticker.join();
+    app.quit = true;
+    if (app.ticker.joinable()) app.ticker.join();
     app.engine->stop();
     app.engine->stop_node();
     app.drop_target();

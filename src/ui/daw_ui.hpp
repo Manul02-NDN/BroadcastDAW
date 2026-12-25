@@ -1,20 +1,22 @@
 /*
- * BroadcastDAW UI — platform-neutral core: control registry, layout, input and drawing through an abstract Canvas.
- * The macOS (Cocoa + CoreGraphics + CoreText) and Windows (Win32 + Direct2D + DirectWrite) shells only implement the
- * Canvas, a folder picker, and forward mouse / keyboard / 60 FPS timer / close events. Every control has an action
- * bound to the engine (or to the view: navigation, selection); test_daw_ui_all_controls_bound presses all of them in
- * every view through the same click path as a user and checks that each one changes the engine / view fingerprint.
+ * BroadcastDAW v4.3 UI — LanVid Studio platform-neutral core:
+ *   - Neutral graphite Dark / Light Studio theme (exact LanVid Monitor tokens) + UI Scale (75%..140%, 5% step).
+ *   - 54px Top Bar with 5 logical tabs: Mixer, Processing (DSP), Automix & FX, Master & Air, Record & Network.
+ *   - Modular Multi-Pane Console Grid (1, 1|1, 1+2, 2x2, Top/Bottom) with draggable splitters, continuous horizontal
+ *     scrolling, top-only header Drag & Drop between panes, UI Lock, and Panel Customizer.
+ *   - Unified Strip Anatomy (100% parity across Channels, Bus/Stems, DCA, VCA, Aux, FX Returns, N-1) with separate
+ *     VCA (visual fader offset + cyan ghost marker) vs DCA (engine gain scaling), Mute Groups (MG 1..4), clickable
+ *     routing/sends jump-highlight, per-strip Plugin Insert Rack, and Popup Modals with Fullscreen expansion.
  *
- * Broadcast HUD: ON AIR (with its timer; the lock that refuses destructive actions and the window close), Link Pill,
- * CUE ACTIVE + CLEAR CUE, LIVE / VIRTUAL SOUNDCHECK, RF64 black-box panel (pre-roll, MB/s, primary + mirror, overruns).
- * Views (DCA Spill navigation): Overview 256, channel banks 1-32 .. 225-256, DCA 1..16 spill, Stems 1..8,
- * Aux / IEM 1..16, Mix-Minus 1..8, Masters (PGM / Clean / Cue).
+ * Native shells (macOS Cocoa/CoreGraphics/CoreText and Windows Win32/Direct2D/DirectWrite) implement Canvas only.
+ * Zero third-party libraries; RT audio thread remains 100% lock-free / allocation-free.
  */
 #ifndef DAW_UI_HPP
 #define DAW_UI_HPP
 
 #include "engine/daw_engine.hpp"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -26,7 +28,9 @@ struct Rect {
     float x = 0, y = 0, w = 0, h = 0;
     bool contains(float px, float py) const { return px >= x && py >= y && px < x + w && py < y + h; }
 };
+
 struct Color { float r, g, b, a; };
+
 enum class Font : uint8_t { Small = 0, Normal = 1, Bold = 2, Big = 3, Mono = 4 };
 enum class Align : uint8_t { Left = 0, Center = 1, Right = 2 };
 
@@ -37,9 +41,16 @@ public:
     virtual void stroke(const Rect &r, Color c, float width = 1.0f) = 0;
     virtual void line(float x0, float y0, float x1, float y1, Color c, float width = 1.0f) = 0;
     virtual void text(const Rect &r, const std::string &s, Font f, Color c, Align a = Align::Left) = 0;
+
+    /* Modern LanVid Studio primitives with safe defaults for headless/test canvases */
+    virtual void fill_rounded(const Rect &r, float /*radius*/, Color c) { fill(r, c); }
+    virtual void stroke_rounded(const Rect &r, float /*radius*/, Color c, float width = 1.0f) { stroke(r, c, width); }
+    virtual void push_clip(const Rect & /*r*/) {}
+    virtual void pop_clip() {}
+    virtual void set_scale(float /*scale*/) {}
 };
 
-enum class Kind : uint8_t { Button, Toggle, Segment, Field };
+enum class Kind : uint8_t { Button, Toggle, Segment, Field, Primary, Chip, Danger, Slot };
 
 struct Control {
     std::string id;
@@ -48,12 +59,67 @@ struct Control {
     Rect rect;
     std::function<void()> action;
     std::function<bool()> active;
+    Color accent{ 0, 0, 0, 0 }; /* optional custom accent color (a > 0) */
+    float radius = 7.0f;
+    bool overlay = false;       /* true for popovers & modal dialogs (hit-tested first) */
+    Rect clip{ 0, 0, 0, 0 };    /* optional viewport clip rect (when clip.w > 0) */
 };
 
-enum class View : uint8_t { Overview = 0, Bank = 1, Dca = 2, Stems = 3, Aux = 4, MixMinus = 5, Masters = 6, Dsp = 7, Automix = 8, Mastering = 9 };
+/* 5 primary LanVid Studio sections */
+enum class View : uint8_t {
+    Mixer     = 0, /* Мікшер (modular multi-pane console) */
+    Dsp       = 1, /* Обробка (full-screen DSP inspector) */
+    Automix   = 2, /* Автомікс і FX (64-ch Automixer, Ducking, 4x Spatial FX) */
+    Mastering = 3, /* Мастер та Ефір (EBU R128, 4-band LR4, 4x TP Limiter, ChronoAnchor) */
+    System    = 4  /* Запис і Мережа (RF64 Poly-WAV, Pre-Roll, PolyMirror, CrossLink, SHM) */
+};
 
-constexpr uint32_t kBankSize = 32u;
-constexpr uint32_t kBanks = kMaxTracks / kBankSize;
+enum class GridLayout : uint8_t {
+    One       = 0, /* 1 Вікно */
+    TwoCol    = 1, /* 1 | 1 */
+    OnePlus2  = 2, /* 1 + 2 */
+    TwoByTwo  = 3, /* 2 x 2 */
+    TwoRow    = 4  /* Верх/Низ */
+};
+
+enum class StripType : uint8_t {
+    Channel  = 0,
+    Stem     = 1,
+    Dca      = 2,
+    Vca      = 3,
+    Aux      = 4,
+    Return   = 5,
+    MixMinus = 6
+};
+
+enum class StripWidth : uint8_t { Compact = 0, Normal = 1, Wide = 2 };
+
+enum class ModalKind : uint8_t {
+    None    = 0,
+    Dsp     = 1, /* 8-Band EQ / Input / Delay */
+    Clean   = 2, /* Speech Clean / De-Hum / Gate / De-Esser */
+    Comp    = 3, /* VCA / Opto Dynamics & Bus Glue */
+    Automix = 4, /* Automixer / Ducking / Spatial FX */
+    Master  = 5, /* EBU R128 / 4-Band Finalizer / ChronoAnchor A/V */
+    System  = 6  /* RF64 Recording & CrossLink Network */
+};
+
+enum class PopoverKind : uint8_t {
+    None       = 0,
+    Overflow   = 1, /* ••• menu */
+    AddStrip   = 2, /* + Додати menu */
+    Customizer = 3  /* Панелі customizer */
+};
+
+struct StripItem {
+    StripType type = StripType::Channel;
+    uint32_t index = 0u; /* track 0..255, stem 0..7, dca 0..15, vca 0..7, aux 0..15, ret 0..3, mm 0..7 */
+    uint8_t pane = 0u;   /* assigned grid pane 0..3 */
+    bool visible = true;
+};
+
+constexpr uint32_t kMaxVcas = 8u;
+constexpr uint32_t kMuteGroups = 4u;
 
 class DawUi {
 public:
@@ -61,86 +127,217 @@ public:
 
     void layout(float w, float h);
     void draw(Canvas &c);
-    void tick(); /* 60 FPS: status snapshot + meters (+ the routing flush) */
+    void tick(); /* 60 FPS: status snapshot + meters (+ routing flush) */
 
+    /* Input events (physical DIP coordinates; DawUi converts by ui_scale_ internally) */
     bool click(float x, float y);
+    bool pointer_down(float x, float y, int click_count = 1);
+    void pointer_move(float x, float y, bool dragging);
+    void pointer_up(float x, float y);
+    void scroll(float x, float y, float dx, float dy);
     void key_text(const std::string &utf8);
     void key_backspace();
     void key_enter();
     void key_escape();
-    /* the shell asks before closing the window: refused while ON AIR (a toast says why) */
+    bool key_shortcut(char ch, bool cmd_or_ctrl); /* Cmd/Ctrl + '+', '-', '0' */
+
+    /* The shell asks before closing the window: refused while ON AIR (a toast says why) */
     bool request_close();
 
-    /* the shell's native folder chooser (NSOpenPanel / IFileOpenDialog); returns "" when cancelled */
     void set_folder_picker(std::function<std::string(const char *title)> f) { pick_folder_ = std::move(f); }
-    /* opens CrossLink Studio (default: the engine's launcher); tests install a counter */
     void set_studio_opener(std::function<bool(std::string &)> f) { open_studio_ = std::move(f); }
-    /* the session the power / clock / rate controls start */
     SessionConfig &session() { return session_; }
 
     const std::vector<Control> &controls() const { return controls_; }
     bool press(const std::string &id);
-    /* everything a control can change; with_epochs = false drops the change counters (the bound-control test) */
     std::string fingerprint(bool with_epochs = true) const;
     const std::string &toast() const { return toast_; }
+
+    /* View & state accessors */
     View view() const { return view_; }
-    uint32_t bank() const { return bank_; }
-    uint32_t dca_view() const { return dca_sel_; }
+    bool dark_theme() const { return dark_theme_; }
+    float ui_scale() const { return ui_scale_; }
+    bool ui_locked() const { return ui_locked_; }
+    GridLayout grid_layout() const { return grid_layout_; }
+    ModalKind active_modal() const { return modal_; }
+    PopoverKind active_popover() const { return popover_; }
     uint32_t selected() const { return sel_; }
-    uint32_t aux_selected() const { return aux_sel_; }
     uint32_t eq_band_selected() const { return eq_band_; }
     bool dsp_bus_mode() const { return dsp_bus_mode_; }
     uint32_t dsp_bus_index() const { return dsp_bus_idx_; }
     bool mastering_clean_mode() const { return mast_clean_mode_; }
-    std::string pill_text() const;      /* the Link Pill's text as drawn */
+    std::string pill_text() const;
     uint32_t pill_state() const { return st_.link.engine_state; }
-    std::vector<uint32_t> visible_tracks() const; /* the channel strips of the current view */
+    std::vector<uint32_t> visible_tracks() const;
 
 private:
+    struct FaderZone {
+        Rect track_rect;
+        StripType type = StripType::Channel;
+        uint32_t index = 0u;
+        bool is_master = false;
+        uint32_t master_bus = 0u; /* kBusPgm / kBusClean / kBusCue */
+    };
+    struct DragHeaderZone {
+        Rect rect;
+        StripType type = StripType::Channel;
+        uint32_t index = 0u;
+        uint8_t pane = 0u;
+    };
+    struct SplitterZone {
+        Rect rect;
+        bool vertical = true; /* true = col_split_, false = row_split_ */
+    };
+
+    void init_default_strips();
     void build();
-    void add(const std::string &id, const std::string &label, Kind k, Rect r, std::function<void()> act, std::function<bool()> active = nullptr);
+    void add(const std::string &id, const std::string &label, Kind k, Rect r, std::function<void()> act,
+             std::function<bool()> active = nullptr, Color accent = { 0, 0, 0, 0 }, float radius = 7.0f, bool overlay = false,
+             Rect clip = { 0, 0, 0, 0 });
     void say(const std::string &s);
-    void restart(); /* applies session_ (power cycle when running) */
-    void set_view(View v, uint32_t arg = 0u);
-    void build_strip(uint32_t t, float x, float cw);
-    void build_bus_strip(uint32_t b, float x, float cw);
-    void build_dsp_inspector(float mx0, float mw);
-    void build_automix_matrix(float mx0, float mw);
-    void build_mastering_view(float mx0, float mw);
-    void draw_hud(Canvas &c);
-    void draw_overview(Canvas &c);
-    void draw_strips(Canvas &c);
-    void draw_buses(Canvas &c);
-    void draw_dsp_inspector(Canvas &c);
-    void draw_automix_matrix(Canvas &c);
-    void draw_mastering_view(Canvas &c);
-    void draw_side(Canvas &c);
+    void restart();
+    void set_view(View v);
+    void set_scale(float s);
+    void toggle_mute_group(uint32_t mg);
+    void set_vca_level(uint32_t vca, float db);
+    void set_channel_effective_fader(uint32_t t, float eff_db);
+    float channel_vca_offset(uint32_t t) const;
+    void jump_to_strip(StripType type, uint32_t index);
+    void add_new_strip(StripType type);
+    void remove_strip(StripType type, uint32_t index);
+    void compute_pane_rects(const Rect &grid_r, std::vector<Rect> &panes, std::vector<SplitterZone> &splitters) const;
+    float strip_px_width() const;
+    std::vector<size_t> pane_strip_indices(uint8_t pane) const;
+
+    /* Layout builders */
+    void build_topbar();
+    void build_mixer_view();
+    void build_mixer_subbar(float y);
+    void build_strip_controls(const StripItem &it, const Rect &sr, const Rect &clip_r);
+    void build_master_dock(const Rect &r);
+    void build_bottom_docks(const Rect &r);
+    void build_dsp_view(const Rect &r, bool modal_mode);
+    void build_automix_view(const Rect &r, bool modal_mode);
+    void build_mastering_view(const Rect &r, bool modal_mode);
+    void build_system_view(const Rect &r, bool modal_mode);
+    void build_popover();
+    void build_modal();
+
+    /* Renderers */
+    void draw_topbar(Canvas &c);
+    void draw_mixer_view(Canvas &c);
+    void draw_strip(Canvas &c, const StripItem &it, const Rect &sr);
+    void draw_master_dock(Canvas &c, const Rect &r);
+    void draw_bottom_docks(Canvas &c, const Rect &r);
+    void draw_dsp_view(Canvas &c, const Rect &r, bool modal_mode);
+    void draw_automix_view(Canvas &c, const Rect &r, bool modal_mode);
+    void draw_mastering_view(Canvas &c, const Rect &r, bool modal_mode);
+    void draw_system_view(Canvas &c, const Rect &r, bool modal_mode);
+    void draw_popover(Canvas &c);
+    void draw_modal(Canvas &c);
     void draw_control(Canvas &c, const Control &k);
-    std::vector<uint32_t> view_buses() const;
+    void draw_meter_bar(Canvas &c, const Rect &r, float lin, float peak_lin, bool vertical);
+
     uint32_t current_glue_bus() const;
+    std::string strip_title(const StripItem &it) const;
+    Color strip_type_color(StripType t) const;
+    bool strip_type_shown(StripType t) const;
 
     Engine &e_;
     SessionConfig session_;
     EngineStatus st_{};
-    RoutingPlan plan_{};     /* routing snapshot for drawing (refreshed per tick and per draw) */
+    RoutingPlan plan_{};
     std::vector<Control> controls_;
-    float w_ = 1600, h_ = 940;
-    View view_ = View::Bank;
-    uint32_t bank_ = 0u;     /* 8 banks of 32 channels */
-    uint32_t dca_sel_ = 0u;  /* DCA spilled in View::Dca */
-    uint32_t sel_ = 0u;      /* selected channel (detail panel & DSP Inspector) */
-    uint32_t aux_sel_ = 0u;  /* the Aux / IEM send shown on the channel strips */
-    uint32_t eq_band_ = 0u;  /* selected band (0..7) in Channel DSP Inspector */
-    bool dsp_bus_mode_ = false; /* false = Channel DSP, true = Stereo Bus Glue */
-    uint32_t dsp_bus_idx_ = 0u; /* 0 = PGM, 1 = Clean, 2..9 = Stems 1..8 */
-    bool mast_clean_mode_ = false; /* false = PGM Master, true = Clean Feed (M&E) */
+    std::vector<FaderZone> fader_zones_;
+    std::vector<DragHeaderZone> drag_zones_;
+    std::vector<Rect> pane_rects_;
+    std::vector<SplitterZone> splitters_;
+
+    /* Physical window size vs logical (scaled) size */
+    float phys_w_ = 1600.0f, phys_h_ = 940.0f;
+    float w_ = 1600.0f, h_ = 940.0f;
+    float ui_scale_ = 1.0f;
+    bool dark_theme_ = true;
+    bool ui_locked_ = false;
+
+    /* Navigation & overlays */
+    View view_ = View::Mixer;
+    ModalKind modal_ = ModalKind::None;
+    PopoverKind popover_ = PopoverKind::None;
+    Rect popover_rect_{};
+    Rect modal_rect_{};
+
+    /* Modular Console Grid & Panels */
+    GridLayout grid_layout_ = GridLayout::One;
+    float col_split_ = 0.58f;
+    float row_split_ = 0.52f;
+    std::array<float, 4> pane_scroll_{ 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<bool, 7> show_types_{ true, true, true, true, true, true, false }; /* Ch, Stem, DCA, VCA, Aux, Ret, N-1 */
+    bool panel_master_dock_ = true;
+    bool panel_dock_dsp_ = false;
+    bool panel_dock_r128_ = false;
+    bool panel_dock_fx_ = false;
+    bool panel_dock_rec_ = false;
+    bool strip_show_trim_ = false;
+    bool strip_show_routing_ = true;
+    bool strip_show_sends_ = true;
+    bool strip_show_plugins_ = true;
+    bool strip_show_gr_ = true;
+    bool strip_show_arm_ = true;
+    StripWidth strip_width_ = StripWidth::Normal;
+    uint8_t layout_preset_ = 1u; /* 0 = Minimal, 1 = Studio, 2 = Full */
+
+    /* Strip registry, VCA & Mute Group state */
+    std::vector<StripItem> strips_;
+    uint32_t active_ch_count_ = 20u;
+    uint32_t active_stem_count_ = 4u;
+    uint32_t active_dca_count_ = 2u;
+    uint32_t active_vca_count_ = 2u;
+    uint32_t active_aux_count_ = 3u;
+    uint32_t active_ret_count_ = 3u;
+    uint32_t active_mm_count_ = 2u;
+
+    std::array<float, kMaxTracks> ch_base_fader_{};
+    std::array<int8_t, kMaxTracks> ch_vca_group_{}; /* -1 = none, 0..7 = VCA 1..8 */
+    std::array<int8_t, kMaxTracks> ch_mg_group_{};  /* -1 = none, 0..3 = MG 1..4 */
+    std::array<bool, kMaxTracks> ch_user_mute_{};
+    std::array<float, kMaxVcas> vca_db_{};
+    std::array<bool, kMaxVcas> vca_mute_{};
+    std::array<bool, kMaxVcas> vca_solo_{};
+    std::array<bool, kMuteGroups> mg_active_{};
+
+    /* Selection & inspector state */
+    uint32_t sel_ = 0u;
+    uint32_t eq_band_ = 4u;
+    uint32_t amx_group_ = 0u;
+    bool dsp_bus_mode_ = false;
+    uint32_t dsp_bus_idx_ = 0u;
+    bool mast_clean_mode_ = false;
     Rect eq_graph_rect_{};
+    Rect mixer_stage_rect_{};
     dsp::ChannelDspSnapshot dsp_clip_{};
     uint64_t dsp_clip_gen_ = 0u;
+
+    /* Highlight feedback for clickable routing jumps */
+    StripType flash_type_ = StripType::Channel;
+    uint32_t flash_index_ = 0u;
+    int flash_ticks_ = 0;
+
+    /* Interactive drag / hover state */
+    float hover_x_ = -1.0f, hover_y_ = -1.0f;
+    enum class DragKind : uint8_t { None = 0, Fader = 1, Splitter = 2, Strip = 3 };
+    DragKind drag_kind_ = DragKind::None;
+    FaderZone drag_fader_{};
+    bool drag_split_vertical_ = true;
+    StripType drag_strip_type_ = StripType::Channel;
+    uint32_t drag_strip_idx_ = 0u;
+    uint8_t drag_strip_src_pane_ = 0u;
+    int8_t drag_hover_pane_ = -1;
+
+    /* Text input, devices, callbacks, telemetry */
     std::string focus_, peer_text_;
-    int node_mode_ = 0;      /* 0 tx, 1 rx, 2 duplex */
+    int node_mode_ = 0;
     std::vector<io::DeviceInfo> devices_;
-    size_t device_idx_ = 0u;
     std::function<std::string(const char *)> pick_folder_;
     std::function<bool(std::string &)> open_studio_;
     uint32_t studio_opens_ = 0u;
@@ -148,8 +345,12 @@ private:
     int toast_ticks_ = 0;
     uint64_t view_epoch_ = 0u;
     uint32_t close_refusals_ = 0u;
+
+    /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};
+    float peaks_[kMaxTracks] = {};
     float bus_m_[kBusCount][2] = {};
+    float bus_pk_[kBusCount][2] = {};
     float master_m_[2] = {};
 };
 
