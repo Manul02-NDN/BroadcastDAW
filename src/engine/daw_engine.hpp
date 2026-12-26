@@ -44,6 +44,7 @@
 #include "dsp/spatial_fx.hpp"
 #include "control/surface_hub.hpp"
 #include "cfx/cfx_host.hpp"
+#include "iem_server.hpp"
 #include "engine/bus_graph.hpp"
 #include "engine/console_cluster.hpp"
 #include "engine/cue_player.hpp"
@@ -582,6 +583,9 @@ private:
     /* v5.1.0 ChronoFX v1.1 (.cfx) Host Sandbox & Zero-Copy Cross-Track Bus */
     cfx::CfxHost                   cfx_host_;
 
+    /* v6.4.0 Integrated Sovereign ChronoIEM v2.3.0 (CMON2 < 5 ms Wi-Fi Stage IEM) */
+    chrono::iem::ChronoIemServer   iem_srv_{48000u, 24u};
+
 public:
     graph::BroadcastBusGraph       &bus_graph() noexcept { return bus_graph_; }
     dsp::FixedFxArena              &fx_arena() noexcept { return fx_arena_; }
@@ -605,6 +609,8 @@ public:
     const control::SurfaceHub      &surface_hub() const noexcept { return surface_hub_; }
     cfx::CfxHost                   &cfx_host() noexcept { return cfx_host_; }
     const cfx::CfxHost             &cfx_host() const noexcept { return cfx_host_; }
+    chrono::iem::ChronoIemServer   &iem_server() noexcept { return iem_srv_; }
+    const chrono::iem::ChronoIemServer &iem_server() const noexcept { return iem_srv_; }
     show::ShowContext               show_context() noexcept {
         return { &bus_graph_, &fx_arena_, ch_chain_fx_, &solo_mon_, &tb_matrix_, &afv_engine_, &cue_player_, &snapshots_, &actions_ };
     }

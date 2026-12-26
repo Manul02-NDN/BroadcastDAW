@@ -15,6 +15,7 @@
 #define DAW_UI_HPP
 
 #include "engine/daw_engine.hpp"
+#include "iem_qrcode.hpp"
 #include "lanvid/suite_auto_updater.hpp"
 
 #include <array>
@@ -78,7 +79,8 @@ enum class View : uint8_t {
     Automix   = 2, /* Автомікс і FX (64-ch Automixer, Ducking, 4x Spatial FX) */
     Mastering = 3, /* Мастер та Ефір (EBU R128, 4-band LR4, 4x TP Limiter, ChronoAnchor) */
     System    = 4, /* Запис і Мережа (RF64 Poly-WAV, Pre-Roll, PolyMirror, CrossLink, SHM) */
-    Arrange   = 5  /* NLE / Монтаж (Clip Timeline, Automation Lanes, Offline Bounce & Stems) */
+    Arrange   = 5, /* NLE / Монтаж (Clip Timeline, Automation Lanes, Offline Bounce & Stems) */
+    MobileIem = 6  /* Мобільний IEM (Wi-Fi < 5 ms CMON2, QR Pairing, 16-Bus Matrix) */
 };
 
 enum class GridLayout : uint8_t {
@@ -234,6 +236,7 @@ private:
     void build_mastering_view(const Rect &r, bool modal_mode);
     void build_system_view(const Rect &r, bool modal_mode);
     void build_arrange_view(const Rect &body);
+    void build_mobile_iem_view(const Rect &body);
     void build_popover();
     void build_modal();
 
@@ -247,6 +250,7 @@ private:
     void draw_automix_view(Canvas &c, const Rect &r, bool modal_mode);
     void draw_mastering_view(Canvas &c, const Rect &r, bool modal_mode);
     void draw_system_view(Canvas &c, const Rect &r, bool modal_mode);
+    void draw_mobile_iem_view(Canvas &c, const Rect &r);
     void draw_popover(Canvas &c);
     void draw_modal(Canvas &c);
     void draw_control(Canvas &c, const Control &k);
@@ -427,6 +431,16 @@ private:
 
     /* v6.1.0 Phase A: CTRP1 (:50216) Server Transport Lock & .mid Setlist Sync */
     bool     ctrp_transport_lock_ = false;
+
+    /* v6.4.0 Integrated Mobile IEM (ChronoIEM CMON2 < 5 ms) UI state */
+    uint8_t  iem_selected_bus_ = 0u;
+    bool     iem_turbo_mode_   = true;
+    bool     iem_talk_all_     = false;
+    uint16_t iem_talk_mask_    = 0u;
+    uint32_t iem_chirp_clicks_ = 0u;
+    Rect     iem_qr_rect_{};
+    chrono::iem::QrMatrix iem_qr_matrix_{};
+    std::string iem_qr_uri_;
 
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};

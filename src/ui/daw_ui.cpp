@@ -558,6 +558,7 @@ void DawUi::build() {
     case View::Mastering: build_mastering_view(body, false); break;
     case View::System:    build_system_view(body, false); break;
     case View::Arrange:   build_arrange_view(body); break;
+    case View::MobileIem: build_mobile_iem_view(body); break;
     }
 
     if (popover_ != PopoverKind::None) build_popover();
@@ -568,15 +569,16 @@ void DawUi::build_topbar() {
     const Palette &P = palette(dark_theme_);
     const bool compact = (w_ <= 1280.0f);
 
-    /* Center 6-tab segmented capsule */
+    /* Center 7-tab segmented capsule */
     struct NavItem { const char *id; const char *lbl; View v; float w; };
-    const NavItem navs[6] = {
-        { "nav.mixer",   "Мікшер",          View::Mixer,     compact ? 62.0f : 74.0f },
-        { "nav.dsp",     "Обробка",         View::Dsp,       compact ? 66.0f : 78.0f },
-        { "nav.automix", "Автомікс і FX",   View::Automix,   compact ? 86.0f : 102.0f },
-        { "nav.master",  "Мастер та Ефір",  View::Mastering, compact ? 92.0f : 110.0f },
-        { "nav.system",  "Запис і Мережа",  View::System,    compact ? 94.0f : 112.0f },
-        { "nav.arrange", "Монтаж NLE",      View::Arrange,   compact ? 78.0f : 92.0f },
+    const NavItem navs[7] = {
+        { "nav.mixer",   "Мікшер",          View::Mixer,     compact ? 56.0f : 68.0f },
+        { "nav.dsp",     "Обробка",         View::Dsp,       compact ? 60.0f : 72.0f },
+        { "nav.automix", "Автомікс і FX",   View::Automix,   compact ? 78.0f : 94.0f },
+        { "nav.master",  "Мастер та Ефір",  View::Mastering, compact ? 84.0f : 102.0f },
+        { "nav.system",  "Запис і Мережа",  View::System,    compact ? 86.0f : 104.0f },
+        { "nav.arrange", "Монтаж NLE",      View::Arrange,   compact ? 70.0f : 84.0f },
+        { "nav.iem",     "Мобільний IEM",   View::MobileIem, compact ? 76.0f : 92.0f },
     };
     float nav_tot = 6.0f;
     for (const auto &ni : navs) nav_tot += ni.w + 2.0f;
@@ -2080,6 +2082,119 @@ void DawUi::build_popover() {
     }
 }
 
+void DawUi::build_mobile_iem_view(const Rect &body) {
+    const Palette &P = palette(dark_theme_);
+    auto &srv = e_.iem_server();
+
+    /* Refresh scannable MIT QR code for selected musician bus */
+    const auto &sel_pr = srv.peer(iem_selected_bus_);
+    char hex[33]{};
+    for (int i = 0; i < 16; ++i) std::snprintf(hex + i * 2, 3, "%02x", sel_pr.key[i]);
+    iem_qr_uri_ = "chronoiem://127.0.0.1:50220?ctrl=50221&bus=" +
+                  std::to_string(iem_selected_bus_ + 1u) + "&key=" + hex +
+                  (iem_turbo_mode_ ? "&profile=turbo5" : "&profile=stage8");
+    iem_qr_matrix_ = chrono::iem::QrEncoder::encode_utf8(iem_qr_uri_);
+
+    const float pad = 8.0f;
+    const float bar_h = 32.0f;
+    float bx = body.x + pad;
+    const float by = body.y + pad;
+
+    add("iem.profile", iem_turbo_mode_ ? "Turbo 0.5 ms (<5 ms)" : "Stage 1.0 ms", Kind::Toggle,
+        { bx, by, 148.0f, bar_h },
+        [this] { iem_turbo_mode_ = !iem_turbo_mode_; e_.iem_server().set_twin_tail_enabled(iem_turbo_mode_); ++view_epoch_; build(); },
+        [this] { return iem_turbo_mode_; }, P.blue, 7.0f);
+    bx += 156.0f;
+
+    add("iem.talk.all", "TALKBACK TO IEM (-12 dB)", Kind::Danger,
+        { bx, by, 186.0f, bar_h },
+        [this] {
+            iem_talk_all_ = !iem_talk_all_;
+            e_.iem_server().set_talkback(iem_talk_all_ ? 0xFFFFu : iem_talk_mask_, iem_talk_all_ || (iem_talk_mask_ != 0u));
+            ++view_epoch_; build();
+        },
+        [this] { return iem_talk_all_; }, P.red, 7.0f);
+    bx += 194.0f;
+
+    add("iem.chirp", "Chirp Latency Probe", Kind::Button,
+        { bx, by, 148.0f, bar_h },
+        [this] { ++iem_chirp_clicks_; say("Chirp Latency Probe armed (1..12 kHz)"); },
+        nullptr, { 0, 0, 0, 0 }, 7.0f);
+
+    /* Right QR Pairing & Personal DSP Inspector */
+    const float insp_w = 264.0f;
+    const float insp_x = body.x + body.w - insp_w - pad;
+    const float grid_y = by + bar_h + 10.0f;
+    const float grid_h = body.h - (bar_h + pad * 2.0f + 10.0f);
+
+    iem_qr_rect_ = { insp_x + 22.0f, grid_y + 10.0f, 220.0f, 220.0f };
+    add("iem.insp.moreme", "+3 dB More Me (Bus " + std::to_string(iem_selected_bus_ + 1u) + ")", Kind::Button,
+        { insp_x + 10.0f, grid_y + 242.0f, insp_w - 20.0f, 30.0f },
+        [this] {
+            Cmon2MoreMePayload mm{};
+            mm.my_channel_id = iem_selected_bus_;
+            mm.more_me_db = 3.0f;
+            mm.band_backing_db = -6.0f;
+            e_.iem_server().set_more_me(iem_selected_bus_, mm);
+            say("Applied +3 dB More Me to IEM Bus " + std::to_string(iem_selected_bus_ + 1u));
+        }, nullptr, P.blue, 7.0f);
+
+    add("iem.insp.guard", "Hearing Guard -1 dBFS", Kind::Toggle,
+        { insp_x + 10.0f, grid_y + 280.0f, insp_w - 20.0f, 30.0f },
+        [this] {
+            auto cfg = e_.iem_server().bus_dsp(iem_selected_bus_).cfg;
+            cfg.limiter_ceiling_db = (cfg.limiter_ceiling_db < -3.0f) ? -1.0f : -6.0f;
+            e_.iem_server().set_personal_dsp(iem_selected_bus_, cfg);
+            ++view_epoch_; build();
+        },
+        [this] { return e_.iem_server().bus_dsp(iem_selected_bus_).cfg.limiter_ceiling_db >= -3.0f; },
+        P.green, 7.0f);
+
+    /* Left 4x4 Grid of 16 Musician Wi-Fi IEM Cards */
+    const float grid_w = insp_x - (body.x + pad) - pad;
+    const float cw = std::floor((grid_w - 24.0f) / 4.0f);
+    const float ch = std::floor((grid_h - 24.0f) / 4.0f);
+    for (uint32_t b = 0u; b < CMON2_MAX_BUSES; ++b) {
+        const uint32_t col = b & 3u, row = b >> 2;
+        const float cx = body.x + pad + static_cast<float>(col) * (cw + 8.0f);
+        const float cy = grid_y + static_cast<float>(row) * (ch + 8.0f);
+        const auto &pr = srv.peer(static_cast<uint8_t>(b));
+        const std::string lbl = "IEM " + std::to_string(b + 1u) +
+                                (pr.bluetooth_warn ? " [BT WARN]" : " [MMAP-EX 4.0ms]");
+        add("iem.bus." + std::to_string(b) + ".sel", lbl, Kind::Button,
+            { cx, cy, cw, std::max(28.0f, ch - 32.0f) },
+            [this, b] { iem_selected_bus_ = static_cast<uint8_t>(b); ++view_epoch_; build(); },
+            [this, b] { return iem_selected_bus_ == b; },
+            pr.bluetooth_warn ? P.red : P.blue, 7.0f);
+        add("iem.bus." + std::to_string(b) + ".talk", "TALK", Kind::Toggle,
+            { cx, cy + std::max(30.0f, ch - 28.0f), cw, 26.0f },
+            [this, b] {
+                iem_talk_mask_ ^= static_cast<uint16_t>(1u << b);
+                e_.iem_server().set_talkback(iem_talk_all_ ? 0xFFFFu : iem_talk_mask_,
+                                             iem_talk_all_ || (iem_talk_mask_ != 0u));
+                ++view_epoch_; build();
+            },
+            [this, b] { return iem_talk_all_ || ((iem_talk_mask_ & (1u << b)) != 0u); },
+            P.red, 6.0f);
+    }
+}
+
+void DawUi::draw_mobile_iem_view(Canvas &c, const Rect &r) {
+    (void)r;
+    if (iem_qr_matrix_.size <= 0 || iem_qr_rect_.w <= 0.0f) return;
+    c.fill_rounded(iem_qr_rect_, 8.0f, { 1.0f, 1.0f, 1.0f, 1.0f });
+    const float quiet = 8.0f;
+    const float mod_px = (iem_qr_rect_.w - quiet * 2.0f) / static_cast<float>(iem_qr_matrix_.size);
+    for (int y = 0; y < iem_qr_matrix_.size; ++y) {
+        for (int x = 0; x < iem_qr_matrix_.size; ++x) {
+            if (iem_qr_matrix_.at(x, y)) {
+                c.fill({ iem_qr_rect_.x + quiet + x * mod_px, iem_qr_rect_.y + quiet + y * mod_px, mod_px, mod_px },
+                       { 0.0f, 0.0f, 0.0f, 1.0f });
+            }
+        }
+    }
+}
+
 void DawUi::build_modal() {
     const float mw = (w_ <= 640.0f) ? (w_ - 16.0f) : std::min(960.0f, w_ - 80.0f);
     const float mh = std::min(560.0f, h_ - 90.0f);
@@ -2128,6 +2243,7 @@ void DawUi::draw(Canvas &c) {
     case View::Mastering: draw_mastering_view(c, body, false); break;
     case View::System:    draw_system_view(c, body, false); break;
     case View::Arrange:   break;
+    case View::MobileIem: draw_mobile_iem_view(c, body); break;
     }
 
     /* Draw non-overlay controls */

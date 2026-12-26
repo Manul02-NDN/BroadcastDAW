@@ -25,7 +25,7 @@ if (-not $dumpbin) {
     $cand = Get-ChildItem -Path (Join-Path $vs 'VC\Tools\MSVC') -Recurse -Filter dumpbin.exe | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1
     $dumpbin = $cand.FullName
 } else { $dumpbin = $dumpbin.Source }
-$allowed = '^(KERNEL32|USER32|GDI32|ADVAPI32|SHELL32|SHLWAPI|OLE32|OLEAUT32|SHCORE|AVRT|PSAPI|WINMM|D2D1|DWRITE|COMDLG32|WS2_32|IPHLPAPI|MSVCP140(_[0-9A-Z]+)?|VCRUNTIME140(_1)?|api-ms-win-[a-z0-9-]+|ucrtbase)\.dll$'
+$allowed = '^(KERNEL32|USER32|GDI32|ADVAPI32|SHELL32|SHLWAPI|OLE32|OLEAUT32|SHCORE|AVRT|PSAPI|WINMM|D2D1|DWRITE|COMDLG32|WS2_32|QWAVE|IPHLPAPI|MSVCP140(_[0-9A-Z]+)?|VCRUNTIME140(_1)?|api-ms-win-[a-z0-9-]+|ucrtbase)\.dll$'
 $bins = Get-ChildItem -Path $Build -Recurse -File -Include broadcastdaw_cli.exe, daw_testwav.exe, daw_av_probe.exe, BroadcastDAW.exe, test_*.exe
 if ($bins.Count -eq 0) { Write-Output "FAIL no binaries in $Build"; $fail = 1 }
 foreach ($b in $bins) {

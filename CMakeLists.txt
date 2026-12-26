@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 6.3.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 6.4.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -65,18 +65,19 @@ add_library(daw_engine STATIC
     src/ui/cfx_widgets.cpp
     src/ui/cfx_ui_shell.cpp
     src/ui/daw_ui.cpp
+    src/iem/iem_server.cpp
 )
 if(APPLE)
     target_sources(daw_engine PRIVATE src/io/audio_device_mac.cpp)
     target_link_libraries(daw_engine PUBLIC "-framework CoreAudio" "-framework CoreFoundation")
 elseif(WIN32)
     target_sources(daw_engine PRIVATE src/io/audio_device_win.cpp)
-    target_link_libraries(daw_engine PUBLIC ole32 avrt psapi winmm ws2_32)
+    target_link_libraries(daw_engine PUBLIC ole32 avrt psapi winmm ws2_32 qwave)
 else()
     target_sources(daw_engine PRIVATE src/io/audio_device_linux.cpp)
     target_link_libraries(daw_engine PUBLIC ${CMAKE_DL_LIBS})
 endif()
-target_include_directories(daw_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(daw_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/src/iem)
 set_target_properties(daw_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(daw_engine PRIVATE ${DAW_WARN})
 find_package(Threads REQUIRED)
