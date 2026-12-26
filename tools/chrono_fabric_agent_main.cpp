@@ -45,20 +45,28 @@ int main(int argc, char **argv) {
         WSADATA wsa{};
         (void)WSAStartup(MAKEWORD(2, 2), &wsa);
         SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (s == INVALID_SOCKET) return 1;
         DWORD tv = 500;
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&tv), sizeof(tv));
+        (void)setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&tv), sizeof(tv));
 #else
         int s = ::socket(AF_INET, SOCK_DGRAM, 0);
-        timeval tv{ 0, 500000 };
-        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        if (s < 0) return 1;
+        struct timeval tv{};
+        tv.tv_sec = 0;
+        tv.tv_usec = 500000;
+#if defined(__APPLE__) && defined(SO_NOSIGPIPE)
+        int nosig = 1;
+        (void)::setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &nosig, sizeof(nosig));
+#endif
+        (void)::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
         struct sockaddr_in dst{};
         dst.sin_family = AF_INET;
         dst.sin_port = htons(chrono::fabric2::kCfab2TrunkPort);
-        ::inet_pton(AF_INET, loopback_ip.c_str(), &dst.sin_addr);
+        (void)::inet_pton(AF_INET, loopback_ip.c_str(), &dst.sin_addr);
 
         float tx_blk[64]{}, rx_blk[128]{};
-        uint8_t tx_pkt[512]{}, rx_pkt[512]{};
+        alignas(4) uint8_t tx_pkt[512]{}, rx_pkt[512]{};
         double rms_acc = 0.0;
         uint64_t rms_cnt = 0u;
         int rx_ok = 0;

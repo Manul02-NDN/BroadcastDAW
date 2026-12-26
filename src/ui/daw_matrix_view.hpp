@@ -44,6 +44,9 @@ public:
     void set_dark_theme(bool d) noexcept { dark_theme_ = d; }
     void set_lang_ua(bool ua) noexcept { lang_ua_ = ua; }
     void set_ui_scale(float s) noexcept { ui_scale_ = s; }
+    float ui_scale() const noexcept { return ui_scale_; }
+    bool context_menu_open() const noexcept { return ctx_menu_open_; }
+    const Rect &context_menu_rect() const noexcept { return ctx_menu_rect_; }
     void set_src_filter(const std::string &q) { src_filter_ = q; rebuild_axes(); }
     void set_dst_filter(const std::string &q) { dst_filter_ = q; rebuild_axes(); }
     void set_active_only(bool on) { active_only_ = on; rebuild_axes(); }

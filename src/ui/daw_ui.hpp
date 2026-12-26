@@ -425,7 +425,6 @@ private:
     FaderZone drag_fader_{};
     PanZone drag_pan_{};
     uint8_t drag_scroll_pane_ = 0u;
-    float drag_scroll_offset_ = 0.0f;
     bool drag_split_vertical_ = true;
     StripType drag_strip_type_ = StripType::Channel;
     uint32_t drag_strip_idx_ = 0u;

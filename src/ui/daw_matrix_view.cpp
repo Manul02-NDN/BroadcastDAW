@@ -354,6 +354,13 @@ void DawMatrixView::draw(Canvas &c) {
     /* 7. Bottom Status Formula Bar */
     const Rect sb{ bounds_.x + 6.0f, bounds_.y + bounds_.h - 22.0f, bounds_.w - 12.0f, 20.0f };
     c.text(sb, status_formula_, Font::Mono, txt_sec, Align::Left);
+
+    if (ctx_menu_open_ && ctx_menu_rect_.w > 0.0f) {
+        c.fill_rounded(ctx_menu_rect_, 6.0f, bg_card);
+        c.stroke_rounded(ctx_menu_rect_, 6.0f, c_blue, 1.0f);
+        c.text({ ctx_menu_rect_.x + 8.0f, ctx_menu_rect_.y + 6.0f, ctx_menu_rect_.w - 16.0f, 20.0f },
+               "0.0 dB Unity / Mute / Phase", Font::Small, txt, Align::Left);
+    }
 }
 
 bool DawMatrixView::cell_at(float x, float y, int &row_idx, int &col_idx) const noexcept {
@@ -395,6 +402,7 @@ void DawMatrixView::scroll_to_norm(float nx01, float ny01) {
 
 bool DawMatrixView::pointer_down(float x, float y, int click_count, bool shift, bool right_btn) {
     (void)shift;
+    if (!right_btn) ctx_menu_open_ = false;
     for (const auto &ctrl : controls_) {
         if (ctrl.rect.contains(x, y)) return press(ctrl.id);
     }

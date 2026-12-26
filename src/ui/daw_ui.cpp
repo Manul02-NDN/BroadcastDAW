@@ -108,11 +108,6 @@ std::string hms(double s) {
     std::snprintf(b, sizeof(b), "%02ld:%02ld:%02ld", t / 3600L, (t / 60L) % 60L, t % 60L);
     return b;
 }
-std::string dbfs_str(float lin) {
-    if (lin >= 0.999f) return "CLIP";
-    if (lin < 1e-6f) return "-∞";
-    return f1("%.1f", 20.0 * std::log10(static_cast<double>(lin)));
-}
 float db_to_fader_norm(float db) {
     if (db <= -60.0f) return 0.0f;
     if (db >= 12.0f) return 1.0f;

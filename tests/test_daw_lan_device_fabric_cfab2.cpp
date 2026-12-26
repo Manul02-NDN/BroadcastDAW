@@ -61,7 +61,7 @@ int main() {
 
     float tx_buf[kBlk]{};
     float rx_buf[128]{};
-    uint8_t pkt_buf[512]{};
+    alignas(4) uint8_t pkt_buf[512]{};
 
     /* Verify strict rt_alloc == 0 on hot TX/RX + PolyphaseAsrcRt path! */
     const size_t allocs_before = daw::AllocProbe::count().load(std::memory_order_relaxed);
