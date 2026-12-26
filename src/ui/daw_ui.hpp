@@ -77,7 +77,8 @@ enum class View : uint8_t {
     Dsp       = 1, /* Обробка (full-screen DSP inspector) */
     Automix   = 2, /* Автомікс і FX (64-ch Automixer, Ducking, 4x Spatial FX) */
     Mastering = 3, /* Мастер та Ефір (EBU R128, 4-band LR4, 4x TP Limiter, ChronoAnchor) */
-    System    = 4  /* Запис і Мережа (RF64 Poly-WAV, Pre-Roll, PolyMirror, CrossLink, SHM) */
+    System    = 4, /* Запис і Мережа (RF64 Poly-WAV, Pre-Roll, PolyMirror, CrossLink, SHM) */
+    Arrange   = 5  /* NLE / Монтаж (Clip Timeline, Automation Lanes, Offline Bounce & Stems) */
 };
 
 enum class GridLayout : uint8_t {
@@ -232,6 +233,7 @@ private:
     void build_automix_view(const Rect &r, bool modal_mode);
     void build_mastering_view(const Rect &r, bool modal_mode);
     void build_system_view(const Rect &r, bool modal_mode);
+    void build_arrange_view(const Rect &body);
     void build_popover();
     void build_modal();
 
@@ -325,6 +327,17 @@ private:
     bool dsp_bus_mode_ = false;
     uint32_t dsp_bus_idx_ = 0u;
     bool mast_clean_mode_ = false;
+    /* Phase C: NLE Timeline, Automation Lanes & Offline Bounce UI state */
+    uint32_t nle_tool_idx_       = 0u;
+    bool     nle_ripple_         = false;
+    bool     nle_snap_           = true;
+    uint32_t nle_auto_mode_      = 1u;
+    bool     nle_auto_lanes_     = true;
+    bool     nle_rider_print_    = false;
+    bool     nle_bounce_open_    = false;
+    uint32_t nle_bounce_preset_  = 1u;
+    uint32_t nle_bounce_bits_    = 1u;
+    uint32_t nle_action_clicks_  = 0u;
     Rect eq_graph_rect_{};
     Rect mixer_stage_rect_{};
     dsp::ChannelDspSnapshot dsp_clip_{};

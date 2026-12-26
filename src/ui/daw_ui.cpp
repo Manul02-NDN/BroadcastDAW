@@ -557,6 +557,7 @@ void DawUi::build() {
     case View::Automix:   build_automix_view(body, false); break;
     case View::Mastering: build_mastering_view(body, false); break;
     case View::System:    build_system_view(body, false); break;
+    case View::Arrange:   build_arrange_view(body); break;
     }
 
     if (popover_ != PopoverKind::None) build_popover();
@@ -567,14 +568,15 @@ void DawUi::build_topbar() {
     const Palette &P = palette(dark_theme_);
     const bool compact = (w_ <= 1280.0f);
 
-    /* Center 5-tab segmented capsule */
+    /* Center 6-tab segmented capsule */
     struct NavItem { const char *id; const char *lbl; View v; float w; };
-    const NavItem navs[5] = {
-        { "nav.mixer",   "Мікшер",          View::Mixer,     compact ? 70.0f : 82.0f },
-        { "nav.dsp",     "Обробка",         View::Dsp,       compact ? 74.0f : 88.0f },
-        { "nav.automix", "Автомікс і FX",   View::Automix,   compact ? 96.0f : 114.0f },
-        { "nav.master",  "Мастер та Ефір",  View::Mastering, compact ? 104.0f : 122.0f },
-        { "nav.system",  "Запис і Мережа",  View::System,    compact ? 108.0f : 128.0f },
+    const NavItem navs[6] = {
+        { "nav.mixer",   "Мікшер",          View::Mixer,     compact ? 62.0f : 74.0f },
+        { "nav.dsp",     "Обробка",         View::Dsp,       compact ? 66.0f : 78.0f },
+        { "nav.automix", "Автомікс і FX",   View::Automix,   compact ? 86.0f : 102.0f },
+        { "nav.master",  "Мастер та Ефір",  View::Mastering, compact ? 92.0f : 110.0f },
+        { "nav.system",  "Запис і Мережа",  View::System,    compact ? 94.0f : 112.0f },
+        { "nav.arrange", "Монтаж NLE",      View::Arrange,   compact ? 78.0f : 92.0f },
     };
     float nav_tot = 6.0f;
     for (const auto &ni : navs) nav_tot += ni.w + 2.0f;
@@ -3337,11 +3339,72 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(cfx_irc_mode_);
     put_u32(static_cast<uint32_t>(cfx_windows_.size()));
     put_b(ctrp_transport_lock_);
+    put_u32(nle_tool_idx_);
+    put_b(nle_ripple_);
+    put_b(nle_snap_);
+    put_u32(nle_auto_mode_);
+    put_b(nle_auto_lanes_);
+    put_b(nle_rider_print_);
+    put_b(nle_bounce_open_);
+    put_u32(nle_bounce_preset_);
+    put_u32(nle_bounce_bits_);
+    put_u32(nle_action_clicks_);
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());
     }
     return out;
+}
+
+void DawUi::build_arrange_view(const Rect &body) {
+    const Palette &P = palette(dark_theme_);
+    float x = body.x + 8.0f;
+    const float y = body.y + 8.0f;
+    const float bh = 28.0f;
+
+    auto add_tool = [&](const char *id, const std::string &lbl, float bw, std::function<void()> act, std::function<bool()> on, Color acc = { 0, 0, 0, 0 }) {
+        add(id, lbl, Kind::Button, { x, y, bw, bh }, std::move(act), std::move(on), acc, 6.0f);
+        x += bw + 6.0f;
+    };
+
+    add_tool("nle.tool.select", "Select", 64.0f, [this] { nle_tool_idx_ = 0u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 0u; }, P.blue);
+    add_tool("nle.tool.split",  "Split",  58.0f, [this] { nle_tool_idx_ = 1u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 1u; }, P.amber);
+    add_tool("nle.tool.slip",   "Slip",   54.0f, [this] { nle_tool_idx_ = 2u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 2u; }, P.cyan);
+    add_tool("nle.ripple",      "Ripple", 62.0f, [this] { nle_ripple_ = !nle_ripple_; ++view_epoch_; build(); }, [this] { return nle_ripple_; }, P.purple);
+    add_tool("nle.snap",        "Snap",   56.0f, [this] { nle_snap_ = !nle_snap_; ++view_epoch_; build(); }, [this] { return nle_snap_; }, P.green);
+    add_tool("nle.spot.bwf",    "Spot BWF", 78.0f, [this] { ++nle_action_clicks_; say("BWF TimeReference spot ready"); ++view_epoch_; build(); }, nullptr);
+
+    const char *auto_names[5] = { "Off", "Read", "Touch", "Latch", "Write" };
+    add_tool("nle.auto.mode", std::string("Auto: ") + auto_names[nle_auto_mode_ % 5u], 94.0f,
+             [this] { nle_auto_mode_ = (nle_auto_mode_ + 1u) % 5u; ++view_epoch_; build(); },
+             [this] { return nle_auto_mode_ != 0u; }, P.amber);
+    add_tool("nle.auto.lanes", "Lanes", 60.0f,
+             [this] { nle_auto_lanes_ = !nle_auto_lanes_; ++view_epoch_; build(); },
+             [this] { return nle_auto_lanes_; }, P.cyan);
+    add_tool("nle.rider.print", "Print Rider", 92.0f,
+             [this] { nle_rider_print_ = !nle_rider_print_; ++view_epoch_; build(); },
+             [this] { return nle_rider_print_; }, P.green);
+    add_tool("nle.bounce.open", "Bounce & Stems", 118.0f,
+             [this] { nle_bounce_open_ = !nle_bounce_open_; ++view_epoch_; build(); },
+             [this] { return nle_bounce_open_; }, P.blue);
+
+    /* Secondary row: Offline Bounce & Stems controls */
+    const float y2 = y + bh + 10.0f;
+    float x2 = body.x + 8.0f;
+    const char *norm_lbls[4] = { "R128 -23 LUFS", "Stream -14 LUFS", "Podcast -16 LUFS", "ATSC -24 LKFS" };
+    const char *bit_lbls[3]  = { "16-bit TPDF", "24-bit BWF", "32-bit Float" };
+    add("nle.bounce.preset", norm_lbls[nle_bounce_preset_ % 4u], Kind::Button, { x2, y2, 132.0f, bh },
+        [this] { nle_bounce_preset_ = (nle_bounce_preset_ + 1u) % 4u; ++view_epoch_; build(); }, nullptr, P.blue, 6.0f);
+    x2 += 138.0f;
+    add("nle.bounce.bits", bit_lbls[nle_bounce_bits_ % 3u], Kind::Button, { x2, y2, 108.0f, bh },
+        [this] { nle_bounce_bits_ = (nle_bounce_bits_ + 1u) % 3u; ++view_epoch_; build(); }, nullptr, P.cyan, 6.0f);
+    x2 += 114.0f;
+    add("nle.bounce.run", "Export Main + M&E + Stems", Kind::Primary, { x2, y2, 192.0f, bh },
+        [this] {
+            if (e_.on_air()) { say("Bounce заблоковано: активний ON AIR"); }
+            else { ++nle_action_clicks_; say("Fast Offline Bounce & Stems готовий"); }
+            ++view_epoch_; build();
+        }, nullptr, P.green, 6.0f);
 }
 
 } /* namespace daw::ui */

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 6.1.5 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 6.2.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -57,6 +57,9 @@ add_library(daw_engine STATIC
     src/engine/iso_recorder.cpp
     src/engine/snapshots_actions.cpp
     src/engine/console_cluster.cpp
+    src/engine/nle_timeline.cpp
+    src/engine/automation_lanes.cpp
+    src/engine/offline_bounce.cpp
     src/project/show_package.cpp
     src/engine/daw_engine.cpp
     src/ui/cfx_widgets.cpp
