@@ -32,7 +32,25 @@ enum class CfxCanvasClass : uint8_t {
     MultibandOTT      = 9,  /* #19, #22 */
     BroadcastRider    = 10, /* #20 */
     Automix64Radar    = 11, /* #21 */
-    TruePeakMaximizer = 12  /* #40 */
+    TruePeakMaximizer = 12, /* #40 */
+    /* Class Г: RX Restoration Spectrogram & Waveform Surgery */
+    RxSpectrogram     = 13, /* #08 VoicePure-RXLive */
+    RoomDry4Band      = 14, /* #09 RoomDry-DeReverb */
+    PlosiveRustle     = 15, /* #13 Plosive-RustleGuard */
+    DeClipScope       = 16, /* #14 DeClip-DeClickRescue */
+    /* Class Д: VocalMantra, ZeroTune, Choir Stage, 2D X-Y Pad, 32-Band Vocoder */
+    VocalMantraChain  = 17, /* #23 VocalMantra-StageMix */
+    ZeroTuneGrid      = 18, /* #24 PitchLive-ZeroTune */
+    ChoirStage8       = 19, /* #25 Harmony-MicroShift8 */
+    AlterFormantXY    = 20, /* #26 AlterFormant-Throat */
+    VocoderMatrix32   = 21, /* #27 MatrixVocoder-TalkBox32 */
+    /* Class Е: 3D Guitar Rig AmpForge & Rhythm Modulation */
+    AmpForgeRig       = 22, /* #37 AmpForge-StageRigCapture */
+    DimensionChorus   = 23, /* #38 Dimension-Chorus2290 */
+    RhythmModLeslie   = 24, /* #39 RhythmMod-Rack */
+    /* Class Ж: Codec Audit & Sub-Sample Phase Scope */
+    R128CodecAudit    = 25, /* #44 R128-CodecTonalAudit */
+    AutoAlignPhase    = 26  /* #45 AutoAlign-MicPhase */
 };
 
 struct CfxEqNodeUi {
@@ -137,6 +155,49 @@ struct CfxStudioWindow {
     int   irc_mode       = 3; /* IRC I..V (0..4) */
     float xover_hz[3]{ 140.0f, 1200.0f, 6500.0f };
 
+    /* Class Г: RX Spectrogram, RoomDry, Plosive/Rustle, DeClip */
+    float rx_noise_floor_db = -42.0f;
+    float rx_hf_split_hz    = 4200.0f;
+    float roomdry_cut[4]{ 0.5f, 0.5f, 0.5f, 0.5f };
+    float plosive_cut_hz    = 85.0f;
+    float declip_thresh     = 0.72f;
+    int   declip_repaired   = 14;
+
+    /* Class Д: VocalMantra 8-block, ZeroTune Scale, Choir 8-Voice, AlterFormant XY, Vocoder 32 */
+    int   mantra_focus_blk  = 0; /* 0..7 */
+    bool  mantra_blk_on[8]{ true, true, true, true, true, true, true, true };
+    bool  zt_scale_mask[12]{ true, false, true, false, true, true, false, true, false, true, false, true };
+    float choir_pan[8]{ -0.8f, -0.55f, -0.35f, 0.0f, 0.35f, 0.55f, 0.8f, 0.2f };
+    float choir_gain[8]{ 0.6f, 0.7f, 0.8f, 1.0f, 0.8f, 0.7f, 0.6f, 0.5f };
+    bool  choir_on[8]{ false, false, false, true, true, true, false, false };
+    float af_formant_st     = 0.0f; /* -12..+12 */
+    float af_pitch_st       = 0.0f; /* -12..+12 */
+    bool  af_link           = false;
+    int   af_mode           = 0;    /* 0=Transpose, 1=Quantize, 2=Robot */
+    float voc_mask[32]{};
+    bool  voc_freeze        = false;
+
+    /* Class Е: AmpForge 5-Scene 3D Dual-Cab + Capture, Dimension 1..4, RhythmMod 16-Step + Leslie */
+    int   amp_scene         = 3; /* 0=Tuner, 1=Pedals, 2=AmpHead, 3=DualCab, 4=GEQ */
+    bool  amp_pedals[4]{ true, true, false, false };
+    bool  amp_capture_learn = false;
+    float amp_mic_a_x       = 0.35f, amp_mic_a_dist = 0.25f; /* Mic A: Dyn 57 */
+    float amp_mic_b_x       = 0.68f, amp_mic_b_dist = 0.45f; /* Mic B: Ribbon 121 */
+    float amp_geq_db[9]{};
+    uint8_t dim_mode_mask   = 0x09u; /* Modes 1+4 */
+    int   dim_topo          = 0;     /* 0=SDD320, 1=2290, 2=Ensemble */
+    float step_seq[16]{};
+    int   leslie_speed      = 0;     /* 0=Slow, 1=Brake, 2=Fast */
+    float leslie_horn_ang   = 0.0f, leslie_drum_ang = 0.0f;
+
+    /* Class Ж: R128 Codec Audit + AutoAlign 360 Phase Wheel */
+    int   codec_audit_mode  = 0;     /* 0=Pass, 1=AAC128, 2=Opus64, 3=Voice32, 4=Delta */
+    bool  on_air_locked     = false; /* blocks Delta listen on master bus when ON AIR */
+    float align_phase_deg   = 0.0f;  /* 0..360 deg All-Pass Phase Wheel */
+    bool  align_calibrating = false;
+    bool  align_pol_invert  = false;
+    float align_delay_smp   = 137.4f;
+
     /* Keyboard inline value entry & drag state */
     int         editing_knob = -1;
     std::string edit_buffer;
@@ -146,6 +207,8 @@ struct CfxStudioWindow {
     bool        dragging_knee    = false;
     bool        dragging_ceiling = false;
     bool        dragging_morph   = false;
+    int         dragging_w2_mode = 0; /* 1=RxFloor, 2=RxSplit, 3=DeClip, 4=Choir, 5=AF_XY, 6=VocPaint, 7=MicA, 8=MicB, 9=GEQ, 10=StepSeq, 11=PhaseWheel */
+    int         dragging_w2_idx  = 0;
     float       drag_last_x = 0.0f, drag_last_y = 0.0f;
 
     CfxUiTelemetry telem{};
@@ -181,8 +244,10 @@ struct CfxStudioWindow {
     int               verify_zero_overlaps() const;
 };
 
-/* Returns the canonical list of 23 Wave UI-1 plugins */
+/* Returns canonical plugin lists for Visual UI Wave 1 (23) & Wave 2 (14 new -> 37 total) */
 const std::vector<std::string> &cfx_ui_wave1_plugin_names();
+const std::vector<std::string> &cfx_ui_wave2_plugin_names();
+const std::vector<std::string> &cfx_ui_all37_plugin_names();
 CfxCanvasClass classify_cfx_plugin(const std::string &name) noexcept;
 
 } /* namespace daw::ui */
