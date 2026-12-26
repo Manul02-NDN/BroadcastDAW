@@ -6,6 +6,8 @@
  * Mute Groups (MG 1..4), Panel Customizer, and Popup Modals with Fullscreen expansion.
  */
 #include "ui/daw_ui.hpp"
+#include "engine/daw_patch_matrix.hpp"
+#include "ui/daw_matrix_view.hpp"
 #include "ui/cfx_ui_shell.hpp"
 
 #include <algorithm>
@@ -559,6 +561,7 @@ void DawUi::build() {
     case View::System:    build_system_view(body, false); break;
     case View::Arrange:   build_arrange_view(body); break;
     case View::MobileIem: build_mobile_iem_view(body); break;
+    case View::Matrix:    build_matrix_view(body); break;
     }
 
     if (popover_ != PopoverKind::None) build_popover();
@@ -569,16 +572,17 @@ void DawUi::build_topbar() {
     const Palette &P = palette(dark_theme_);
     const bool compact = (w_ <= 1280.0f);
 
-    /* Center 7-tab segmented capsule */
+    /* Center 8-tab segmented capsule */
     struct NavItem { const char *id; const char *lbl; View v; float w; };
-    const NavItem navs[7] = {
-        { "nav.mixer",   "Мікшер",          View::Mixer,     compact ? 56.0f : 68.0f },
-        { "nav.dsp",     "Обробка",         View::Dsp,       compact ? 60.0f : 72.0f },
-        { "nav.automix", "Автомікс і FX",   View::Automix,   compact ? 78.0f : 94.0f },
-        { "nav.master",  "Мастер та Ефір",  View::Mastering, compact ? 84.0f : 102.0f },
-        { "nav.system",  "Запис і Мережа",  View::System,    compact ? 86.0f : 104.0f },
-        { "nav.arrange", "Монтаж NLE",      View::Arrange,   compact ? 70.0f : 84.0f },
-        { "nav.iem",     "Мобільний IEM",   View::MobileIem, compact ? 76.0f : 92.0f },
+    const NavItem navs[8] = {
+        { "nav.mixer",   "Мікшер",          View::Mixer,     compact ? 52.0f : 64.0f },
+        { "nav.dsp",     "Обробка",         View::Dsp,       compact ? 56.0f : 68.0f },
+        { "nav.automix", "Автомікс",        View::Automix,   compact ? 64.0f : 78.0f },
+        { "nav.master",  "Мастер",          View::Mastering, compact ? 54.0f : 68.0f },
+        { "nav.system",  "Запис",           View::System,    compact ? 50.0f : 62.0f },
+        { "nav.arrange", "Монтаж",          View::Arrange,   compact ? 56.0f : 68.0f },
+        { "nav.iem",     "IEM",             View::MobileIem, compact ? 42.0f : 52.0f },
+        { "nav.matrix",  "Матриця",         View::Matrix,    compact ? 60.0f : 74.0f },
     };
     float nav_tot = 6.0f;
     for (const auto &ni : navs) nav_tot += ni.w + 2.0f;
@@ -2244,6 +2248,13 @@ void DawUi::draw(Canvas &c) {
     case View::System:    draw_system_view(c, body, false); break;
     case View::Arrange:   break;
     case View::MobileIem: draw_mobile_iem_view(c, body); break;
+    case View::Matrix:
+        if (matrix_view_) {
+            matrix_view_->set_dark_theme(dark_theme_);
+            matrix_view_->set_ui_scale(ui_scale_);
+            matrix_view_->draw(c);
+        }
+        break;
     }
 
     /* Draw non-overlay controls */
@@ -2945,6 +2956,15 @@ bool DawUi::pointer_down(float x, float y, int click_count) {
         }
     }
 
+    /* 0b. Live Channel Matrix Pro canvas interaction */
+    if (view_ == View::Matrix && modal_ == ModalKind::None && matrix_view_) {
+        if (matrix_view_->pointer_down(lx, ly, click_count, false, false)) {
+            ++view_epoch_;
+            build();
+            return true;
+        }
+    }
+
     /* 1. Overlay controls (modal / popover) hit-tested first */
     if (modal_ != ModalKind::None) {
         for (int i = static_cast<int>(controls_.size()) - 1; i >= 0; --i) {
@@ -3123,6 +3143,7 @@ void DawUi::pointer_move(float x, float y, bool dragging) {
 }
 
 void DawUi::pointer_up(float x, float y) {
+    if (view_ == View::Matrix && matrix_view_) matrix_view_->pointer_up(x / ui_scale_, y / ui_scale_);
     if (!cfx_windows_.empty() && cfx_windows_.back()) {
         cfx_windows_.back()->pointer_up(x / ui_scale_, y / ui_scale_);
     }
@@ -3145,6 +3166,10 @@ void DawUi::scroll(float x, float y, float dx, float dy) {
     const float ly = y / ui_scale_;
     if (!cfx_windows_.empty() && cfx_windows_.back() && cfx_windows_.back()->bounds.contains(lx, ly)) {
         cfx_windows_.back()->scroll(lx, ly, dy, false);
+        return;
+    }
+    if (view_ == View::Matrix && modal_ == ModalKind::None && matrix_view_) {
+        matrix_view_->wheel(lx, ly, dy, false, false);
         return;
     }
     if (view_ != View::Mixer || modal_ != ModalKind::None) return;
@@ -3466,6 +3491,7 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(nle_bounce_preset_);
     put_u32(nle_bounce_bits_);
     put_u32(nle_action_clicks_);
+    if (matrix_view_) put_u64(matrix_view_->state_fingerprint());
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());
@@ -3522,6 +3548,25 @@ void DawUi::build_arrange_view(const Rect &body) {
             else { ++nle_action_clicks_; say("Fast Offline Bounce & Stems готовий"); }
             ++view_epoch_; build();
         }, nullptr, P.green, 6.0f);
+}
+
+void DawUi::build_matrix_view(const Rect &body) {
+    if (!patch_matrix_) patch_matrix_ = std::make_unique<daw::matrix::DawPatchMatrix>();
+    if (!matrix_view_)  matrix_view_  = std::make_unique<DawMatrixView>(*patch_matrix_);
+    patch_matrix_->set_on_air(e_.on_air());
+    matrix_view_->set_dark_theme(dark_theme_);
+    matrix_view_->set_ui_scale(ui_scale_);
+    matrix_view_->layout(body);
+    for (const auto &mc : matrix_view_->controls()) {
+        const std::string cid = mc.id;
+        add(cid, mc.label, mc.kind, mc.rect,
+            [this, cid] {
+                if (matrix_view_) matrix_view_->press(cid);
+                ++view_epoch_;
+                build();
+            },
+            mc.active, { 0, 0, 0, 0 }, 6.0f);
+    }
 }
 
 } /* namespace daw::ui */

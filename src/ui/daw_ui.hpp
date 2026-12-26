@@ -27,6 +27,8 @@
 
 namespace daw::cfx { class CfxShellInstance; }
 
+namespace daw::matrix { class DawPatchMatrix; }
+
 namespace daw::ui {
 
 struct CfxStudioWindow;
@@ -55,6 +57,9 @@ public:
     virtual void push_clip(const Rect & /*r*/) {}
     virtual void pop_clip() {}
     virtual void set_scale(float /*scale*/) {}
+    virtual void text_angled(float x, float y, float /*angle_deg*/, const std::string &s, Font f, Color c) {
+        text({ x, y - 14.0f, 120.0f, 16.0f }, s, f, c, Align::Left);
+    }
 };
 
 enum class Kind : uint8_t { Button, Toggle, Segment, Field, Primary, Chip, Danger, Slot };
@@ -80,7 +85,8 @@ enum class View : uint8_t {
     Mastering = 3, /* Мастер та Ефір (EBU R128, 4-band LR4, 4x TP Limiter, ChronoAnchor) */
     System    = 4, /* Запис і Мережа (RF64 Poly-WAV, Pre-Roll, PolyMirror, CrossLink, SHM) */
     Arrange   = 5, /* NLE / Монтаж (Clip Timeline, Automation Lanes, Offline Bounce & Stems) */
-    MobileIem = 6  /* Мобільний IEM (Wi-Fi < 5 ms CMON2, QR Pairing, 16-Bus Matrix) */
+    MobileIem = 6, /* Мобільний IEM (Wi-Fi < 5 ms CMON2, QR Pairing, 16-Bus Matrix) */
+    Matrix    = 7  /* Матриця / Matrix (Unified Channel Matrix Pro) */
 };
 
 enum class GridLayout : uint8_t {
@@ -236,6 +242,7 @@ private:
     void build_mastering_view(const Rect &r, bool modal_mode);
     void build_system_view(const Rect &r, bool modal_mode);
     void build_arrange_view(const Rect &body);
+    void build_matrix_view(const Rect &body);
     void build_mobile_iem_view(const Rect &body);
     void build_popover();
     void build_modal();
@@ -428,6 +435,9 @@ private:
 
     /* v6.0.0 Floating/Multi-Window ChronoFX Studio Plugin Windows */
     std::vector<std::unique_ptr<CfxStudioWindow>> cfx_windows_;
+    /* v6.4.0 Unified Channel Matrix Pro */
+    std::unique_ptr<class DawMatrixView> matrix_view_;
+    std::unique_ptr<daw::matrix::DawPatchMatrix> patch_matrix_;
 
     /* v6.1.0 Phase A: CTRP1 (:50216) Server Transport Lock & .mid Setlist Sync */
     bool     ctrp_transport_lock_ = false;

@@ -60,10 +60,12 @@ add_library(daw_engine STATIC
     src/engine/nle_timeline.cpp
     src/engine/automation_lanes.cpp
     src/engine/offline_bounce.cpp
+    src/engine/daw_patch_matrix.cpp
     src/project/show_package.cpp
     src/engine/daw_engine.cpp
     src/ui/cfx_widgets.cpp
     src/ui/cfx_ui_shell.cpp
+    src/ui/daw_matrix_view.cpp
     src/ui/daw_ui.cpp
     src/iem/iem_server.cpp
 )
