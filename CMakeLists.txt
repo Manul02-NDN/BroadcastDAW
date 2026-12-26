@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 6.1.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 6.1.5 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -190,6 +190,22 @@ if(DAW_BUILD_UI)
         target_link_libraries(BroadcastDAW PRIVATE daw_engine d2d1 dwrite shell32 shcore user32 gdi32)
         target_link_options(BroadcastDAW PRIVATE /ENTRY:mainCRTStartup)
     endif()
+endif()
+
+# ChronoFX Studio Rack v1.0 (Standalone 8-Slot Musician & Engineer Rack)
+add_library(chronofx_rack_lib STATIC tools/chronofx_rack_engine.cpp)
+target_link_libraries(chronofx_rack_lib PUBLIC daw_engine)
+target_include_directories(chronofx_rack_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools)
+target_compile_options(chronofx_rack_lib PRIVATE ${DAW_WARN})
+
+if(WIN32)
+    add_executable(ChronoFX_Rack tools/chronofx_rack_main.cpp)
+    target_link_libraries(ChronoFX_Rack PRIVATE chronofx_rack_lib d2d1 dwrite user32 gdi32)
+    target_compile_options(ChronoFX_Rack PRIVATE ${DAW_WARN})
+else()
+    add_executable(chronofx_rack tools/chronofx_rack_main.cpp)
+    target_link_libraries(chronofx_rack PRIVATE chronofx_rack_lib)
+    target_compile_options(chronofx_rack PRIVATE ${DAW_WARN})
 endif()
 
 enable_testing()

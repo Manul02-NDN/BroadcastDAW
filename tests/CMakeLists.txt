@@ -22,6 +22,12 @@ foreach(t test_daw_disk_and_dsp test_daw_ui_all_controls_bound test_broadcast_rc
     set_tests_properties(${t} PROPERTIES ENVIRONMENT "CROSSLINK_NODE=${DAW_NODE};DAW_AV_PROBE=$<TARGET_FILE:daw_av_probe>;CFX_CHRONOQ24_PATH=${CMAKE_BINARY_DIR}/PlugIns_CFX/ChronoQ-24.cfx;CFX_PLUGINS_DIR=${CMAKE_BINARY_DIR}/PlugIns_CFX" RUN_SERIAL TRUE TIMEOUT 180)
 endforeach()
 
+add_executable(test_phase_b_chronofx_studio_rack test_phase_b_chronofx_studio_rack.cpp)
+target_link_libraries(test_phase_b_chronofx_studio_rack PRIVATE chronofx_rack_lib)
+target_compile_options(test_phase_b_chronofx_studio_rack PRIVATE ${DAW_WARN})
+add_test(NAME test_phase_b_chronofx_studio_rack COMMAND test_phase_b_chronofx_studio_rack)
+set_tests_properties(test_phase_b_chronofx_studio_rack PROPERTIES ENVIRONMENT "CFX_PLUGINS_DIR=${CMAKE_BINARY_DIR}/PlugIns_CFX" RUN_SERIAL TRUE TIMEOUT 180)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance
