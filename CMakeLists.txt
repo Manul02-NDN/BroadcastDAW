@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 5.2.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 5.3.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -124,6 +124,19 @@ add_cfx_plugin(comp_opto_2a_dsp        CompOpto-2ADual            plugins_cfx/co
 add_cfx_plugin(comp_fet_76_dsp         CompFET-76RevSuite         plugins_cfx/comp_fet_76/comp_fet_76.cpp)
 add_cfx_plugin(varimu_670_dsp          VariMu-TubeMaster670       plugins_cfx/varimu_670/varimu_670.cpp)
 add_cfx_plugin(truepeak_irc5_dsp       TruePeak-MaximizerIRC5     plugins_cfx/truepeak_irc5/truepeak_irc5.cpp)
+# Wave 2: 12 RX Restoration, Tonal Sculpture, API Console & Broadcast Automix Plugins (23/50 total)
+add_cfx_plugin(sculptor_resguard_dsp   Sculptor-ResonanceGuard    plugins_cfx/sculptor_resguard/sculptor_resguard.cpp)
+add_cfx_plugin(api_vision_strip_dsp    APIVision-PunchStrip       plugins_cfx/api_vision_strip/api_vision_strip.cpp)
+add_cfx_plugin(automatch_tonal_dsp     AutoMatch-TonalRadarEQ     plugins_cfx/automatch_tonalradar/automatch_tonalradar.cpp)
+add_cfx_plugin(voicepure_rxlive_dsp    VoicePure-RXLive           plugins_cfx/voicepure_rxlive/voicepure_rxlive.cpp)
+add_cfx_plugin(roomdry_dereverb_dsp    RoomDry-DeReverb           plugins_cfx/roomdry_dereverb/roomdry_dereverb.cpp)
+add_cfx_plugin(hum_matrix_5060_dsp     HumMatrix-5060             plugins_cfx/hum_matrix_5060/hum_matrix_5060.cpp)
+add_cfx_plugin(plosive_rustle_dsp      Plosive-RustleGuard        plugins_cfx/plosive_rustleguard/plosive_rustleguard.cpp)
+add_cfx_plugin(declip_declick_dsp      DeClip-DeClickRescue       plugins_cfx/declip_declick/declip_declick.cpp)
+add_cfx_plugin(multiband_ott6_dsp      Multiband-OTTImpact6       plugins_cfx/multiband_ott_impact6/multiband_ott_impact6.cpp)
+add_cfx_plugin(broadcast_rider_dsp     BroadcastRider-AGC         plugins_cfx/broadcast_rider_agc/broadcast_rider_agc.cpp)
+add_cfx_plugin(automix64_dugan_dsp     Automix64-DuganPro         plugins_cfx/automix64_dugan/automix64_dugan.cpp)
+add_cfx_plugin(transient_lowend_dsp    Transient-LowEndFocus      plugins_cfx/transient_lowend_focus/transient_lowend_focus.cpp)
 
 add_custom_target(cfx_all_plugins ALL DEPENDS ${CFX_ALL_OUTPUTS})
 

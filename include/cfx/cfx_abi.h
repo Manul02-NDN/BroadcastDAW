@@ -108,12 +108,15 @@ typedef struct CfxGrooveContext {
     float transient_env;
 } CfxGrooveContext;
 
-/* Zero-copy Cross-Track Spectral & Loudness Bus (64 tracks x 64 log bins) */
+/* Zero-copy Cross-Track Spectral, Loudness & 64-ch Dugan Automix Bus */
 typedef struct CfxCrossTrackBus {
     uint32_t num_tracks;
     uint32_t masking_source_track; /* conflicting track index (e.g. Kick or Lead Vocal) */
     float    track_spectrum_64[CFX_MAX_BUS_TRACKS][CFX_SPECTRUM_BINS];
     float    track_lufs_short[CFX_MAX_BUS_TRACKS];
+    /* Wave-2 Automix64-DuganPro 4-group power accumulators */
+    float    automix_track_power[4][CFX_MAX_BUS_TRACKS];
+    float    automix_chairman_active[4];
 } CfxCrossTrackBus;
 
 /* Per-block Process Context passed by Host to Plugin (0 allocations!) */
