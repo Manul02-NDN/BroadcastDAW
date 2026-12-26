@@ -37,7 +37,6 @@ namespace {
 constexpr uint32_t kClapPluginCount   = 50u;
 constexpr uint32_t kClapSubBlock      = 64u;
 constexpr uint32_t kClapRingCap       = 4096u;
-constexpr uint32_t kClapNumBaseParams = 16u;
 constexpr uint32_t kClapParamQuality  = 16u; /* Shell param: 0=Stage 0-smp, 1=Natural, 2=Mastering HQ */
 constexpr uint32_t kClapParamAutoGain = 17u; /* Shell param: 0/1 */
 constexpr uint32_t kClapParamWetMix   = 18u; /* Shell param: 0..1 */
