@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 5.5.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 5.6.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -69,6 +69,7 @@ elseif(WIN32)
     target_link_libraries(daw_engine PUBLIC ole32 avrt psapi winmm ws2_32)
 else()
     target_sources(daw_engine PRIVATE src/io/audio_device_linux.cpp)
+    target_link_libraries(daw_engine PUBLIC ${CMAKE_DL_LIBS})
 endif()
 target_include_directories(daw_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_options(daw_engine PRIVATE ${DAW_WARN})
@@ -161,6 +162,12 @@ add_cfx_plugin(stereofield_monosafe_dsp StereoField-MonoSafe      plugins_cfx/st
 add_cfx_plugin(spatialsphere_ambix_dsp SpatialSphere-AmbiX3D      plugins_cfx/spatialsphere_ambix3d/spatialsphere_ambix3d.cpp)
 add_cfx_plugin(r128_codec_audit_dsp    R128-CodecTonalAudit       plugins_cfx/r128_codec_audit/r128_codec_audit.cpp)
 add_cfx_plugin(autoalign_micphase_dsp  AutoAlign-MicPhase         plugins_cfx/autoalign_micphase/autoalign_micphase.cpp)
+# Wave 5: 5 Final Instruments & Modular Effect Rack / Broadcast Stinger (COMPLETE 50/50 .cfx Catalog!)
+add_cfx_plugin(chronodrums_studio32_dsp ChronoDrums-Studio32      plugins_cfx/chronodrums_studio32/chronodrums_studio32.cpp)
+add_cfx_plugin(chronosampler_ecc_dsp   ChronoSampler-ECC          plugins_cfx/chronosampler_ecc/chronosampler_ecc.cpp)
+add_cfx_plugin(chronokeys_grand_dsp    ChronoKeys-GrandEPB3       plugins_cfx/chronokeys_grand_ep_b3/chronokeys_grand_ep_b3.cpp)
+add_cfx_plugin(polywave_vasynth_dsp    PolyWave-VASynth           plugins_cfx/polywave_vasynth/polywave_vasynth.cpp)
+add_cfx_plugin(chronorack_stinger_dsp  ChronoEffectRack-Stinger   plugins_cfx/chronoeffectrack_stinger/chronoeffectrack_stinger.cpp)
 
 add_custom_target(cfx_all_plugins ALL DEPENDS ${CFX_ALL_OUTPUTS})
 
