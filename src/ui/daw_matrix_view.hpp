@@ -49,6 +49,8 @@ public:
     void set_active_only(bool on) { active_only_ = on; rebuild_axes(); }
     void set_stereo_pairs(bool on) { stereo_pairs_ = on; rebuild_axes(); }
     void set_density(MatrixDensity d) noexcept { density_ = d; }
+    void set_lan_fabric_mode(bool on) noexcept { lan_fabric_mode_ = on; }
+    bool lan_fabric_mode() const noexcept { return lan_fabric_mode_; }
 
     bool active_only() const noexcept { return active_only_; }
     bool stereo_pairs() const noexcept { return stereo_pairs_; }
@@ -97,8 +99,9 @@ private:
     bool dark_theme_   = true;
     bool lang_ua_      = true;
     float ui_scale_    = 1.0f;
-    bool active_only_  = false;
-    bool stereo_pairs_ = false;
+    bool active_only_     = false;
+    bool stereo_pairs_    = false;
+    bool lan_fabric_mode_ = false;
     MatrixDensity density_ = MatrixDensity::Standard;
     std::string src_filter_;
     std::string dst_filter_;

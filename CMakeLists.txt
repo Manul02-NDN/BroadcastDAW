@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 6.4.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 6.5.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -96,6 +96,15 @@ target_compile_options(daw_testwav PRIVATE ${DAW_WARN})
 add_executable(daw_av_probe src/app/av_probe_main.cpp)
 target_link_libraries(daw_av_probe PRIVATE daw_engine)
 target_compile_options(daw_av_probe PRIVATE ${DAW_WARN})
+
+add_executable(chrono_fabric_agent tools/chrono_fabric_agent_main.cpp)
+target_include_directories(chrono_fabric_agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(chrono_fabric_agent PRIVATE ${DAW_WARN})
+if(WIN32)
+    target_link_libraries(chrono_fabric_agent PRIVATE ole32 ws2_32)
+else()
+    target_link_libraries(chrono_fabric_agent PRIVATE Threads::Threads)
+endif()
 
 # ChronoFX v1.1 (.cfx) Tools & Wave 0 + Wave 1 (11 Signed .cfx Capsules)
 add_executable(cfx_pack tools/cfx_pack.cpp)

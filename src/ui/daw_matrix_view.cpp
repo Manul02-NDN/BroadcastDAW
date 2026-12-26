@@ -137,6 +137,7 @@ void DawMatrixView::layout(const Rect &bounds) {
     add_btn("mx.scene.save", lang_ua_ ? "Збер." : "Save", 48.0f, false);
     add_btn("mx.loop_guard", "LoopGuard", 78.0f, m_.loop_guard());
     add_btn("mx.clear_pfl",  "Clear PFL", 72.0f, m_.any_pfl_active());
+    add_btn("mx.lan_fabric", lang_ua_ ? "LAN Пристрої" : "LAN Devices", 104.0f, lan_fabric_mode_);
 
     /* Geometry of Mini-Map, Sticky Axes, Matrix Grid & Right Inspector */
     const float body_y = y + tb_h + 6.0f;
@@ -489,6 +490,7 @@ void DawMatrixView::wheel(float x, float y, float dy, bool alt, bool ctrl) {
 bool DawMatrixView::press(const std::string &id) {
     ++action_clicks_;
     if (id == "mx.active_only")  { active_only_ = !active_only_; rebuild_axes(); return true; }
+    if (id == "mx.lan_fabric")   { lan_fabric_mode_ = !lan_fabric_mode_; rebuild_axes(); return true; }
     if (id == "mx.stereo")       { stereo_pairs_ = !stereo_pairs_; rebuild_axes(); return true; }
     if (id == "mx.density")      { density_ = static_cast<MatrixDensity>((static_cast<int>(density_) + 1) % 3); return true; }
     if (id == "mx.expand_all")   { m_.set_all_collapsed(false); rebuild_axes(); return true; }
