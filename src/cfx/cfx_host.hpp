@@ -139,7 +139,9 @@ public:
                     const float *const *sidechain = nullptr,
                     CfxCrossTrackBus *bus = nullptr,
                     CfxUnisonPreampState *unison = nullptr,
-                    const CfxGrooveContext *groove = nullptr) noexcept;
+                    const CfxGrooveContext *groove = nullptr,
+                    const CfxMidiEvent *events = nullptr,
+                    uint32_t num_events = 0u) noexcept;
 
 private:
     const CfxLoadedPlugin *plugin_ = nullptr;

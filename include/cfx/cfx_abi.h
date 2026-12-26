@@ -119,6 +119,15 @@ typedef struct CfxCrossTrackBus {
     float    automix_chairman_active[4];
 } CfxCrossTrackBus;
 
+/* Sub-block RT MIDI / Note event (zero-allocation, passed via CfxProcessContext::events) */
+typedef struct CfxMidiEvent {
+    uint32_t sample_offset;
+    uint8_t  status;   /* 0x90 = NoteOn, 0x80 = NoteOff, 0xB0 = CC */
+    uint8_t  data1;    /* MIDI note 0..127 or CC */
+    uint8_t  data2;    /* velocity 0..127 or value */
+    uint8_t  channel;  /* 0..15 */
+} CfxMidiEvent;
+
 /* Per-block Process Context passed by Host to Plugin (0 allocations!) */
 typedef struct CfxProcessContext {
     const float *const    *inputs;
@@ -140,6 +149,8 @@ typedef struct CfxProcessContext {
     CfxUnisonPreampState  *unison;
     const CfxGrooveContext *groove;
     CfxCrossTrackBus      *cross_track_bus;
+    const CfxMidiEvent    *events;          /* Optional sub-block MIDI events */
+    uint32_t               num_events;
 } CfxProcessContext;
 
 /* Plugin Descriptor returned by single exported symbol: cfx_get_descriptor_v1 */

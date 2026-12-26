@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 5.3.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 5.4.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -137,6 +137,18 @@ add_cfx_plugin(multiband_ott6_dsp      Multiband-OTTImpact6       plugins_cfx/mu
 add_cfx_plugin(broadcast_rider_dsp     BroadcastRider-AGC         plugins_cfx/broadcast_rider_agc/broadcast_rider_agc.cpp)
 add_cfx_plugin(automix64_dugan_dsp     Automix64-DuganPro         plugins_cfx/automix64_dugan/automix64_dugan.cpp)
 add_cfx_plugin(transient_lowend_dsp    Transient-LowEndFocus      plugins_cfx/transient_lowend_focus/transient_lowend_focus.cpp)
+# Wave 3: 11 Vocal Intonation, Tape/Tube Analog, ChronoSSM AmpCapture & Modulation Plugins (34/50 total)
+add_cfx_plugin(vocal_mantra_dsp        VocalMantra-StageMix       plugins_cfx/vocal_mantra_stagemix/vocal_mantra_stagemix.cpp)
+add_cfx_plugin(pitchlive_zerotune_dsp  PitchLive-ZeroTune         plugins_cfx/pitchlive_zerotune/pitchlive_zerotune.cpp)
+add_cfx_plugin(harmony_microshift8_dsp Harmony-MicroShift8        plugins_cfx/harmony_microshift8/harmony_microshift8.cpp)
+add_cfx_plugin(alter_formant_dsp       AlterFormant-Throat        plugins_cfx/alter_formant_throat/alter_formant_throat.cpp)
+add_cfx_plugin(matrix_vocoder32_dsp    MatrixVocoder-TalkBox32    plugins_cfx/matrix_vocoder32/matrix_vocoder32.cpp)
+add_cfx_plugin(tapemaster_studer_dsp   TapeMaster-OxideStuder     plugins_cfx/tapemaster_studer/tapemaster_studer.cpp)
+add_cfx_plugin(decapitate5_culture_dsp Decapitate5-CultureTube    plugins_cfx/decapitate5_culture/decapitate5_culture.cpp)
+add_cfx_plugin(subharmonic_bass_dsp    SubHarmonic-BassForge      plugins_cfx/subharmonic_bassforge/subharmonic_bassforge.cpp)
+add_cfx_plugin(ampforge_stagerig_dsp   AmpForge-StageRigCapture   plugins_cfx/ampforge_stagerig/ampforge_stagerig.cpp)
+add_cfx_plugin(dimension_chorus_dsp    Dimension-Chorus2290       plugins_cfx/dimension_chorus2290/dimension_chorus2290.cpp)
+add_cfx_plugin(rhythm_mod_rack_dsp     RhythmMod-Rack             plugins_cfx/rhythm_mod_rack/rhythm_mod_rack.cpp)
 
 add_custom_target(cfx_all_plugins ALL DEPENDS ${CFX_ALL_OUTPUTS})
 

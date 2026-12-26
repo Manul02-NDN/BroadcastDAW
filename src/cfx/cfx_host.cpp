@@ -274,7 +274,9 @@ void CfxShellInstance::process_rt(const float *const *in_ch, float *const *out_c
                                   const float *const *sidechain,
                                   CfxCrossTrackBus *bus,
                                   CfxUnisonPreampState *unison,
-                                  const CfxGrooveContext *groove) noexcept {
+                                  const CfxGrooveContext *groove,
+                                  const CfxMidiEvent *events,
+                                  uint32_t num_events) noexcept {
     const uint32_t ch = std::min(num_ch, static_cast<uint32_t>(CFX_MAX_CHANNELS));
     const uint32_t n  = std::min(frames, max_blk_);
     if (ch == 0u || n == 0u || in_ch == nullptr || out_ch == nullptr) return;
@@ -356,6 +358,8 @@ void CfxShellInstance::process_rt(const float *const *in_ch, float *const *out_c
     ctx.unison              = unison;
     ctx.groove              = groove;
     ctx.cross_track_bus     = bus;
+    ctx.events              = events;
+    ctx.num_events          = num_events;
 
     /* Run plugin inside Microsecond Watchdog */
     const auto t0 = std::chrono::steady_clock::now();
