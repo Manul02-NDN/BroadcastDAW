@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 5.4.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 5.5.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -149,6 +149,18 @@ add_cfx_plugin(subharmonic_bass_dsp    SubHarmonic-BassForge      plugins_cfx/su
 add_cfx_plugin(ampforge_stagerig_dsp   AmpForge-StageRigCapture   plugins_cfx/ampforge_stagerig/ampforge_stagerig.cpp)
 add_cfx_plugin(dimension_chorus_dsp    Dimension-Chorus2290       plugins_cfx/dimension_chorus2290/dimension_chorus2290.cpp)
 add_cfx_plugin(rhythm_mod_rack_dsp     RhythmMod-Rack             plugins_cfx/rhythm_mod_rack/rhythm_mod_rack.cpp)
+# Wave 4: 11 Spatial Acoustics, Groove Echoes, Ozone-Class Mastering & Mic Phase Align (45/50 total)
+add_cfx_plugin(vintagespace_verb_dsp   VintageSpace-70s80sNow     plugins_cfx/vintagespace_verb/vintagespace_verb.cpp)
+add_cfx_plugin(capitol_chambers_dsp    CapitolChambers-TrueRoom   plugins_cfx/capitol_chambers_room/capitol_chambers_room.cpp)
+add_cfx_plugin(conv_ir_zerolat3d_dsp   ConvIR-ZeroLat3D           plugins_cfx/conv_ir_zerolat3d/conv_ir_zerolat3d.cpp)
+add_cfx_plugin(supercloud_shimmer_dsp  SuperCloud-ShimmerWarp     plugins_cfx/supercloud_shimmer/supercloud_shimmer.cpp)
+add_cfx_plugin(echomaster30_groove_dsp EchoMaster30-Groove        plugins_cfx/echomaster30_groove/echomaster30_groove.cpp)
+add_cfx_plugin(crystalgrain_echo_dsp   CrystalGrain-PitchEcho     plugins_cfx/crystalgrain_pitchecho/crystalgrain_pitchecho.cpp)
+add_cfx_plugin(master_stabilizer_dsp   MasterOzone-StabilizerSuite plugins_cfx/master_stabilizer_suite/master_stabilizer_suite.cpp)
+add_cfx_plugin(stereofield_monosafe_dsp StereoField-MonoSafe      plugins_cfx/stereofield_monosafe/stereofield_monosafe.cpp)
+add_cfx_plugin(spatialsphere_ambix_dsp SpatialSphere-AmbiX3D      plugins_cfx/spatialsphere_ambix3d/spatialsphere_ambix3d.cpp)
+add_cfx_plugin(r128_codec_audit_dsp    R128-CodecTonalAudit       plugins_cfx/r128_codec_audit/r128_codec_audit.cpp)
+add_cfx_plugin(autoalign_micphase_dsp  AutoAlign-MicPhase         plugins_cfx/autoalign_micphase/autoalign_micphase.cpp)
 
 add_custom_target(cfx_all_plugins ALL DEPENDS ${CFX_ALL_OUTPUTS})
 
