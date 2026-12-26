@@ -20,10 +20,15 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
+namespace daw::cfx { class CfxShellInstance; }
+
 namespace daw::ui {
+
+struct CfxStudioWindow;
 
 struct Rect {
     float x = 0, y = 0, w = 0, h = 0;
@@ -125,6 +130,12 @@ constexpr uint32_t kMuteGroups = 4u;
 class DawUi {
 public:
     explicit DawUi(Engine &e);
+    ~DawUi();
+
+    void open_cfx_window(const std::string &plugin_name, daw::cfx::CfxShellInstance *inst = nullptr);
+    void close_all_cfx_windows();
+    size_t open_cfx_window_count() const { return cfx_windows_.size(); }
+    CfxStudioWindow *active_cfx_window();
 
     void layout(float w, float h);
     void draw(Canvas &c);
@@ -355,7 +366,7 @@ private:
     uint8_t  p1_fx_idx_ = 0u;  /* FxType 0..29 */
     bool     p1_gen_on_ = false;
     uint32_t p1_upd_clicks_ = 0u;
-    lanvid::updater::SuiteAutoUpdater suite_upd_{"BroadcastDAW.exe", "4.0.0"};
+    lanvid::updater::SuiteAutoUpdater suite_upd_{"BroadcastDAW.exe", "4.2.0"};
 
     /* v4.6.0 Phase 2 Solo / CR / Studio / Talkback / AFV UI state */
     uint8_t  p2_solo_mode_ = 0u;
@@ -395,8 +406,11 @@ private:
     bool     cfx_mask_radar_ = false;
 
     /* v5.2.0 ChronoFX Wave 1 (11-plugin Great 10 Catalog) UI state */
-    uint8_t  cfx_catalog_idx_ = 0u; /* 0..10 */
+    uint8_t  cfx_catalog_idx_ = 0u; /* 0..49 */
     uint8_t  cfx_irc_mode_ = 3u;    /* IRC 1..5 */
+
+    /* v6.0.0 Floating/Multi-Window ChronoFX Studio Plugin Windows */
+    std::vector<std::unique_ptr<CfxStudioWindow>> cfx_windows_;
 
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};

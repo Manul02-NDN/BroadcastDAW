@@ -50,7 +50,23 @@ enum class CfxCanvasClass : uint8_t {
     RhythmModLeslie   = 24, /* #39 RhythmMod-Rack */
     /* Class Ж: Codec Audit & Sub-Sample Phase Scope */
     R128CodecAudit    = 25, /* #44 R128-CodecTonalAudit */
-    AutoAlignPhase    = 26  /* #45 AutoAlign-MicPhase */
+    AutoAlignPhase    = 26, /* #45 AutoAlign-MicPhase */
+    /* Class З: Psychacoustic Spaces, Chamber Blueprint & Granular Delays (Wave UI-3) */
+    VintageSpace3D    = 27, /* #28 VintageSpace-70s80sNow */
+    CapitolBlueprint  = 28, /* #29 CapitolChambers-TrueRoom */
+    ConvIrEditor      = 29, /* #30 ConvIR-ZeroLat3D */
+    SuperCloudHalo    = 30, /* #31 SuperCloud-ShimmerWarp */
+    EchoTimeline30    = 31, /* #32 EchoMaster30-Groove */
+    CrystalGrainCanvas= 32, /* #33 CrystalGrain-PitchEcho */
+    /* Class И: Polar Stereo Fan & 3D AmbiX Dome (Wave UI-3) */
+    StereoFan4Band    = 33, /* #42 StereoField-MonoSafe */
+    SpatialDomeAmbiX  = 34, /* #43 SpatialSphere-AmbiX3D */
+    /* Class І: On-Screen Playable Virtual Instruments & Modular Macro Rack (Wave UI-3) */
+    DrumMatrix16      = 35, /* #46 ChronoDrums-Studio32 */
+    SamplerSfzEditor  = 36, /* #47 ChronoSampler-ECC */
+    KeysGrandEpB3     = 37, /* #48 ChronoKeys-GrandEPB3 */
+    PolyWaveSynth3D   = 38, /* #49 PolyWave-VASynth */
+    EffectRackStinger = 39  /* #50 ChronoEffectRack-Stinger */
 };
 
 struct CfxEqNodeUi {
@@ -198,6 +214,76 @@ struct CfxStudioWindow {
     bool  align_pol_invert  = false;
     float align_delay_smp   = 137.4f;
 
+    /* Class З: Psychacoustic Spaces, Chamber Blueprint & Granular Delays (Wave UI-3) */
+    int   vs_era            = 2;     /* 0=1970s Dark, 1=1980s Crisp, 2=NOW 3D */
+    bool  vs_ducker_on      = true;
+    float vs_decay_s        = 2.4f;  /* 0.2..12.0 s */
+    float vs_damp[3]{ 0.70f, 0.55f, 0.35f }; /* Low, Mid, High damping */
+    int   cap_chamber_idx   = 0;     /* 0..3 Chambers 1..4 */
+    bool  cap_mono_compat   = false;
+    float cap_mic_dist      = 0.45f; /* 0.05=Near .. 0.95=Far */
+    float cap_mic_angle     = 0.50f; /* 0.0..1.0 stereo spread */
+    int   ir_rom_idx        = 0;     /* 0..7 ROM_ARENA spaces */
+    float ir_predelay_ms    = 18.0f;
+    float ir_stretch_pct    = 100.0f;/* 50..200% */
+    float ir_tilt           = 0.0f;  /* -1..+1 Low/High decay tilt */
+    float cloud_warp        = 0.45f; /* 0..1 */
+    int   cloud_shim_mode   = 0;     /* 0=+1 Oct, 1=+5th, 2=-1 Oct */
+    bool  cloud_freeze      = false;
+    int   echo_style_idx    = 0;     /* 0..29 (30 echo styles) */
+    bool  echo_sync         = true;
+    float echo_swing_pct    = 15.0f; /* 0..66% */
+    float echo_feel_ms      = 0.0f;  /* -30..+30 ms Rush/Drag */
+    float grain_size_ms     = 85.0f; /* 10..400 ms */
+    float grain_pitch_st    = 12.0f; /* -24..+24 st */
+    bool  grain_reverse     = true;
+    bool  grain_recycle     = true;
+
+    /* Class И: Polar Stereo Fan & 3D AmbiX Dome (Wave UI-3) */
+    float stereo_width[4]{ 0.35f, 1.00f, 1.20f, 1.35f }; /* 0..2.0 (0..200%) */
+    float stereo_cs_bal     = 0.50f; /* Center <-> Sides */
+    bool  stereo_solo_side  = false;
+    int   spatial_fmt       = 1;     /* 0=7.1.4, 1=AmbiX, 2=Binaural */
+    float spatial_azim_deg  = 0.0f;  /* -180..+180 deg */
+    float spatial_elev_deg  = 15.0f; /* -90..+90 deg */
+    float spatial_dist      = 0.60f; /* 0.1..1.0 */
+    float binaural_yaw      = 0.0f;
+
+    /* Class І: On-Screen Playable Instruments & Modular Macro Rack (Wave UI-3) */
+    int   drum_kit_idx      = 0;     /* 0=Studio, 1=Rock, 2=Live */
+    int   drum_last_pad     = -1;
+    float drum_last_vel     = 0.0f;
+    uint8_t drum_rr[16]{};
+    bool  drum_hh_choked    = false;
+    float drum_bus_mix[4]{ 0.90f, 0.65f, 0.45f, 0.50f }; /* Direct, OH, Room, Punch */
+    int   sampler_art_idx   = 0;     /* 0=Strings, 1=Brass, 2=Choir, 3=Pluck (C0..D#0) */
+    float sampler_start     = 0.05f;
+    float sampler_loop_s    = 0.25f;
+    float sampler_loop_e    = 0.75f;
+    float sampler_xfade     = 0.12f;
+    bool  sampler_sustain   = false;
+    int   keys_engine       = 0;     /* 0=Concert Grand, 1=Tine EP, 2=Hammond B3 */
+    float keys_drawbars[9]{ 0.85f, 0.60f, 1.00f, 0.75f, 0.35f, 0.25f, 0.15f, 0.10f, 0.20f };
+    bool  keys_sustain      = false;
+    bool  keys_leslie_fast  = false;
+    int   keys_last_note    = 60;
+    float pw_wt_morph       = 0.50f; /* 0..1 */
+    float pw_cutoff_norm    = 0.65f; /* 0..1 */
+    float pw_res_norm       = 0.25f; /* 0..1 */
+    float pw_adsr[4]{ 0.05f, 0.25f, 0.70f, 0.30f };
+    bool  pw_arp_on         = false;
+    bool  pw_svf_mode       = false;
+    float pw_pitch_bend     = 0.0f;  /* -1..+1 */
+    float pw_mod_wheel      = 0.20f; /* 0..1 */
+    int   rack_routing      = 0;     /* 0=Serial, 1=Parallel MS, 2=3-Band LR4 */
+    float rack_macros[8]{ 0.5f, 0.25f, 0.4f, 0.6f, 0.2f, 0.3f, 0.5f, 0.8f };
+    int   rack_last_stinger = -1;    /* 0=SubDrop, 1=Riser, 2=Whoosh, 3=Chime */
+    float rack_fire_state   = 0.0f;
+
+    /* Lock-free zero-allocation MIDI event buffer for on-screen playable instruments (#46..#50) */
+    CfxMidiEvent pending_midi[16]{};
+    uint32_t     pending_midi_count = 0u;
+
     /* Keyboard inline value entry & drag state */
     int         editing_knob = -1;
     std::string edit_buffer;
@@ -207,7 +293,7 @@ struct CfxStudioWindow {
     bool        dragging_knee    = false;
     bool        dragging_ceiling = false;
     bool        dragging_morph   = false;
-    int         dragging_w2_mode = 0; /* 1=RxFloor, 2=RxSplit, 3=DeClip, 4=Choir, 5=AF_XY, 6=VocPaint, 7=MicA, 8=MicB, 9=GEQ, 10=StepSeq, 11=PhaseWheel */
+    int         dragging_w2_mode = 0; /* 1..11 Wave2; 20..39 Wave3 */
     int         dragging_w2_idx  = 0;
     float       drag_last_x = 0.0f, drag_last_y = 0.0f;
 
@@ -218,6 +304,13 @@ struct CfxStudioWindow {
     void layout(float w, float h);
     void update_telemetry(float dt_sec, const CfxCrossTrackBus *bus = nullptr) noexcept;
     void draw(Canvas &c);
+
+    /* Zero-allocation on-screen MIDI helpers for #46..#50 */
+    void emit_midi_note(uint8_t note, uint8_t vel7, bool note_on = true) noexcept;
+    void emit_midi_cc(uint8_t cc, uint8_t val7) noexcept;
+    uint32_t consume_pending_midi(CfxMidiEvent *dst, uint32_t cap) noexcept;
+    bool process_bound_instance_block(const float *const *in_p, float *const *out_p,
+                                      uint32_t ch, uint32_t frames) noexcept;
 
     bool pointer_down(float x, float y, int click_count = 1, bool shift = false);
     void pointer_move(float x, float y, bool dragging, bool shift = false);
@@ -244,10 +337,12 @@ struct CfxStudioWindow {
     int               verify_zero_overlaps() const;
 };
 
-/* Returns canonical plugin lists for Visual UI Wave 1 (23) & Wave 2 (14 new -> 37 total) */
+/* Returns canonical plugin lists for Visual UI Wave 1 (23), Wave 2 (14), Wave 3 (13) -> All 50 */
 const std::vector<std::string> &cfx_ui_wave1_plugin_names();
 const std::vector<std::string> &cfx_ui_wave2_plugin_names();
+const std::vector<std::string> &cfx_ui_wave3_plugin_names();
 const std::vector<std::string> &cfx_ui_all37_plugin_names();
+const std::vector<std::string> &cfx_ui_all50_plugin_names();
 CfxCanvasClass classify_cfx_plugin(const std::string &name) noexcept;
 
 } /* namespace daw::ui */

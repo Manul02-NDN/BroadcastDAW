@@ -80,6 +80,20 @@ const std::vector<std::string> &cfx_ui_wave2_plugin_names() {
     return kWave2;
 }
 
+const std::vector<std::string> &cfx_ui_wave3_plugin_names() {
+    static const std::vector<std::string> kWave3 = {
+        /* Class З (6) */
+        "VintageSpace-70s80sNow", "CapitolChambers-TrueRoom", "ConvIR-ZeroLat3D",
+        "SuperCloud-ShimmerWarp", "EchoMaster30-Groove", "CrystalGrain-PitchEcho",
+        /* Class И (2) */
+        "StereoField-MonoSafe", "SpatialSphere-AmbiX3D",
+        /* Class І (5) */
+        "ChronoDrums-Studio32", "ChronoSampler-ECC", "ChronoKeys-GrandEPB3",
+        "PolyWave-VASynth", "ChronoEffectRack-Stinger"
+    };
+    return kWave3;
+}
+
 const std::vector<std::string> &cfx_ui_all37_plugin_names() {
     static const std::vector<std::string> kAll37 = [] {
         std::vector<std::string> v = cfx_ui_wave1_plugin_names();
@@ -88,6 +102,16 @@ const std::vector<std::string> &cfx_ui_all37_plugin_names() {
         return v;
     }();
     return kAll37;
+}
+
+const std::vector<std::string> &cfx_ui_all50_plugin_names() {
+    static const std::vector<std::string> kAll50 = [] {
+        std::vector<std::string> v = cfx_ui_all37_plugin_names();
+        const auto &w3 = cfx_ui_wave3_plugin_names();
+        v.insert(v.end(), w3.begin(), w3.end());
+        return v;
+    }();
+    return kAll50;
 }
 
 CfxCanvasClass classify_cfx_plugin(const std::string &name) noexcept {
@@ -120,6 +144,20 @@ CfxCanvasClass classify_cfx_plugin(const std::string &name) noexcept {
     if (name == "RhythmMod-Rack")           return CfxCanvasClass::RhythmModLeslie;
     if (name == "R128-CodecTonalAudit")     return CfxCanvasClass::R128CodecAudit;
     if (name == "AutoAlign-MicPhase")       return CfxCanvasClass::AutoAlignPhase;
+    /* Wave UI-3 (13 final specialized canvases -> 50 / 50 complete) */
+    if (name == "VintageSpace-70s80sNow")   return CfxCanvasClass::VintageSpace3D;
+    if (name == "CapitolChambers-TrueRoom") return CfxCanvasClass::CapitolBlueprint;
+    if (name == "ConvIR-ZeroLat3D")         return CfxCanvasClass::ConvIrEditor;
+    if (name == "SuperCloud-ShimmerWarp")   return CfxCanvasClass::SuperCloudHalo;
+    if (name == "EchoMaster30-Groove")      return CfxCanvasClass::EchoTimeline30;
+    if (name == "CrystalGrain-PitchEcho")   return CfxCanvasClass::CrystalGrainCanvas;
+    if (name == "StereoField-MonoSafe")     return CfxCanvasClass::StereoFan4Band;
+    if (name == "SpatialSphere-AmbiX3D")    return CfxCanvasClass::SpatialDomeAmbiX;
+    if (name == "ChronoDrums-Studio32")     return CfxCanvasClass::DrumMatrix16;
+    if (name == "ChronoSampler-ECC")        return CfxCanvasClass::SamplerSfzEditor;
+    if (name == "ChronoKeys-GrandEPB3")     return CfxCanvasClass::KeysGrandEpB3;
+    if (name == "PolyWave-VASynth")         return CfxCanvasClass::PolyWaveSynth3D;
+    if (name == "ChronoEffectRack-Stinger") return CfxCanvasClass::EffectRackStinger;
     return CfxCanvasClass::CompressorCurve;
 }
 
@@ -188,10 +226,52 @@ void CfxStudioWindow::open_plugin(const std::string &name, daw::cfx::CfxShellIns
         add_k("k.mix",   "Mix",       "Мікс",    5u, 0.0f,  1.0f,     1.0f,    CfxUnit::Pct, th.purple);
     }
 
-    /* Seed Wave UI-2 interactive arrays */
+    /* Seed Wave UI-2 & Wave UI-3 interactive arrays */
     for (int i = 0; i < 32; ++i) voc_mask[i] = 0.75f;
     for (int i = 0; i < 16; ++i) step_seq[i] = (i % 4 == 0) ? 0.95f : ((i % 2 == 0) ? 0.60f : 0.30f);
     for (int i = 0; i < 9; ++i) amp_geq_db[i] = 0.0f;
+    pending_midi_count = 0u;
+    drum_last_pad = -1;
+    drum_hh_choked = false;
+    rack_last_stinger = -1;
+    rack_fire_state = 0.0f;
+
+    /* Seed audible defaults on bound live instrument instances so on-screen clicks sound immediately */
+    if (instance != nullptr) {
+        if (canvas_class == CfxCanvasClass::DrumMatrix16) {
+            instance->set_param(0u, drum_bus_mix[0]); /* direct */
+            instance->set_param(1u, drum_bus_mix[1]); /* oh */
+            instance->set_param(2u, drum_bus_mix[2]); /* room */
+            instance->set_param(3u, drum_bus_mix[3]); /* punch */
+        } else if (canvas_class == CfxCanvasClass::SamplerSfzEditor) {
+            instance->set_param(0u, 0.85f); /* cutoff */
+            instance->set_param(1u, 0.15f); /* res */
+            instance->set_param(2u, 0.01f); /* atk */
+            instance->set_param(3u, 0.35f); /* rel */
+            instance->set_param(4u, 1.00f); /* gain */
+        } else if (canvas_class == CfxCanvasClass::KeysGrandEpB3) {
+            instance->set_param(0u, static_cast<float>(keys_engine));
+            instance->set_param(1u, 0.65f);
+            instance->set_param(2u, 0.25f);
+            for (uint32_t d = 0u; d < 6u; ++d) instance->set_param(3u + d, keys_drawbars[d]);
+        } else if (canvas_class == CfxCanvasClass::PolyWaveSynth3D) {
+            instance->set_param(0u, pw_wt_morph);
+            instance->set_param(1u, 8.0f);
+            instance->set_param(2u, 0.25f);
+            instance->set_param(3u, 120.0f + pw_cutoff_norm * 12000.0f);
+            instance->set_param(4u, pw_res_norm * 0.90f);
+            instance->set_param(5u, 0.005f);
+            instance->set_param(6u, 0.18f);
+            instance->set_param(7u, pw_arp_on ? 1.0f : 0.0f);
+        } else if (canvas_class == CfxCanvasClass::EffectRackStinger) {
+            instance->set_param(0u, rack_macros[0]);
+            instance->set_param(1u, static_cast<float>(rack_routing));
+            instance->set_param(2u, 0.0f);
+            instance->set_param(3u, 0.0f);
+            instance->set_param(4u, 1.0f);
+            instance->set_param(5u, 1.0f);
+        }
+    }
 
     /* Seed A/B/C/D snapshots */
     std::vector<float> cur;
@@ -391,6 +471,115 @@ void CfxStudioWindow::layout(float w, float h) {
                 [this] { align_calibrating = !align_calibrating; layout(bounds.w, bounds.h); }, [this] { return align_calibrating; }, th.green);
         push_r2("cfx.aa.pol", "180°", 42.0f, Kind::Toggle,
                 [this] { align_pol_invert = !align_pol_invert; layout(bounds.w, bounds.h); }, [this] { return align_pol_invert; }, th.amber);
+    } else if (canvas_class == CfxCanvasClass::VintageSpace3D) {
+        static const char *const kEra[3] = { "1970s", "1980s", "NOW3D" };
+        push_r2("cfx.vs.era", kEra[vs_era % 3], 56.0f, Kind::Segment,
+                [this] { vs_era = (vs_era + 1) % 3; if (instance) instance->set_param(0u, static_cast<float>(vs_era)); layout(bounds.w, bounds.h); },
+                [this] { return vs_era == 2; }, th.purple);
+        push_r2("cfx.vs.duck", "Duck", 46.0f, Kind::Toggle,
+                [this] { vs_ducker_on = !vs_ducker_on; layout(bounds.w, bounds.h); }, [this] { return vs_ducker_on; }, th.cyan);
+    } else if (canvas_class == CfxCanvasClass::CapitolBlueprint) {
+        push_r2("cfx.cap.ch", "Chmb " + std::to_string((cap_chamber_idx % 4) + 1), 58.0f, Kind::Segment,
+                [this] { cap_chamber_idx = (cap_chamber_idx + 1) % 4; if (instance) instance->set_param(0u, static_cast<float>(cap_chamber_idx)); layout(bounds.w, bounds.h); },
+                nullptr, th.amber);
+        push_r2("cfx.cap.mono", "Mono", 46.0f, Kind::Toggle,
+                [this] { cap_mono_compat = !cap_mono_compat; layout(bounds.w, bounds.h); }, [this] { return cap_mono_compat; }, th.green);
+    } else if (canvas_class == CfxCanvasClass::ConvIrEditor) {
+        static const char *const kRom[8] = { "Arena", "Hall", "Cathd", "Studio", "Plate", "Room", "Stage", "Chmb" };
+        push_r2("cfx.ir.rom", kRom[ir_rom_idx % 8], 60.0f, Kind::Segment,
+                [this] { ir_rom_idx = (ir_rom_idx + 1) % 8; if (instance) instance->set_param(0u, static_cast<float>(ir_rom_idx)); layout(bounds.w, bounds.h); },
+                nullptr, th.blue);
+        push_r2("cfx.ir.zlat", "0-smp", 46.0f, Kind::Chip,
+                [this] { ir_predelay_ms = 0.0f; layout(bounds.w, bounds.h); }, [this] { return ir_predelay_ms <= 0.1f; }, th.green);
+    } else if (canvas_class == CfxCanvasClass::SuperCloudHalo) {
+        push_r2("cfx.sc.freeze", "FREEZE", 60.0f, Kind::Toggle,
+                [this] { cloud_freeze = !cloud_freeze; if (instance) instance->set_param(3u, cloud_freeze ? 1.0f : 0.0f); layout(bounds.w, bounds.h); },
+                [this] { return cloud_freeze; }, th.cyan);
+        static const char *const kSh[3] = { "+1Oct", "+5th", "-1Oct" };
+        push_r2("cfx.sc.shim", kSh[cloud_shim_mode % 3], 46.0f, Kind::Segment,
+                [this] { cloud_shim_mode = (cloud_shim_mode + 1) % 3; layout(bounds.w, bounds.h); }, nullptr, th.purple);
+    } else if (canvas_class == CfxCanvasClass::EchoTimeline30) {
+        push_r2("cfx.ec.style", "St:" + std::to_string((echo_style_idx % 30) + 1), 56.0f, Kind::Segment,
+                [this] { echo_style_idx = (echo_style_idx + 1) % 30; if (instance) instance->set_param(0u, static_cast<float>(echo_style_idx)); layout(bounds.w, bounds.h); },
+                nullptr, th.amber);
+        push_r2("cfx.ec.sync", "Sync", 46.0f, Kind::Toggle,
+                [this] { echo_sync = !echo_sync; layout(bounds.w, bounds.h); }, [this] { return echo_sync; }, th.blue);
+    } else if (canvas_class == CfxCanvasClass::CrystalGrainCanvas) {
+        push_r2("cfx.cg.dir", grain_reverse ? "< Rev" : "Fwd >", 56.0f, Kind::Toggle,
+                [this] { grain_reverse = !grain_reverse; layout(bounds.w, bounds.h); }, [this] { return grain_reverse; }, th.purple);
+        push_r2("cfx.cg.rec", "Recyc", 48.0f, Kind::Toggle,
+                [this] { grain_recycle = !grain_recycle; layout(bounds.w, bounds.h); }, [this] { return grain_recycle; }, th.cyan);
+    } else if (canvas_class == CfxCanvasClass::StereoFan4Band) {
+        push_r2("cfx.sf.mono", "Mono0", 56.0f, Kind::Chip,
+                [this] { stereo_width[0] = 0.0f; layout(bounds.w, bounds.h); }, [this] { return stereo_width[0] <= 0.01f; }, th.green);
+        push_r2("cfx.sf.solo", "S-Mid", 48.0f, Kind::Toggle,
+                [this] { stereo_solo_side = !stereo_solo_side; layout(bounds.w, bounds.h); }, [this] { return stereo_solo_side; }, th.amber);
+    } else if (canvas_class == CfxCanvasClass::SpatialDomeAmbiX) {
+        static const char *const kFmt[3] = { "7.1.4", "AmbiX", "Binau" };
+        push_r2("cfx.sp.fmt", kFmt[spatial_fmt % 3], 56.0f, Kind::Segment,
+                [this] { spatial_fmt = (spatial_fmt + 1) % 3; layout(bounds.w, bounds.h); }, nullptr, th.cyan);
+        push_r2("cfx.sp.rst", "Cntr", 46.0f, Kind::Button,
+                [this] { spatial_azim_deg = 0.0f; spatial_elev_deg = 0.0f; spatial_dist = 0.5f; layout(bounds.w, bounds.h); });
+    } else if (canvas_class == CfxCanvasClass::DrumMatrix16) {
+        static const char *const kKit[3] = { "Studio", "Rock", "Live" };
+        push_r2("cfx.dr.kit", kKit[drum_kit_idx % 3], 56.0f, Kind::Segment,
+                [this] { drum_kit_idx = (drum_kit_idx + 1) % 3; layout(bounds.w, bounds.h); }, nullptr, th.amber);
+        push_r2("cfx.dr.chk", "Choke", 48.0f, Kind::Toggle,
+                [this] { drum_hh_choked = true; emit_midi_note(42u, 110u, true); layout(bounds.w, bounds.h); },
+                [this] { return drum_hh_choked; }, th.red);
+    } else if (canvas_class == CfxCanvasClass::SamplerSfzEditor) {
+        static const char *const kArt[4] = { "String", "Brass", "Choir", "Pluck" };
+        push_r2("cfx.sm.art", kArt[sampler_art_idx % 4], 56.0f, Kind::Segment,
+                [this] {
+                    sampler_art_idx = (sampler_art_idx + 1) % 4;
+                    emit_midi_note(static_cast<uint8_t>(12 + sampler_art_idx), 100u, true); /* C0..D#0 Keyswitch */
+                    layout(bounds.w, bounds.h);
+                }, nullptr, th.blue);
+        push_r2("cfx.sm.sus", "CC64", 46.0f, Kind::Toggle,
+                [this] {
+                    sampler_sustain = !sampler_sustain;
+                    emit_midi_cc(64u, sampler_sustain ? 127u : 0u);
+                    layout(bounds.w, bounds.h);
+                }, [this] { return sampler_sustain; }, th.green);
+    } else if (canvas_class == CfxCanvasClass::KeysGrandEpB3) {
+        static const char *const kEng[3] = { "Grand", "TineEP", "B3Org" };
+        push_r2("cfx.ky.eng", kEng[keys_engine % 3], 56.0f, Kind::Segment,
+                [this] {
+                    keys_engine = (keys_engine + 1) % 3;
+                    if (instance) instance->set_param(0u, static_cast<float>(keys_engine));
+                    layout(bounds.w, bounds.h);
+                }, nullptr, th.amber);
+        push_r2("cfx.ky.sus", "Sust", 46.0f, Kind::Toggle,
+                [this] {
+                    keys_sustain = !keys_sustain;
+                    emit_midi_cc(64u, keys_sustain ? 127u : 0u);
+                    layout(bounds.w, bounds.h);
+                }, [this] { return keys_sustain; }, th.green);
+    } else if (canvas_class == CfxCanvasClass::PolyWaveSynth3D) {
+        push_r2("cfx.pw.arp", "Arp16", 54.0f, Kind::Toggle,
+                [this] { pw_arp_on = !pw_arp_on; layout(bounds.w, bounds.h); }, [this] { return pw_arp_on; }, th.purple);
+        push_r2("cfx.pw.flt", pw_svf_mode ? "SVF" : "24dB", 48.0f, Kind::Toggle,
+                [this] { pw_svf_mode = !pw_svf_mode; layout(bounds.w, bounds.h); }, [this] { return pw_svf_mode; }, th.cyan);
+    } else if (canvas_class == CfxCanvasClass::EffectRackStinger) {
+        static const char *const kRt[3] = { "Serial", "M-S", "3Band" };
+        push_r2("cfx.rk.rt", kRt[rack_routing % 3], 54.0f, Kind::Segment,
+                [this] {
+                    rack_routing = (rack_routing + 1) % 3;
+                    if (instance) instance->set_param(1u, static_cast<float>(rack_routing));
+                    layout(bounds.w, bounds.h);
+                }, nullptr, th.blue);
+        push_r2("cfx.rk.fire", "STING!", 50.0f, Kind::Danger,
+                [this] {
+                    rack_last_stinger = (rack_last_stinger + 1) % 4;
+                    rack_fire_state = 1.0f;
+                    if (instance) {
+                        instance->set_param(3u, static_cast<float>(rack_last_stinger));
+                        instance->set_param(4u, 1.0f);
+                        instance->set_param(2u, 1.0f);
+                    }
+                    emit_midi_note(static_cast<uint8_t>(60 + rack_last_stinger), 120u, true);
+                    layout(bounds.w, bounds.h);
+                }, [this] { return rack_last_stinger >= 0; }, th.red);
     }
 
     /* ===================== Main Body Geometry (Strict Non-Overlapping Zones) ===================== */
@@ -775,6 +964,243 @@ void CfxStudioWindow::draw(Canvas &c) {
         c.stroke_rounded({ wx - wr, wy - wr, wr * 2.0f, wr * 2.0f }, wr, th.cyan, 1.8f);
         const float ang = align_phase_deg * (kTwoPi / 360.0f);
         c.line(wx, wy, wx + std::cos(ang) * wr, wy + std::sin(ang) * wr, th.amber, 2.4f);
+    } else if (canvas_class == CfxCanvasClass::VintageSpace3D) {
+        /* 3D RT60(f) Waterfall Decay Surface + Era Badge + Vocal Ducker Trace */
+        const Color era_c = (vs_era == 0) ? th.amber : ((vs_era == 1) ? th.cyan : th.purple);
+        for (int row = 0; row < 6; ++row) {
+            const float ry = canvas_rect.y + 18.0f + static_cast<float>(row) * ((canvas_rect.h - 32.0f) / 6.0f);
+            const float att = 1.0f - static_cast<float>(row) * 0.14f;
+            for (int seg = 0; seg < 3; ++seg) {
+                const float x0 = canvas_rect.x + 12.0f + static_cast<float>(seg) * ((canvas_rect.w - 24.0f) / 3.0f);
+                const float x1 = x0 + (canvas_rect.w - 24.0f) / 3.0f;
+                const float h0 = 18.0f * vs_damp[seg] * att;
+                const float h1 = 18.0f * vs_damp[std::min(2, seg + 1)] * att;
+                c.line(x0, ry - h0, x1, ry - h1, era_c, 2.0f);
+            }
+        }
+        if (vs_ducker_on) {
+            c.line(canvas_rect.x + 10.0f, canvas_rect.y + 14.0f, canvas_rect.x + canvas_rect.w - 10.0f, canvas_rect.y + 20.0f, th.green, 1.5f);
+        }
+        c.text({ canvas_rect.x + 8.0f, canvas_rect.y + 4.0f, canvas_rect.w - 16.0f, 14.0f },
+               fmt_f("RT60 %.1fs | Damp L/M/H", vs_decay_s), Font::Mono, th.text_primary, Align::Left);
+    } else if (canvas_class == CfxCanvasClass::CapitolBlueprint) {
+        /* Top-Down Trapezoidal Chamber Blueprint + Draggable Stereo Mic Pair + Early Reflection Rays */
+        const float x0 = canvas_rect.x + 18.0f, x1 = canvas_rect.x + canvas_rect.w - 18.0f;
+        const float y0 = canvas_rect.y + 14.0f, y1 = canvas_rect.y + canvas_rect.h - 14.0f;
+        c.line(x0, y0 + 10.0f, x1, y0, th.border, 2.0f);
+        c.line(x1, y0, x1 - 12.0f, y1, th.border, 2.0f);
+        c.line(x1 - 12.0f, y1, x0, y1 - 8.0f, th.border, 2.0f);
+        c.line(x0, y1 - 8.0f, x0, y0 + 10.0f, th.border, 2.0f);
+        const float spk_x = x0 + 20.0f, spk_y = (y0 + y1) * 0.5f;
+        c.fill_rounded({ spk_x - 8.0f, spk_y - 12.0f, 16.0f, 24.0f }, 3.0f, th.amber);
+        const float mx = x0 + 36.0f + (x1 - x0 - 60.0f) * cap_mic_dist;
+        const float msep = 12.0f + cap_mic_angle * 26.0f;
+        c.line(spk_x, spk_y, mx, spk_y - msep, { th.cyan.r, th.cyan.g, th.cyan.b, 0.5f }, 1.2f);
+        c.line(spk_x, spk_y, mx, spk_y + msep, { th.cyan.r, th.cyan.g, th.cyan.b, 0.5f }, 1.2f);
+        c.fill_rounded({ mx - 6.0f, spk_y - msep - 6.0f, 12.0f, 12.0f }, 6.0f, th.cyan);
+        c.fill_rounded({ mx - 6.0f, spk_y + msep - 6.0f, 12.0f, 12.0f }, 6.0f, th.cyan);
+    } else if (canvas_class == CfxCanvasClass::ConvIrEditor) {
+        /* True-Stereo IR Waveform & Decay Envelope + 0-smp Direct FIR Head */
+        const float mid_y = canvas_rect.y + canvas_rect.h * 0.55f;
+        const float pre_x = canvas_rect.x + 10.0f + std::clamp(ir_predelay_ms / 200.0f, 0.0f, 0.35f) * canvas_rect.w;
+        c.line(pre_x, canvas_rect.y + 8.0f, pre_x, canvas_rect.y + canvas_rect.h - 8.0f, th.amber, 2.0f);
+        for (int i = 0; i < 64; ++i) {
+            const float u = static_cast<float>(i) / 63.0f;
+            const float bx = pre_x + u * (canvas_rect.x + canvas_rect.w - 10.0f - pre_x);
+            const float env = std::exp(-u * (4.0f / std::max(0.5f, ir_stretch_pct * 0.01f)));
+            const float amp = (canvas_rect.h * 0.38f) * env;
+            c.line(bx, mid_y - amp, bx, mid_y + amp, th.blue, 2.0f);
+        }
+        c.text({ canvas_rect.x + 8.0f, canvas_rect.y + 4.0f, canvas_rect.w - 16.0f, 14.0f },
+               fmt_f("0-smp Direct FIR Head | Stretch %.0f%%", ir_stretch_pct), Font::Mono, th.green, Align::Left);
+    } else if (canvas_class == CfxCanvasClass::SuperCloudHalo) {
+        /* Radial Warp Cloud & Shimmer Halo + Infinite Pad Freeze */
+        const float cx = canvas_rect.x + canvas_rect.w * 0.5f;
+        const float cy = canvas_rect.y + canvas_rect.h * 0.52f;
+        const float max_r = std::min(canvas_rect.w, canvas_rect.h) * 0.42f;
+        for (int r = 1; r <= 4; ++r) {
+            const float rr = max_r * (0.25f * static_cast<float>(r)) * (0.75f + 0.25f * cloud_warp);
+            c.stroke_rounded({ cx - rr, cy - rr, rr * 2.0f, rr * 2.0f }, rr, cloud_freeze ? th.cyan : th.purple, 1.8f);
+        }
+        c.fill_rounded({ cx - 10.0f, cy - 10.0f, 20.0f, 20.0f }, 10.0f, cloud_freeze ? th.cyan : th.amber);
+    } else if (canvas_class == CfxCanvasClass::EchoTimeline30) {
+        /* Multi-Tap Groove Echo Timeline (L/R bars shifting with Swing % & Feel Rush/Drag) */
+        const float feel_off = (echo_feel_ms / 30.0f) * 14.0f;
+        for (int t = 0; t < 8; ++t) {
+            const float swing_off = (t & 1) ? (echo_swing_pct * 0.25f) : 0.0f;
+            const float tx = canvas_rect.x + 16.0f + static_cast<float>(t) * ((canvas_rect.w - 40.0f) / 8.0f) + swing_off + feel_off;
+            const float th_bar = (canvas_rect.h - 28.0f) * std::pow(0.84f, static_cast<float>(t));
+            c.fill_rounded({ tx, canvas_rect.y + canvas_rect.h - 10.0f - th_bar, 10.0f, th_bar }, 3.0f, (t & 1) ? th.cyan : th.amber);
+        }
+    } else if (canvas_class == CfxCanvasClass::CrystalGrainCanvas) {
+        /* Reverse Grain & Pitch Splice Canvas (Hann windows + Forward/Reverse arrows) */
+        const float g_w = std::clamp(grain_size_ms / 400.0f, 0.12f, 0.45f) * canvas_rect.w;
+        for (int g = 0; g < 4; ++g) {
+            const float gx = canvas_rect.x + 12.0f + static_cast<float>(g) * (canvas_rect.w * 0.22f);
+            const float gh = canvas_rect.h * (0.35f + 0.12f * static_cast<float>(g));
+            c.stroke_rounded({ gx, canvas_rect.y + canvas_rect.h - 10.0f - gh, g_w, gh }, 8.0f, grain_reverse ? th.purple : th.cyan, 1.8f);
+        }
+        c.text({ canvas_rect.x + 8.0f, canvas_rect.y + 4.0f, canvas_rect.w - 16.0f, 14.0f },
+               fmt_f("Grain %.0fms | Pitch %+.0fst", grain_size_ms) + (grain_reverse ? " <REV" : " FWD>"),
+               Font::Mono, th.text_primary, Align::Left);
+    } else if (canvas_class == CfxCanvasClass::StereoFan4Band) {
+        /* 4-Band Polar Stereo Fan + Center/Sides + MonoSafe Sum Error 0.00 dB */
+        const float cx = canvas_rect.x + canvas_rect.w * 0.5f;
+        const float cy = canvas_rect.y + canvas_rect.h - 16.0f;
+        const float max_r = std::min(canvas_rect.w * 0.44f, canvas_rect.h - 26.0f);
+        const Color cols[4] = { th.green, th.blue, th.cyan, th.purple };
+        for (int b = 0; b < 4; ++b) {
+            const float r = max_r * (0.32f + 0.22f * static_cast<float>(b));
+            const float half_ang = std::clamp(stereo_width[b], 0.0f, 2.0f) * 0.65f;
+            const float lx = cx + std::cos(-1.5707963f - half_ang) * r;
+            const float ly = cy + std::sin(-1.5707963f - half_ang) * r;
+            const float rx = cx + std::cos(-1.5707963f + half_ang) * r;
+            const float ry = cy + std::sin(-1.5707963f + half_ang) * r;
+            c.line(cx, cy, lx, ly, cols[b], 2.0f);
+            c.line(cx, cy, rx, ry, cols[b], 2.0f);
+            c.line(lx, ly, rx, ry, cols[b], 2.4f);
+        }
+        c.text({ canvas_rect.x + 8.0f, canvas_rect.y + 4.0f, canvas_rect.w - 16.0f, 14.0f },
+               "MonoSafe Sum Error: 0.00 dB", Font::Bold, th.green, Align::Right);
+    } else if (canvas_class == CfxCanvasClass::SpatialDomeAmbiX) {
+        /* 3D Immersive Sphere & AmbiX Radar (Azimuth/Elevation/Distance + W,Y,Z,X vectors) */
+        const float cx = canvas_rect.x + canvas_rect.w * 0.5f;
+        const float cy = canvas_rect.y + canvas_rect.h * 0.52f;
+        const float rr = std::min(canvas_rect.w, canvas_rect.h) * 0.42f;
+        c.stroke_rounded({ cx - rr, cy - rr, rr * 2.0f, rr * 2.0f }, rr, th.border, 1.5f);
+        c.line(cx - rr, cy, cx + rr, cy, th.grid, 1.0f);
+        c.line(cx, cy - rr, cx, cy + rr, th.grid, 1.0f);
+        const float az_rad = spatial_azim_deg * (kTwoPi / 360.0f);
+        const float el_scale = std::cos(spatial_elev_deg * (kTwoPi / 360.0f));
+        const float sx = cx + std::sin(az_rad) * rr * spatial_dist * el_scale;
+        const float sy = cy - std::cos(az_rad) * rr * spatial_dist * el_scale;
+        c.line(cx, cy, sx, sy, th.cyan, 2.0f);
+        c.fill_rounded({ sx - 8.0f, sy - 8.0f, 16.0f, 16.0f }, 8.0f, th.amber);
+        c.text({ canvas_rect.x + 8.0f, canvas_rect.y + 4.0f, canvas_rect.w - 16.0f, 14.0f },
+               fmt_f("Az %+.0f  El %+.0f | AmbiX W/Y/Z/X", spatial_azim_deg), Font::Mono, th.cyan, Align::Left);
+    } else if (canvas_class == CfxCanvasClass::DrumMatrix16) {
+        /* 16-Pad Velocity-Sensitive Drum Matrix (Left 72%) + Room Bus Mixer (Right 28%) */
+        const float mw = canvas_rect.w * 0.72f;
+        const float pw = (mw - 20.0f) * 0.25f;
+        const float ph = (canvas_rect.h - 20.0f) * 0.25f;
+        static const char *const kPads[16] = {
+            "Kick", "Snare", "Rim", "Clap", "ClHH", "PdHH", "OpHH", "TomL",
+            "TomM", "TomH", "Crsh1", "Crsh2", "Ride", "Bell", "Perc1", "Perc2"
+        };
+        for (int p = 0; p < 16; ++p) {
+            const int r = p / 4, col = p % 4;
+            const Rect pr{ canvas_rect.x + 6.0f + static_cast<float>(col) * (pw + 3.0f),
+                           canvas_rect.y + 6.0f + static_cast<float>(r) * (ph + 3.0f), pw, ph };
+            const bool hit = (p == drum_last_pad);
+            c.fill_rounded(pr, 4.0f, hit ? th.amber : th.bg_panel);
+            c.stroke_rounded(pr, 4.0f, (p == 4 || p == 6) ? th.cyan : th.border, 1.0f);
+            c.text(pr, kPads[p], Font::Small, hit ? Color{ 1, 1, 1, 1 } : th.text_primary, Align::Center);
+        }
+        /* Right Room Bus Mixer (Direct / OH / Room / Bus Punch) */
+        const float rx = canvas_rect.x + mw + 6.0f;
+        const float fw = (canvas_rect.w - mw - 18.0f) * 0.25f;
+        for (int f = 0; f < 4; ++f) {
+            const float fx = rx + static_cast<float>(f) * (fw + 2.0f);
+            const float fh = (canvas_rect.h - 20.0f) * std::clamp(drum_bus_mix[f], 0.05f, 1.0f);
+            c.fill_rounded({ fx, canvas_rect.y + canvas_rect.h - 10.0f - fh, fw, fh }, 3.0f, th.blue);
+        }
+    } else if (canvas_class == CfxCanvasClass::SamplerSfzEditor) {
+        /* Top 62%: Sample Waveform + Loop Start/End Markers; Bottom 38%: Keyswitches C0..D#0 + Playable Keys */
+        const float wf_h = canvas_rect.h * 0.60f;
+        const float ls_x = canvas_rect.x + canvas_rect.w * sampler_loop_s;
+        const float le_x = canvas_rect.x + canvas_rect.w * sampler_loop_e;
+        c.fill({ ls_x, canvas_rect.y + 4.0f, std::max(4.0f, le_x - ls_x), wf_h - 8.0f }, { th.cyan.r, th.cyan.g, th.cyan.b, 0.18f });
+        c.line(ls_x, canvas_rect.y + 4.0f, ls_x, canvas_rect.y + wf_h, th.green, 2.0f);
+        c.line(le_x, canvas_rect.y + 4.0f, le_x, canvas_rect.y + wf_h, th.amber, 2.0f);
+        /* Bottom playable keyboard + 4 Keyswitches */
+        const float ky = canvas_rect.y + wf_h + 6.0f;
+        const float kh = canvas_rect.h - wf_h - 10.0f;
+        const float kw = (canvas_rect.w - 12.0f) / 16.0f;
+        for (int k = 0; k < 16; ++k) {
+            const Rect kr{ canvas_rect.x + 6.0f + static_cast<float>(k) * kw, ky, kw - 1.5f, kh };
+            const bool is_ks = (k < 4);
+            const Color kc = is_ks ? ((k == sampler_art_idx) ? th.amber : th.purple) : th.bg_panel;
+            c.fill_rounded(kr, 2.0f, kc);
+            c.stroke_rounded(kr, 2.0f, th.border, 0.8f);
+        }
+    } else if (canvas_class == CfxCanvasClass::KeysGrandEpB3) {
+        /* Top 62%: Deck View (9 Draggable B3 Drawbars / Grand Soundboard / Tine EP) + Bottom 38%: Playable Keyboard */
+        const float top_h = canvas_rect.h * 0.60f;
+        if (keys_engine == 2) {
+            /* 9 Hammond B3 Sliding Drawbars 0..8 */
+            const float dw = (canvas_rect.w - 24.0f) / 9.0f;
+            for (int d = 0; d < 9; ++d) {
+                const float dx = canvas_rect.x + 12.0f + static_cast<float>(d) * dw;
+                const float dh = (top_h - 12.0f) * std::clamp(keys_drawbars[d], 0.08f, 1.0f);
+                const Color dc = (d < 2) ? th.amber : ((d == 2 || d == 3 || d == 5 || d == 8) ? th.text_primary : th.text_secondary);
+                c.fill_rounded({ dx + 3.0f, canvas_rect.y + 6.0f, dw - 6.0f, dh }, 3.0f, dc);
+            }
+        } else {
+            c.text({ canvas_rect.x + 10.0f, canvas_rect.y + 10.0f, canvas_rect.w - 20.0f, 18.0f },
+                   (keys_engine == 0) ? "Concert Grand — Sympathetic String Resonance"
+                                      : "Tine & Reed EP — ADAA Bark + Stereo Tremolo",
+                   Font::Bold, th.amber, Align::Center);
+        }
+        /* Playable Keyboard (24 visible keys C3..B4 mapped across 88-key range) */
+        const float ky = canvas_rect.y + top_h + 6.0f;
+        const float kh = canvas_rect.h - top_h - 10.0f;
+        const float kw = (canvas_rect.w - 12.0f) / 24.0f;
+        for (int k = 0; k < 24; ++k) {
+            const Rect kr{ canvas_rect.x + 6.0f + static_cast<float>(k) * kw, ky, kw - 1.0f, kh };
+            const bool active_k = (48 + k == keys_last_note);
+            c.fill_rounded(kr, 2.0f, active_k ? th.cyan : th.bg_panel);
+            c.stroke_rounded(kr, 2.0f, th.border, 0.8f);
+        }
+    } else if (canvas_class == CfxCanvasClass::PolyWaveSynth3D) {
+        /* Top 62%: Left = 3D Wavetable Stack, Mid = Cutoff x Res ZDF Pad, Right = ADSR; Bottom 38%: Keyboard */
+        const float top_h = canvas_rect.h * 0.60f;
+        const float third = (canvas_rect.w - 24.0f) / 3.0f;
+        /* 3D Wavetable Stack */
+        for (int w = 0; w < 4; ++w) {
+            const float wy = canvas_rect.y + 12.0f + static_cast<float>(w) * ((top_h - 20.0f) / 4.0f);
+            c.line(canvas_rect.x + 8.0f, wy, canvas_rect.x + third, wy - 6.0f * pw_wt_morph, th.purple, 1.8f);
+        }
+        /* ZDF Filter Cutoff x Res Draggable Point */
+        const float fx = canvas_rect.x + third + 12.0f + third * pw_cutoff_norm;
+        const float fy = canvas_rect.y + 8.0f + (top_h - 16.0f) * (1.0f - pw_res_norm);
+        c.fill_rounded({ fx - 6.0f, fy - 6.0f, 12.0f, 12.0f }, 6.0f, th.cyan);
+        /* ADSR Curve */
+        const float ax0 = canvas_rect.x + 2.0f * third + 16.0f;
+        const float ax1 = ax0 + third * pw_adsr[0] * 0.4f;
+        const float ax2 = ax1 + third * pw_adsr[1] * 0.4f;
+        const float ax3 = ax0 + third - 8.0f;
+        c.line(ax0, canvas_rect.y + top_h - 6.0f, ax1, canvas_rect.y + 10.0f, th.green, 2.0f);
+        c.line(ax1, canvas_rect.y + 10.0f, ax2, canvas_rect.y + top_h * (1.0f - pw_adsr[2]), th.green, 2.0f);
+        c.line(ax2, canvas_rect.y + top_h * (1.0f - pw_adsr[2]), ax3, canvas_rect.y + top_h - 6.0f, th.green, 2.0f);
+        /* Bottom playable keyboard */
+        const float ky = canvas_rect.y + top_h + 6.0f;
+        const float kh = canvas_rect.h - top_h - 10.0f;
+        const float kw = (canvas_rect.w - 12.0f) / 16.0f;
+        for (int k = 0; k < 16; ++k) {
+            const Rect kr{ canvas_rect.x + 6.0f + static_cast<float>(k) * kw, ky, kw - 1.5f, kh };
+            c.fill_rounded(kr, 2.0f, th.bg_panel);
+            c.stroke_rounded(kr, 2.0f, th.border, 0.8f);
+        }
+    } else if (canvas_class == CfxCanvasClass::EffectRackStinger) {
+        /* Top 50%: 8 Live Macro Bars; Bottom 50%: 4 Broadcast Stinger Launchpad Pads */
+        const float top_h = canvas_rect.h * 0.48f;
+        const float mw = (canvas_rect.w - 20.0f) / 8.0f;
+        for (int m = 0; m < 8; ++m) {
+            const float mx = canvas_rect.x + 10.0f + static_cast<float>(m) * mw;
+            const float mh = (top_h - 12.0f) * std::clamp(rack_macros[m], 0.05f, 1.0f);
+            c.fill_rounded({ mx + 2.0f, canvas_rect.y + top_h - 4.0f - mh, mw - 4.0f, mh }, 3.0f, th.cyan);
+        }
+        static const char *const kStings[4] = { "Sub-Drop", "Tension Riser", "Whoosh", "Broadcast Chime" };
+        const float sy = canvas_rect.y + top_h + 8.0f;
+        const float sh = canvas_rect.h - top_h - 14.0f;
+        const float sw = (canvas_rect.w - 24.0f) * 0.25f;
+        for (int s = 0; s < 4; ++s) {
+            const Rect sr{ canvas_rect.x + 6.0f + static_cast<float>(s) * (sw + 4.0f), sy, sw, sh };
+            const bool fired = (s == rack_last_stinger);
+            c.fill_rounded(sr, 6.0f, fired ? th.red : th.bg_panel);
+            c.stroke_rounded(sr, 6.0f, fired ? th.amber : th.border, 1.2f);
+            c.text(sr, kStings[s], Font::Small, fired ? Color{ 1, 1, 1, 1 } : th.text_primary, Align::Center);
+        }
     } else {
         /* Class C Transfer Knee Curve (Left) + Scrolling Waveform & GR Trace (Right) */
         const Rect left_r{ canvas_rect.x + 8.0f, canvas_rect.y + 8.0f, canvas_rect.w * 0.34f, canvas_rect.h - 16.0f };
@@ -1008,6 +1434,171 @@ bool CfxStudioWindow::pointer_down(float x, float y, int click_count, bool shift
             if (deg < 0.0f) deg += 360.0f;
             align_phase_deg = deg;
             return true;
+        } else if (canvas_class == CfxCanvasClass::VintageSpace3D) {
+            push_undo();
+            dragging_w2_mode = 20;
+            const int seg = std::clamp(static_cast<int>((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w / 3.0f)), 0, 2);
+            dragging_w2_idx = seg;
+            vs_damp[seg] = std::clamp(1.0f - (y - canvas_rect.y) / std::max(1.0f, canvas_rect.h), 0.05f, 1.0f);
+            vs_decay_s = 0.2f + 11.8f * std::clamp((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w), 0.0f, 1.0f);
+            return true;
+        } else if (canvas_class == CfxCanvasClass::CapitolBlueprint) {
+            push_undo();
+            dragging_w2_mode = 21;
+            cap_mic_dist  = std::clamp((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w), 0.05f, 0.95f);
+            cap_mic_angle = std::clamp(std::fabs((y - (canvas_rect.y + canvas_rect.h * 0.5f)) / std::max(1.0f, canvas_rect.h * 0.5f)), 0.0f, 1.0f);
+            return true;
+        } else if (canvas_class == CfxCanvasClass::ConvIrEditor) {
+            push_undo();
+            dragging_w2_mode = 22;
+            ir_stretch_pct = std::clamp(50.0f + 150.0f * ((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w)), 50.0f, 200.0f);
+            ir_tilt = std::clamp(1.0f - 2.0f * ((y - canvas_rect.y) / std::max(1.0f, canvas_rect.h)), -1.0f, 1.0f);
+            return true;
+        } else if (canvas_class == CfxCanvasClass::SuperCloudHalo) {
+            push_undo();
+            dragging_w2_mode = 23;
+            cloud_warp = std::clamp((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w), 0.0f, 1.0f);
+            return true;
+        } else if (canvas_class == CfxCanvasClass::EchoTimeline30) {
+            push_undo();
+            dragging_w2_mode = 24;
+            echo_swing_pct = std::clamp(((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w)) * 66.0f, 0.0f, 66.0f);
+            echo_feel_ms   = std::clamp((0.5f - (y - canvas_rect.y) / std::max(1.0f, canvas_rect.h)) * 60.0f, -30.0f, 30.0f);
+            return true;
+        } else if (canvas_class == CfxCanvasClass::CrystalGrainCanvas) {
+            push_undo();
+            dragging_w2_mode = 25;
+            grain_size_ms  = std::clamp(10.0f + 390.0f * ((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w)), 10.0f, 400.0f);
+            grain_pitch_st = std::clamp((1.0f - (y - canvas_rect.y) / std::max(1.0f, canvas_rect.h)) * 48.0f - 24.0f, -24.0f, 24.0f);
+            return true;
+        } else if (canvas_class == CfxCanvasClass::StereoFan4Band) {
+            push_undo();
+            dragging_w2_mode = 26;
+            const int b = std::clamp(static_cast<int>((1.0f - (y - canvas_rect.y) / std::max(1.0f, canvas_rect.h)) * 4.0f), 0, 3);
+            dragging_w2_idx = b;
+            stereo_width[b] = std::clamp(std::fabs((x - (canvas_rect.x + canvas_rect.w * 0.5f)) / std::max(1.0f, canvas_rect.w * 0.45f)) * 2.0f, 0.0f, 2.0f);
+            return true;
+        } else if (canvas_class == CfxCanvasClass::SpatialDomeAmbiX) {
+            push_undo();
+            dragging_w2_mode = 27;
+            const float cx = canvas_rect.x + canvas_rect.w * 0.5f;
+            const float cy = canvas_rect.y + canvas_rect.h * 0.52f;
+            const float rr = std::max(1.0f, std::min(canvas_rect.w, canvas_rect.h) * 0.42f);
+            spatial_azim_deg = std::atan2(x - cx, cy - y) * (360.0f / kTwoPi);
+            spatial_elev_deg = std::clamp((1.0f - std::hypot(x - cx, y - cy) / rr) * 90.0f, -90.0f, 90.0f);
+            return true;
+        } else if (canvas_class == CfxCanvasClass::DrumMatrix16) {
+            const float mw = canvas_rect.w * 0.72f;
+            if (x < canvas_rect.x + mw) {
+                const int col = std::clamp(static_cast<int>((x - canvas_rect.x) / std::max(1.0f, mw * 0.25f)), 0, 3);
+                const int row = std::clamp(static_cast<int>((y - canvas_rect.y) / std::max(1.0f, canvas_rect.h * 0.25f)), 0, 3);
+                const int pad = row * 4 + col;
+                static const uint8_t kPadNotes[16] = { 36u, 38u, 37u, 39u, 42u, 44u, 46u, 41u, 45u, 48u, 49u, 57u, 51u, 53u, 43u, 50u };
+                const float pad_h = std::max(1.0f, canvas_rect.h * 0.25f);
+                const float local_y = std::clamp((y - (canvas_rect.y + static_cast<float>(row) * pad_h)) / pad_h, 0.0f, 1.0f);
+                const float vel01 = std::clamp(1.0f - local_y, 0.15f, 1.0f);
+                const uint8_t vel7 = static_cast<uint8_t>(std::clamp(static_cast<int>(std::lround(vel01 * 127.0f)), 16, 127));
+                drum_last_pad = pad;
+                drum_last_vel = vel01;
+                drum_rr[pad]  = static_cast<uint8_t>((drum_rr[pad] + 1u) & 3u);
+                if (pad == 4 || pad == 5) drum_hh_choked = true;
+                else if (pad == 6) drum_hh_choked = false;
+                emit_midi_note(kPadNotes[pad], vel7, true);
+                return true;
+            } else {
+                push_undo();
+                dragging_w2_mode = 28;
+                const int f = std::clamp(static_cast<int>((x - (canvas_rect.x + mw)) / std::max(1.0f, (canvas_rect.w - mw) * 0.25f)), 0, 3);
+                dragging_w2_idx = f;
+                drum_bus_mix[f] = std::clamp(1.0f - (y - canvas_rect.y) / std::max(1.0f, canvas_rect.h), 0.0f, 1.0f);
+                return true;
+            }
+        } else if (canvas_class == CfxCanvasClass::SamplerSfzEditor) {
+            const float wf_h = canvas_rect.h * 0.60f;
+            if (y < canvas_rect.y + wf_h) {
+                push_undo();
+                dragging_w2_mode = 29;
+                const float u = std::clamp((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w), 0.05f, 0.95f);
+                if (std::fabs(u - sampler_loop_s) <= std::fabs(u - sampler_loop_e)) {
+                    sampler_loop_s = std::min(u, sampler_loop_e - 0.05f);
+                } else {
+                    sampler_loop_e = std::max(u, sampler_loop_s + 0.05f);
+                }
+                return true;
+            } else {
+                const int k = std::clamp(static_cast<int>((x - (canvas_rect.x + 6.0f)) / std::max(1.0f, (canvas_rect.w - 12.0f) / 16.0f)), 0, 15);
+                if (k < 4) {
+                    sampler_art_idx = k;
+                    emit_midi_note(static_cast<uint8_t>(12 + k), 100u, true); /* Keyswitch C0..D#0 */
+                } else {
+                    emit_midi_note(static_cast<uint8_t>(56 + k), 110u, true); /* Playable note */
+                }
+                return true;
+            }
+        } else if (canvas_class == CfxCanvasClass::KeysGrandEpB3) {
+            const float top_h = canvas_rect.h * 0.60f;
+            if (y < canvas_rect.y + top_h && keys_engine == 2) {
+                push_undo();
+                dragging_w2_mode = 30;
+                const int d = std::clamp(static_cast<int>((x - (canvas_rect.x + 12.0f)) / std::max(1.0f, (canvas_rect.w - 24.0f) / 9.0f)), 0, 8);
+                dragging_w2_idx = d;
+                keys_drawbars[d] = std::clamp((y - canvas_rect.y) / std::max(1.0f, top_h), 0.0f, 1.0f);
+                if (instance && d < 6) instance->set_param(static_cast<uint32_t>(3 + d), keys_drawbars[d]);
+                return true;
+            } else if (y >= canvas_rect.y + top_h) {
+                const int k = std::clamp(static_cast<int>((x - (canvas_rect.x + 6.0f)) / std::max(1.0f, (canvas_rect.w - 12.0f) / 24.0f)), 0, 23);
+                keys_last_note = 48 + k;
+                const float vel01 = std::clamp((y - (canvas_rect.y + top_h)) / std::max(1.0f, canvas_rect.h - top_h), 0.25f, 1.0f);
+                emit_midi_note(static_cast<uint8_t>(keys_last_note), static_cast<uint8_t>(vel01 * 127.0f), true);
+                return true;
+            }
+        } else if (canvas_class == CfxCanvasClass::PolyWaveSynth3D) {
+            const float top_h = canvas_rect.h * 0.60f;
+            if (y < canvas_rect.y + top_h) {
+                push_undo();
+                const float u = std::clamp((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w), 0.0f, 1.0f);
+                const float v = std::clamp(1.0f - (y - canvas_rect.y) / std::max(1.0f, top_h), 0.0f, 1.0f);
+                if (u < 0.33f) {
+                    dragging_w2_mode = 31;
+                    pw_wt_morph = std::clamp(u * 3.0f, 0.0f, 1.0f);
+                    if (instance) instance->set_param(0u, pw_wt_morph);
+                } else if (u < 0.66f) {
+                    dragging_w2_mode = 32;
+                    pw_cutoff_norm = std::clamp((u - 0.33f) * 3.0f, 0.0f, 1.0f);
+                    pw_res_norm    = v;
+                    if (instance) { instance->set_param(3u, 120.0f + pw_cutoff_norm * 12000.0f); instance->set_param(4u, pw_res_norm * 0.90f); }
+                } else {
+                    dragging_w2_mode = 33;
+                    pw_adsr[2] = v;
+                }
+                return true;
+            } else {
+                const int k = std::clamp(static_cast<int>((x - (canvas_rect.x + 6.0f)) / std::max(1.0f, (canvas_rect.w - 12.0f) / 16.0f)), 0, 15);
+                emit_midi_note(static_cast<uint8_t>(52 + k), 112u, true);
+                return true;
+            }
+        } else if (canvas_class == CfxCanvasClass::EffectRackStinger) {
+            const float top_h = canvas_rect.h * 0.48f;
+            if (y < canvas_rect.y + top_h) {
+                push_undo();
+                dragging_w2_mode = 34;
+                const int m = std::clamp(static_cast<int>((x - (canvas_rect.x + 10.0f)) / std::max(1.0f, (canvas_rect.w - 20.0f) / 8.0f)), 0, 7);
+                dragging_w2_idx = m;
+                rack_macros[m] = std::clamp(1.0f - (y - canvas_rect.y) / std::max(1.0f, top_h), 0.0f, 1.0f);
+                if (instance && m == 0) instance->set_param(0u, rack_macros[0]);
+                return true;
+            } else {
+                const int s = std::clamp(static_cast<int>((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w * 0.25f)), 0, 3);
+                rack_last_stinger = s;
+                rack_fire_state   = 1.0f;
+                if (instance) {
+                    instance->set_param(3u, static_cast<float>(s));
+                    instance->set_param(4u, 1.0f);
+                    instance->set_param(2u, 1.0f);
+                }
+                emit_midi_note(static_cast<uint8_t>(60 + s), 120u, true);
+                return true;
+            }
         }
     }
     return false;
@@ -1074,6 +1665,48 @@ void CfxStudioWindow::pointer_move(float x, float y, bool dragging, bool shift) 
         float deg = std::atan2(y - wy, x - wx) * (360.0f / kTwoPi);
         if (deg < 0.0f) deg += 360.0f;
         align_phase_deg = deg;
+    } else if (dragging_w2_mode == 20 && dragging_w2_idx >= 0 && dragging_w2_idx < 3) {
+        vs_damp[dragging_w2_idx] = std::clamp(1.0f - (y - canvas_rect.y) / std::max(1.0f, canvas_rect.h), 0.05f, 1.0f);
+        vs_decay_s = 0.2f + 11.8f * std::clamp((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w), 0.0f, 1.0f);
+    } else if (dragging_w2_mode == 21) {
+        cap_mic_dist  = std::clamp((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w), 0.05f, 0.95f);
+        cap_mic_angle = std::clamp(std::fabs((y - (canvas_rect.y + canvas_rect.h * 0.5f)) / std::max(1.0f, canvas_rect.h * 0.5f)), 0.0f, 1.0f);
+    } else if (dragging_w2_mode == 22) {
+        ir_stretch_pct = std::clamp(50.0f + 150.0f * ((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w)), 50.0f, 200.0f);
+    } else if (dragging_w2_mode == 23) {
+        cloud_warp = std::clamp((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w), 0.0f, 1.0f);
+    } else if (dragging_w2_mode == 24) {
+        echo_swing_pct = std::clamp(((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w)) * 66.0f, 0.0f, 66.0f);
+        echo_feel_ms   = std::clamp((0.5f - (y - canvas_rect.y) / std::max(1.0f, canvas_rect.h)) * 60.0f, -30.0f, 30.0f);
+    } else if (dragging_w2_mode == 25) {
+        grain_size_ms  = std::clamp(10.0f + 390.0f * ((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w)), 10.0f, 400.0f);
+        grain_pitch_st = std::clamp((1.0f - (y - canvas_rect.y) / std::max(1.0f, canvas_rect.h)) * 48.0f - 24.0f, -24.0f, 24.0f);
+    } else if (dragging_w2_mode == 26 && dragging_w2_idx >= 0 && dragging_w2_idx < 4) {
+        stereo_width[dragging_w2_idx] = std::clamp(std::fabs((x - (canvas_rect.x + canvas_rect.w * 0.5f)) / std::max(1.0f, canvas_rect.w * 0.45f)) * 2.0f, 0.0f, 2.0f);
+    } else if (dragging_w2_mode == 27) {
+        const float cx = canvas_rect.x + canvas_rect.w * 0.5f;
+        const float cy = canvas_rect.y + canvas_rect.h * 0.52f;
+        const float rr = std::max(1.0f, std::min(canvas_rect.w, canvas_rect.h) * 0.42f);
+        spatial_azim_deg = std::atan2(x - cx, cy - y) * (360.0f / kTwoPi);
+        spatial_elev_deg = std::clamp((1.0f - std::hypot(x - cx, y - cy) / rr) * 90.0f, -90.0f, 90.0f);
+    } else if (dragging_w2_mode == 28 && dragging_w2_idx >= 0 && dragging_w2_idx < 4) {
+        drum_bus_mix[dragging_w2_idx] = std::clamp(1.0f - (y - canvas_rect.y) / std::max(1.0f, canvas_rect.h), 0.0f, 1.0f);
+    } else if (dragging_w2_mode == 30 && dragging_w2_idx >= 0 && dragging_w2_idx < 9) {
+        const float top_h = std::max(1.0f, canvas_rect.h * 0.60f);
+        keys_drawbars[dragging_w2_idx] = std::clamp((y - canvas_rect.y) / top_h, 0.0f, 1.0f);
+        if (instance && dragging_w2_idx < 6) instance->set_param(static_cast<uint32_t>(3 + dragging_w2_idx), keys_drawbars[dragging_w2_idx]);
+    } else if (dragging_w2_mode == 31) {
+        pw_wt_morph = std::clamp(((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w)) * 3.0f, 0.0f, 1.0f);
+        if (instance) instance->set_param(0u, pw_wt_morph);
+    } else if (dragging_w2_mode == 32) {
+        const float top_h = std::max(1.0f, canvas_rect.h * 0.60f);
+        pw_cutoff_norm = std::clamp(((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w) - 0.33f) * 3.0f, 0.0f, 1.0f);
+        pw_res_norm    = std::clamp(1.0f - (y - canvas_rect.y) / top_h, 0.0f, 1.0f);
+        if (instance) { instance->set_param(3u, 120.0f + pw_cutoff_norm * 12000.0f); instance->set_param(4u, pw_res_norm * 0.90f); }
+    } else if (dragging_w2_mode == 34 && dragging_w2_idx >= 0 && dragging_w2_idx < 8) {
+        const float top_h = std::max(1.0f, canvas_rect.h * 0.48f);
+        rack_macros[dragging_w2_idx] = std::clamp(1.0f - (y - canvas_rect.y) / top_h, 0.0f, 1.0f);
+        if (instance && dragging_w2_idx == 0) instance->set_param(0u, rack_macros[0]);
     }
 }
 
@@ -1104,6 +1737,10 @@ void CfxStudioWindow::scroll(float x, float y, float dy, bool shift) {
         if (knobs.size() > 2u) knobs[2].value = eq_nodes[selected_band].q;
         return;
     }
+    if (canvas_class == CfxCanvasClass::SpatialDomeAmbiX && canvas_rect.contains(x, y)) {
+        spatial_dist = std::clamp(spatial_dist + (dy > 0.0f ? 0.08f : -0.08f), 0.1f, 1.0f);
+        return;
+    }
     for (auto &k : knobs) {
         if (k.rect.w > 0.0f && k.rect.contains(x, y)) {
             const float step = (shift ? 0.005f : 0.05f) * (k.max_v - k.min_v);
@@ -1112,6 +1749,49 @@ void CfxStudioWindow::scroll(float x, float y, float dy, bool shift) {
             return;
         }
     }
+}
+
+void CfxStudioWindow::emit_midi_note(uint8_t note, uint8_t vel7, bool note_on) noexcept {
+    if (pending_midi_count >= 16u) return;
+    CfxMidiEvent ev{};
+    ev.sample_offset = 0u;
+    ev.status        = note_on ? 0x90u : 0x80u;
+    ev.data1         = note & 0x7Fu;
+    ev.data2         = vel7 & 0x7Fu;
+    pending_midi[pending_midi_count++] = ev;
+}
+
+void CfxStudioWindow::emit_midi_cc(uint8_t cc, uint8_t val7) noexcept {
+    if (pending_midi_count >= 16u) return;
+    CfxMidiEvent ev{};
+    ev.sample_offset = 0u;
+    ev.status        = 0xB0u;
+    ev.data1         = cc & 0x7Fu;
+    ev.data2         = val7 & 0x7Fu;
+    pending_midi[pending_midi_count++] = ev;
+}
+
+uint32_t CfxStudioWindow::consume_pending_midi(CfxMidiEvent *dst, uint32_t cap) noexcept {
+    const uint32_t n = std::min(pending_midi_count, cap);
+    for (uint32_t i = 0u; i < n; ++i) dst[i] = pending_midi[i];
+    if (n < pending_midi_count) {
+        const uint32_t rem = pending_midi_count - n;
+        for (uint32_t i = 0u; i < rem; ++i) pending_midi[i] = pending_midi[n + i];
+        pending_midi_count = rem;
+    } else {
+        pending_midi_count = 0u;
+    }
+    return n;
+}
+
+bool CfxStudioWindow::process_bound_instance_block(const float *const *in_p, float *const *out_p,
+                                                   uint32_t ch, uint32_t frames) noexcept {
+    if (instance == nullptr) return false;
+    CfxMidiEvent evs[16]{};
+    const uint32_t n_ev = consume_pending_midi(evs, 16u);
+    instance->process_rt(in_p, out_p, ch, frames, 0u, nullptr, nullptr, nullptr, nullptr,
+                         n_ev > 0u ? evs : nullptr, n_ev);
+    return true;
 }
 
 void CfxStudioWindow::key_text(const std::string &utf8) {

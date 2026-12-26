@@ -6,6 +6,7 @@
  * Mute Groups (MG 1..4), Panel Customizer, and Popup Modals with Fullscreen expansion.
  */
 #include "ui/daw_ui.hpp"
+#include "ui/cfx_ui_shell.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -211,6 +212,10 @@ void DawUi::set_view(View v) {
     }
     popover_ = PopoverKind::None;
     modal_ = ModalKind::None;
+    cfx_windows_.erase(
+        std::remove_if(cfx_windows_.begin(), cfx_windows_.end(),
+                       [](const std::unique_ptr<CfxStudioWindow> &w) { return !w || !w->pinned; }),
+        cfx_windows_.end());
     build();
 }
 
@@ -1483,10 +1488,21 @@ void DawUi::build_master_dock(const Rect &r) {
         "Stab16", "StMono", "AmbiX", "R128Au", "Align", "Drums", "Sampl", "Keys3",
         "Synth", "Sting"
     };
-    add("cfx.browser.plug", std::string("CFX:") + kCfxShort[cfx_catalog_idx_ % 50u], Kind::Button, { p2x, r11y, w2, 22.0f },
+    add("cfx.browser.plug", std::string("CFX:") + kCfxShort[cfx_catalog_idx_ % 50u], Kind::Button, { p2x, r11y, w3, 22.0f },
         [this] { cfx_catalog_idx_ = static_cast<uint8_t>((cfx_catalog_idx_ + 1u) % 50u); ++view_epoch_; build(); },
         nullptr, P.blue, 5.0f);
-    add("cfx.irc.mode", "IRC " + std::to_string((cfx_irc_mode_ % 5u) + 1u), Kind::Button, { p2x + w2 + 4.0f, r11y, w2, 22.0f },
+    add("cfx.browser.open", cfx_windows_.empty() ? "UI ↗" : "UI ×", Kind::Toggle, { p2x + w3 + 4.0f, r11y, w3, 22.0f },
+        [this] {
+            if (cfx_windows_.empty()) {
+                const auto &all50 = cfx_ui_all50_plugin_names();
+                open_cfx_window(all50[cfx_catalog_idx_ % all50.size()], nullptr);
+            } else {
+                close_all_cfx_windows();
+            }
+            build();
+        },
+        [this] { return !cfx_windows_.empty(); }, P.cyan, 5.0f);
+    add("cfx.irc.mode", "IRC " + std::to_string((cfx_irc_mode_ % 5u) + 1u), Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r11y, w3, 22.0f },
         [this] { cfx_irc_mode_ = static_cast<uint8_t>((cfx_irc_mode_ + 1u) % 5u); ++view_epoch_; build(); },
         nullptr, P.purple, 5.0f);
 }
@@ -2101,9 +2117,12 @@ void DawUi::draw(Canvas &c) {
         if (!k.overlay) draw_control(c, k);
     }
 
-    /* Draw active popover or popup modal on top */
+    /* Draw active popover, popup modal, or floating ChronoFX Studio windows on top */
     if (popover_ != PopoverKind::None) draw_popover(c);
     if (modal_ != ModalKind::None) draw_modal(c);
+    for (auto &w : cfx_windows_) {
+        if (w) w->draw(c);
+    }
 
     /* Toast notification */
     if (!toast_.empty()) {
@@ -2131,7 +2150,7 @@ void DawUi::draw_topbar(Canvas &c) {
     c.text({ 48.0f, 14.0f, 108.0f, 26.0f }, "BroadcastDAW", Font::Bold, P.text_primary);
     const Rect vtag{ 150.0f, 18.0f, 34.0f, 18.0f };
     c.fill_rounded(vtag, 6.0f, P.bg_pill_track);
-    c.text(vtag, "v4.4", Font::Small, P.text_secondary, Align::Center);
+    c.text(vtag, "v6.0", Font::Small, P.text_secondary, Align::Center);
 
     /* Center segmented capsule track behind nav.* controls */
     float min_x = 1e9f, max_x = 0.0f;
@@ -2765,6 +2784,24 @@ bool DawUi::pointer_down(float x, float y, int click_count) {
     hover_x_ = lx;
     hover_y_ = ly;
 
+    /* 0. Floating ChronoFX Studio Plugin Windows (top-most hit-tested inside bounds) */
+    for (int wi = static_cast<int>(cfx_windows_.size()) - 1; wi >= 0; --wi) {
+        auto *cw = cfx_windows_[static_cast<size_t>(wi)].get();
+        if (cw && cw->bounds.contains(lx, ly)) {
+            if (wi != static_cast<int>(cfx_windows_.size()) - 1) {
+                auto moved = std::move(cfx_windows_[static_cast<size_t>(wi)]);
+                cfx_windows_.erase(cfx_windows_.begin() + wi);
+                cfx_windows_.push_back(std::move(moved));
+                cw = cfx_windows_.back().get();
+            }
+            if (cw->pointer_down(lx, ly, click_count, false)) {
+                ++view_epoch_;
+                return true;
+            }
+            return true;
+        }
+    }
+
     /* 1. Overlay controls (modal / popover) hit-tested first */
     if (modal_ != ModalKind::None) {
         for (int i = static_cast<int>(controls_.size()) - 1; i >= 0; --i) {
@@ -2895,6 +2932,14 @@ void DawUi::pointer_move(float x, float y, bool dragging) {
     const float ly = y / ui_scale_;
     hover_x_ = lx;
     hover_y_ = ly;
+    if (!cfx_windows_.empty() && cfx_windows_.back()) {
+        auto *cw = cfx_windows_.back().get();
+        if (dragging && (cw->dragging_knob >= 0 || cw->dragging_eq_node >= 0 || cw->dragging_mod_src >= 0 ||
+                         cw->dragging_knee || cw->dragging_ceiling || cw->dragging_morph || cw->dragging_w2_mode != 0)) {
+            cw->pointer_move(lx, ly, true, false);
+            return;
+        }
+    }
     if (!dragging || drag_kind_ == DragKind::None) return;
 
     if (drag_kind_ == DragKind::Fader) {
@@ -2934,7 +2979,10 @@ void DawUi::pointer_move(float x, float y, bool dragging) {
     }
 }
 
-void DawUi::pointer_up(float /*x*/, float /*y*/) {
+void DawUi::pointer_up(float x, float y) {
+    if (!cfx_windows_.empty() && cfx_windows_.back()) {
+        cfx_windows_.back()->pointer_up(x / ui_scale_, y / ui_scale_);
+    }
     if (drag_kind_ == DragKind::Strip && drag_hover_pane_ >= 0 && drag_hover_pane_ != static_cast<int8_t>(drag_strip_src_pane_)) {
         for (auto &it : strips_) {
             if (it.type == drag_strip_type_ && it.index == drag_strip_idx_) {
@@ -2950,9 +2998,13 @@ void DawUi::pointer_up(float /*x*/, float /*y*/) {
 }
 
 void DawUi::scroll(float x, float y, float dx, float dy) {
-    if (view_ != View::Mixer || modal_ != ModalKind::None) return;
     const float lx = x / ui_scale_;
     const float ly = y / ui_scale_;
+    if (!cfx_windows_.empty() && cfx_windows_.back() && cfx_windows_.back()->bounds.contains(lx, ly)) {
+        cfx_windows_.back()->scroll(lx, ly, dy, false);
+        return;
+    }
+    if (view_ != View::Mixer || modal_ != ModalKind::None) return;
     const float delta = (std::fabs(dx) > std::fabs(dy)) ? -dx : -dy;
     for (size_t p = 0; p < pane_rects_.size(); ++p) {
         if (pane_rects_[p].contains(lx, ly)) {
@@ -2972,21 +3024,80 @@ bool DawUi::key_shortcut(char ch, bool cmd_or_ctrl) {
 }
 
 void DawUi::key_text(const std::string &utf8) {
+    if (!cfx_windows_.empty() && cfx_windows_.back() && cfx_windows_.back()->editing_knob >= 0) {
+        cfx_windows_.back()->key_text(utf8);
+        return;
+    }
     if (focus_ == "cl.peer") { peer_text_ += utf8; ++view_epoch_; build(); }
     else if (focus_ == "tandem.ip") { tandem_ip_text_ += utf8; ++view_epoch_; build(); }
 }
 void DawUi::key_backspace() {
+    if (!cfx_windows_.empty() && cfx_windows_.back() && cfx_windows_.back()->editing_knob >= 0) {
+        cfx_windows_.back()->key_backspace();
+        return;
+    }
     if (focus_ == "cl.peer" && !peer_text_.empty()) { peer_text_.pop_back(); ++view_epoch_; build(); }
     else if (focus_ == "tandem.ip" && !tandem_ip_text_.empty()) { tandem_ip_text_.pop_back(); ++view_epoch_; build(); }
 }
 void DawUi::key_enter() {
+    if (!cfx_windows_.empty() && cfx_windows_.back() && cfx_windows_.back()->editing_knob >= 0) {
+        cfx_windows_.back()->key_enter();
+        return;
+    }
     if (focus_ == "tandem.ip") { e_.tandem_client().set_stagebox_target(tandem_ip_text_); }
     if (!focus_.empty()) { focus_.clear(); ++view_epoch_; build(); }
 }
 void DawUi::key_escape() {
+    if (!cfx_windows_.empty()) {
+        if (cfx_windows_.back() && cfx_windows_.back()->editing_knob >= 0) {
+            cfx_windows_.back()->key_escape();
+        } else {
+            cfx_windows_.pop_back();
+            ++view_epoch_;
+            build();
+        }
+        return;
+    }
     if (modal_ != ModalKind::None) { modal_ = ModalKind::None; ++view_epoch_; build(); }
     else if (popover_ != PopoverKind::None) { popover_ = PopoverKind::None; ++view_epoch_; build(); }
     else if (!focus_.empty()) { focus_.clear(); ++view_epoch_; build(); }
+}
+
+DawUi::~DawUi() = default;
+
+void DawUi::open_cfx_window(const std::string &plugin_name, daw::cfx::CfxShellInstance *inst) {
+    /* Focus existing window if already open */
+    for (size_t i = 0u; i < cfx_windows_.size(); ++i) {
+        if (cfx_windows_[i] && cfx_windows_[i]->plugin_name == plugin_name) {
+            auto moved = std::move(cfx_windows_[i]);
+            cfx_windows_.erase(cfx_windows_.begin() + static_cast<ptrdiff_t>(i));
+            cfx_windows_.push_back(std::move(moved));
+            ++view_epoch_;
+            return;
+        }
+    }
+    auto win = std::make_unique<CfxStudioWindow>();
+    const float off = static_cast<float>(cfx_windows_.size() % 4u) * 24.0f;
+    const float ww  = std::max(640.0f, std::min(760.0f, w_ - 340.0f));
+    const float wh  = std::max(440.0f, std::min(520.0f, h_ - 110.0f));
+    win->bounds     = { 24.0f + off, 72.0f + off, ww, wh };
+    win->dark_theme = dark_theme_;
+    win->ui_scale   = ui_scale_;
+    win->open_plugin(plugin_name, inst);
+    cfx_windows_.push_back(std::move(win));
+    ++view_epoch_;
+    say("ChronoFX Studio: " + plugin_name);
+}
+
+void DawUi::close_all_cfx_windows() {
+    if (!cfx_windows_.empty()) {
+        cfx_windows_.clear();
+        ++view_epoch_;
+    }
+}
+
+CfxStudioWindow *DawUi::active_cfx_window() {
+    return cfx_windows_.empty() ? nullptr : cfx_windows_.back().get();
 }
 
 bool DawUi::press(const std::string &id) {
@@ -3200,6 +3311,7 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_b(cfx_mask_radar_);
     put_u32(cfx_catalog_idx_);
     put_u32(cfx_irc_mode_);
+    put_u32(static_cast<uint32_t>(cfx_windows_.size()));
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());
