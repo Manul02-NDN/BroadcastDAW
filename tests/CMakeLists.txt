@@ -28,6 +28,15 @@ target_compile_options(test_phase_b_chronofx_studio_rack PRIVATE ${DAW_WARN})
 add_test(NAME test_phase_b_chronofx_studio_rack COMMAND test_phase_b_chronofx_studio_rack)
 set_tests_properties(test_phase_b_chronofx_studio_rack PROPERTIES ENVIRONMENT "CFX_PLUGINS_DIR=${CMAKE_BINARY_DIR}/PlugIns_CFX" RUN_SERIAL TRUE TIMEOUT 180)
 
+add_executable(test_phase_d_clap_bridge_50 test_phase_d_clap_bridge_50.cpp)
+target_include_directories(test_phase_d_clap_bridge_50 PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/include)
+target_compile_options(test_phase_d_clap_bridge_50 PRIVATE ${DAW_WARN})
+if(NOT WIN32)
+    target_link_libraries(test_phase_d_clap_bridge_50 PRIVATE ${CMAKE_DL_LIBS})
+endif()
+add_test(NAME test_phase_d_clap_bridge_50 COMMAND test_phase_d_clap_bridge_50)
+set_tests_properties(test_phase_d_clap_bridge_50 PROPERTIES ENVIRONMENT "CHRONOFX_CLAP_PATH=$<TARGET_FILE:ChronoFX_clap>;CHRONOFX_PATH=${CMAKE_BINARY_DIR}/PlugIns_CFX" RUN_SERIAL TRUE TIMEOUT 180)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance

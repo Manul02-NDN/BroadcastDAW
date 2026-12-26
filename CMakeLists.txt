@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(BroadcastDAW VERSION 6.2.0 LANGUAGES C CXX)
+project(BroadcastDAW VERSION 6.3.0 LANGUAGES C CXX)
 
 # BroadcastDAW — native broadcast DAW with CrossLink Direct. Own C/C++ on native OS APIs only:
 # macOS: Cocoa, CoreGraphics, CoreText, CoreAudio. Windows: Win32, Direct2D, DirectWrite, WASAPI.
@@ -210,6 +210,16 @@ else()
     target_link_libraries(chronofx_rack PRIVATE chronofx_rack_lib)
     target_compile_options(chronofx_rack PRIVATE ${DAW_WARN})
 endif()
+
+# ChronoFX.clap — Sovereign MIT CLAP v1.2 Multi-Plugin Bridge (all 50/50 .cfx plugins)
+add_library(ChronoFX_clap MODULE src/cfx/clap_bridge/chronofx_clap_bridge.cpp)
+target_link_libraries(ChronoFX_clap PRIVATE daw_engine)
+target_compile_options(ChronoFX_clap PRIVATE ${DAW_WARN})
+set_target_properties(ChronoFX_clap PROPERTIES
+    PREFIX ""
+    OUTPUT_NAME "ChronoFX"
+    SUFFIX ".clap"
+)
 
 enable_testing()
 add_subdirectory(tests)
