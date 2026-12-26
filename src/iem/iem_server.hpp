@@ -127,6 +127,7 @@ public:
     uint32_t auth_rejected_count() const noexcept { return auth_rejected_.load(std::memory_order_relaxed); }
     uint32_t rbac_rejected_count() const noexcept { return rbac_rejected_.load(std::memory_order_relaxed); }
     uint32_t heartbeats_received() const noexcept { return heartbeats_rx_.load(std::memory_order_relaxed); }
+    uint32_t frame_samples() const noexcept { return frame_smp_; }
 
 private:
     void ctrl_thread_main();
@@ -171,7 +172,9 @@ private:
     /* OS socket handles & QoS2 state */
     intptr_t audio_sock_ = -1;
     intptr_t ctrl_sock_  = -1;
+#if defined(_WIN32)
     void    *qos_handle_ = nullptr;
+#endif
     QosStatusInfo qos_info_{};
     std::atomic<bool> net_running_{false};
     std::thread ctrl_thread_;
