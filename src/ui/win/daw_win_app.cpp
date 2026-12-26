@@ -94,9 +94,9 @@ public:
 
     bool init_text(IDWriteFactory *dw) {
         const struct { const wchar_t *face; float size; DWRITE_FONT_WEIGHT w; } spec[5] = {
-            { L"Segoe UI", 10.0f, DWRITE_FONT_WEIGHT_NORMAL },  { L"Segoe UI", 12.0f, DWRITE_FONT_WEIGHT_NORMAL },
-            { L"Segoe UI", 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD }, { L"Consolas", 18.0f, DWRITE_FONT_WEIGHT_NORMAL },
-            { L"Consolas", 10.5f, DWRITE_FONT_WEIGHT_NORMAL } };
+            { L"Segoe UI", 11.5f, DWRITE_FONT_WEIGHT_NORMAL },  { L"Segoe UI", 12.5f, DWRITE_FONT_WEIGHT_NORMAL },
+            { L"Segoe UI", 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD }, { L"Consolas", 18.0f, DWRITE_FONT_WEIGHT_NORMAL },
+            { L"Consolas", 11.5f, DWRITE_FONT_WEIGHT_NORMAL } };
         for (int i = 0; i < 5; ++i) {
             if (FAILED(dw->CreateTextFormat(spec[i].face, nullptr, spec[i].w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, spec[i].size, L"en-us", &fmt[i])))
                 return false;
@@ -124,33 +124,34 @@ public:
     void pop_clip() override {
         if (rt != nullptr) rt->PopAxisAlignedClip();
     }
+    static float snap(float v) noexcept { return std::floor(v + 0.5f); }
     void color(Color c) { brush->SetColor(D2D1::ColorF(c.r, c.g, c.b, c.a)); }
     void fill(const Rect &r, Color c) override {
         if (r.w <= 0.0f || r.h <= 0.0f || c.a <= 0.0f) return;
         color(c);
-        rt->FillRectangle(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), brush);
+        rt->FillRectangle(D2D1::RectF(snap(r.x), snap(r.y), snap(r.x + r.w), snap(r.y + r.h)), brush);
     }
     void stroke(const Rect &r, Color c, float w) override {
         if (r.w <= 1.0f || r.h <= 1.0f || c.a <= 0.0f) return;
         color(c);
-        rt->DrawRectangle(D2D1::RectF(r.x + 0.5f, r.y + 0.5f, r.x + r.w - 0.5f, r.y + r.h - 0.5f), brush, w);
+        rt->DrawRectangle(D2D1::RectF(snap(r.x) + 0.5f, snap(r.y) + 0.5f, snap(r.x + r.w) - 0.5f, snap(r.y + r.h) - 0.5f), brush, w);
     }
     void fill_rounded(const Rect &r, float radius, Color c) override {
         if (r.w <= 0.0f || r.h <= 0.0f || c.a <= 0.0f) return;
         const float rad = std::clamp(radius, 0.0f, std::min(r.w, r.h) * 0.5f);
         color(c);
-        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), rad, rad), brush);
+        rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(snap(r.x), snap(r.y), snap(r.x + r.w), snap(r.y + r.h)), rad, rad), brush);
     }
     void stroke_rounded(const Rect &r, float radius, Color c, float w) override {
         if (r.w <= 1.0f || r.h <= 1.0f || c.a <= 0.0f) return;
         const float rad = std::clamp(radius, 0.0f, std::min(r.w - 1.0f, r.h - 1.0f) * 0.5f);
         color(c);
-        rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(r.x + 0.5f, r.y + 0.5f, r.x + r.w - 0.5f, r.y + r.h - 0.5f), rad, rad), brush, w);
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(snap(r.x) + 0.5f, snap(r.y) + 0.5f, snap(r.x + r.w) - 0.5f, snap(r.y + r.h) - 0.5f), rad, rad), brush, w);
     }
     void line(float x0, float y0, float x1, float y1, Color c, float w) override {
         if (c.a <= 0.0f) return;
         color(c);
-        rt->DrawLine(D2D1::Point2F(x0, y0), D2D1::Point2F(x1, y1), brush, w);
+        rt->DrawLine(D2D1::Point2F(snap(x0) + 0.5f, snap(y0) + 0.5f), D2D1::Point2F(snap(x1) + 0.5f, snap(y1) + 0.5f), brush, w);
     }
     void text(const Rect &r, const std::string &s, Font f, Color c, Align a) override {
         if (s.empty() || r.w <= 2.0f || c.a <= 0.0f) return;
@@ -158,7 +159,7 @@ public:
         tf->SetTextAlignment(a == Align::Center ? DWRITE_TEXT_ALIGNMENT_CENTER : (a == Align::Right ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING));
         const std::wstring w = widen(s);
         color(c);
-        rt->DrawText(w.c_str(), static_cast<UINT32>(w.size()), tf, D2D1::RectF(r.x + 2, r.y, r.x + r.w - 2, r.y + r.h), brush,
+        rt->DrawText(w.c_str(), static_cast<UINT32>(w.size()), tf, D2D1::RectF(snap(r.x) + 2.0f, snap(r.y), snap(r.x + r.w) - 2.0f, snap(r.y + r.h)), brush,
                       D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 };
@@ -181,10 +182,21 @@ struct App {
         if (rt != nullptr) return true;
         RECT rc;
         GetClientRect(hwnd, &rc);
-        const D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1::PixelFormat(), dpi, dpi);
+        const D2D1_RENDER_TARGET_PROPERTIES p = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), dpi, dpi);
         if (FAILED(d2d->CreateHwndRenderTarget(p, D2D1::HwndRenderTargetProperties(hwnd, D2D1::SizeU(static_cast<UINT32>(rc.right), static_cast<UINT32>(rc.bottom))), &rt)))
             return false;
         rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+        IDWriteRenderingParams *def_rp = nullptr, *crisp_rp = nullptr;
+        if (dw && SUCCEEDED(dw->CreateRenderingParams(&def_rp))) {
+            if (SUCCEEDED(dw->CreateCustomRenderingParams(def_rp->GetGamma(), def_rp->GetEnhancedContrast(), def_rp->GetClearTypeLevel(),
+                                                          def_rp->GetPixelGeometry(), DWRITE_RENDERING_MODE_CLEARTYPE_NATURAL_SYMMETRIC, &crisp_rp))) {
+                rt->SetTextRenderingParams(crisp_rp);
+                crisp_rp->Release();
+            }
+            def_rp->Release();
+        }
         if (FAILED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &canvas.brush))) return false;
         canvas.rt = rt;
         return true;
@@ -423,7 +435,16 @@ int snapshot(const char *path, double seconds, int argc, char **argv) {
 } /* namespace */
 
 int main(int argc, char **argv) {
-    SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+    if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+        using SetDpiCtx = BOOL(WINAPI *)(DPI_AWARENESS_CONTEXT);
+        if (auto fn = reinterpret_cast<SetDpiCtx>(reinterpret_cast<void *>(GetProcAddress(u32, "SetProcessDpiAwarenessContext")))) {
+            fn(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        } else {
+            SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+        }
+    } else {
+        SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
+    }
     for (int i = 1; i + 1 < argc; ++i)
         if (std::strcmp(argv[i], "--snapshot") == 0) return snapshot(argv[i + 1], i + 2 < argc ? std::atof(argv[i + 2]) : 0.0, argc, argv);
 
@@ -449,7 +470,7 @@ int main(int argc, char **argv) {
     const UINT sys_dpi = GetDpiForSystem();
     app.dpi = static_cast<float>(sys_dpi);
     const int w = MulDiv(1600, static_cast<int>(sys_dpi), 96), h = MulDiv(940, static_cast<int>(sys_dpi), 96);
-    app.hwnd = CreateWindowExW(0, wc.lpszClassName, L"BroadcastDAW v4.3 — LanVid Studio", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
+    app.hwnd = CreateWindowExW(0, wc.lpszClassName, L"BroadcastDAW v6.0 — LanVid Studio", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
                                nullptr, nullptr, wc.hInstance, nullptr);
     if (app.hwnd == nullptr) return 1;
     app.dpi = static_cast<float>(GetDpiForWindow(app.hwnd));

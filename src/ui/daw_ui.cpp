@@ -2719,41 +2719,41 @@ void DawUi::draw_control(Canvas &c, const Control &k) {
         bd = bg;
         break;
     case Kind::Segment:
-        bg = act ? P.bg_pill_active : (hov ? P.bg_card_hover : Color{ 0, 0, 0, 0 });
-        fg = act ? P.text_primary : P.text_secondary;
-        bd = act ? P.border : Color{ 0, 0, 0, 0 };
+        bg = act ? P.blue_bg : (hov ? P.bg_card_hover : Color{ 0, 0, 0, 0 });
+        fg = act ? (dark_theme_ ? hex(0xFFFFFF) : P.blue_text) : (hov ? P.text_primary : P.text_secondary);
+        bd = act ? P.blue : (hov ? P.border : Color{ 0, 0, 0, 0 });
         break;
     case Kind::Danger:
         bg = act ? P.red : (hov ? P.red_bg : P.btn_sec_bg);
-        bd = act ? P.red : P.border;
+        bd = act ? P.red : (hov ? P.red : P.border);
         fg = act ? hex(0xFFFFFF) : P.red;
         break;
     case Kind::Toggle:
     case Kind::Chip:
         if (act) {
-            bg = has_acc ? Color{ k.accent.r, k.accent.g, k.accent.b, dark_theme_ ? 0.24f : 0.16f } : P.blue_bg;
+            bg = has_acc ? Color{ k.accent.r, k.accent.g, k.accent.b, dark_theme_ ? 0.34f : 0.22f } : P.blue_bg;
             bd = has_acc ? k.accent : P.blue;
-            fg = has_acc ? k.accent : P.blue_text;
+            fg = dark_theme_ ? hex(0xFFFFFF) : (has_acc ? k.accent : P.blue_text);
         } else {
             bg = hov ? P.btn_sec_hover : P.btn_sec_bg;
-            bd = P.border;
-            fg = P.text_secondary;
+            bd = hov ? P.text_muted : P.border;
+            fg = hov ? P.text_primary : P.text_secondary;
         }
         break;
     case Kind::Slot:
-        bg = act ? (has_acc ? Color{ k.accent.r, k.accent.g, k.accent.b, dark_theme_ ? 0.18f : 0.12f } : P.blue_bg)
+        bg = act ? (has_acc ? Color{ k.accent.r, k.accent.g, k.accent.b, dark_theme_ ? 0.28f : 0.16f } : P.blue_bg)
                  : (hov ? P.bg_card_hover : P.bg_inset);
-        bd = act ? (has_acc ? k.accent : P.blue) : P.border_subtle;
-        fg = act ? (has_acc ? k.accent : P.text_primary) : P.text_secondary;
+        bd = act ? (has_acc ? k.accent : P.blue) : (hov ? P.text_muted : P.border_subtle);
+        fg = act ? (dark_theme_ ? hex(0xFFFFFF) : (has_acc ? k.accent : P.text_primary)) : (hov ? P.text_primary : P.text_secondary);
         break;
     case Kind::Field:
         bg = P.bg_inset;
-        bd = act ? P.blue : P.border;
+        bd = act ? P.blue : (hov ? P.text_muted : P.border);
         fg = P.text_primary;
         break;
     case Kind::Button:
         bg = hov ? P.btn_sec_hover : P.btn_sec_bg;
-        bd = P.border;
+        bd = hov ? P.text_muted : P.border;
         fg = P.text_primary;
         break;
     }
@@ -2761,11 +2761,20 @@ void DawUi::draw_control(Canvas &c, const Control &k) {
     const bool has_clip = (k.clip.w > 0.0f && k.clip.h > 0.0f);
     if (has_clip) c.push_clip(k.clip);
     if (bg.a > 0.0f) c.fill_rounded(k.rect, k.radius, bg);
-    if (bd.a > 0.0f) c.stroke_rounded(k.rect, k.radius, bd, 1.0f);
+    if (bd.a > 0.0f) c.stroke_rounded(k.rect, k.radius, bd, act ? 1.5f : 1.0f);
+    if ((k.kind == Kind::Toggle || k.kind == Kind::Chip) && act && k.rect.w >= 46.0f) {
+        const Color led = has_acc ? k.accent : P.blue;
+        c.fill_rounded({ k.rect.x + 5.0f, k.rect.y + k.rect.h * 0.5f - 2.5f, 5.0f, 5.0f }, 2.5f, led);
+    }
+    if (k.kind == Kind::Segment && act && k.rect.w >= 28.0f) {
+        c.fill({ k.rect.x + 4.0f, k.rect.y + k.rect.h - 2.5f, k.rect.w - 8.0f, 2.0f }, P.blue);
+    }
     if (!k.label.empty()) {
         const Font f = (k.rect.h <= 20.0f) ? Font::Small : ((k.kind == Kind::Primary || act) ? Font::Bold : Font::Normal);
         const Align al = (k.kind == Kind::Slot && k.rect.w > 95.0f) ? Align::Left : Align::Center;
-        c.text(k.rect, k.label, f, fg, al);
+        Rect tr = k.rect;
+        if ((k.kind == Kind::Toggle || k.kind == Kind::Chip) && act && k.rect.w >= 46.0f) { tr.x += 7.0f; tr.w -= 7.0f; }
+        c.text(tr, k.label, f, fg, al);
     }
     if (has_clip) c.pop_clip();
 }
