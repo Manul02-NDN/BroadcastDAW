@@ -269,11 +269,21 @@ bool ChronoFxRackEngine::load_slot_plugin(uint32_t slot_idx, const std::string &
 
     std::shared_ptr<daw::cfx::CfxLoadedPlugin> loaded;
     if (!plugins_dir_.empty()) {
+        std::error_code ec;
         const std::filesystem::path p = std::filesystem::path(plugins_dir_) / (plugin_name + ".cfx");
-        if (std::filesystem::exists(p)) {
+        if (std::filesystem::exists(p, ec)) {
             std::string err;
-            const std::string cache_dir = (std::filesystem::path(plugins_dir_) / ".rack_cache").string();
-            loaded = host_.load_plugin(p.string(), cache_dir, err);
+            std::filesystem::path cache_path = std::filesystem::path(plugins_dir_) / ".rack_cache";
+            std::filesystem::create_directories(cache_path, ec);
+            if (ec || !std::filesystem::exists(cache_path, ec)) {
+                ec.clear();
+                const auto tmp_base = std::filesystem::temp_directory_path(ec);
+                if (!ec) {
+                    cache_path = tmp_base / "chronofx_rack_cache";
+                    std::filesystem::create_directories(cache_path, ec);
+                }
+            }
+            loaded = host_.load_plugin(p.string(), cache_path.string(), err);
         }
     }
 

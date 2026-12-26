@@ -213,6 +213,7 @@ endif()
 
 # ChronoFX Studio Rack v1.0 (Standalone 8-Slot Musician & Engineer Rack)
 add_library(chronofx_rack_lib STATIC tools/chronofx_rack_engine.cpp)
+set_target_properties(chronofx_rack_lib PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(chronofx_rack_lib PUBLIC daw_engine)
 target_include_directories(chronofx_rack_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/tools)
 target_compile_options(chronofx_rack_lib PRIVATE ${DAW_WARN})
@@ -230,8 +231,15 @@ endif()
 # ChronoFX.clap — Sovereign MIT CLAP v1.2 Multi-Plugin Bridge (all 50/50 .cfx plugins)
 add_library(ChronoFX_clap MODULE src/cfx/clap_bridge/chronofx_clap_bridge.cpp)
 target_link_libraries(ChronoFX_clap PRIVATE daw_engine)
+if(NOT WIN32)
+    target_link_libraries(ChronoFX_clap PRIVATE ${CMAKE_DL_LIBS})
+endif()
 target_compile_options(ChronoFX_clap PRIVATE ${DAW_WARN})
 set_target_properties(ChronoFX_clap PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
     PREFIX ""
     OUTPUT_NAME "ChronoFX"
     SUFFIX ".clap"

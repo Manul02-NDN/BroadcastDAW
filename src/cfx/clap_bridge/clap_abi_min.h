@@ -302,6 +302,9 @@ typedef struct clap_plugin_state {
 
 typedef struct clap_window {
     const char *api;
+#if defined(__GNUC__) || defined(__clang__)
+    __extension__
+#endif
     union {
         void    *cocoa;
         unsigned long x11;
