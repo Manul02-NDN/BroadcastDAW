@@ -103,6 +103,8 @@ target_include_directories(chrono_fabric_agent PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 target_compile_options(chrono_fabric_agent PRIVATE ${DAW_WARN})
 if(WIN32)
     target_link_libraries(chrono_fabric_agent PRIVATE ole32 ws2_32)
+elseif(APPLE)
+    target_link_libraries(chrono_fabric_agent PRIVATE Threads::Threads "-framework CoreAudio" "-framework CoreFoundation")
 else()
     target_link_libraries(chrono_fabric_agent PRIVATE Threads::Threads)
 endif()

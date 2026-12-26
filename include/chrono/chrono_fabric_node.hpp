@@ -33,8 +33,17 @@
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#elif defined(__APPLE__)
+#include <CoreAudio/CoreAudio.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #else
 #include <arpa/inet.h>
+#include <fstream>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -423,6 +432,63 @@ public:
             en->Release();
         }
         if (SUCCEEDED(hr)) CoUninitialize();
+#elif defined(__APPLE__)
+        /* Native macOS CoreAudio AudioObjectGetPropertyData physical & HAL device enumeration */
+        AudioObjectPropertyAddress addr = {
+            kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
+        };
+        UInt32 data_sz = 0u;
+        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &addr, 0u, nullptr, &data_sz) == noErr && data_sz > 0u) {
+            const size_t n_devs = data_sz / sizeof(AudioDeviceID);
+            std::vector<AudioDeviceID> dev_ids(n_devs);
+            if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0u, nullptr, &data_sz, dev_ids.data()) == noErr) {
+                auto count_scope_ch = [](AudioDeviceID did, AudioObjectPropertyScope scope) -> uint16_t {
+                    AudioObjectPropertyAddress ca = { kAudioDevicePropertyStreamConfiguration, scope, 0u };
+                    UInt32 bsz = 0u;
+                    if (AudioObjectGetPropertyDataSize(did, &ca, 0u, nullptr, &bsz) != noErr || bsz == 0u) return 0u;
+                    std::vector<uint8_t> raw(bsz);
+                    if (AudioObjectGetPropertyData(did, &ca, 0u, nullptr, &bsz, raw.data()) != noErr) return 0u;
+                    const auto *abl = reinterpret_cast<const AudioBufferList *>(raw.data());
+                    uint32_t total = 0u;
+                    for (UInt32 b = 0u; b < abl->mNumberBuffers; ++b) total += abl->mBuffers[b].mNumberChannels;
+                    return static_cast<uint16_t>(std::min<uint32_t>(total, 64u));
+                };
+                for (AudioDeviceID did : dev_ids) {
+                    if (id >= 24u) break;
+                    CFStringRef cf_name = nullptr;
+                    UInt32 nsz = sizeof(cf_name);
+                    AudioObjectPropertyAddress na = { kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+                    std::string name;
+                    if (AudioObjectGetPropertyData(did, &na, 0u, nullptr, &nsz, &cf_name) == noErr && cf_name) {
+                        char cbuf[128]{};
+                        if (CFStringGetCString(cf_name, cbuf, sizeof(cbuf), kCFStringEncodingUTF8)) name = cbuf;
+                        CFRelease(cf_name);
+                    }
+                    const uint16_t ich = count_scope_ch(did, kAudioDevicePropertyScopeInput);
+                    const uint16_t och = count_scope_ch(did, kAudioDevicePropertyScopeOutput);
+                    if (name.empty() || (ich == 0u && och == 0u)) continue;
+                    out.push_back({ id++, 6u, ich, och, true, (id == 4u && och > 0u), name, "coreaudio" });
+                }
+            }
+        }
+#elif defined(__linux__)
+        /* Native Linux ALSA /proc/asound/cards (0 LGPL libasound) + POSIX SHM /chrono_iem_input256_v2 */
+        if (::access("/dev/shm/chrono_iem_input256_v2", F_OK) == 0 && id < 24u) {
+            out.push_back({ id++, 0u, 256u, 256u, true, false, "ChronoIEM 256-ch POSIX SHM", "posix-shm" });
+        }
+        std::ifstream cf("/proc/asound/cards");
+        std::string line;
+        while (std::getline(cf, line) && id < 24u) {
+            const size_t lb = line.find('[');
+            const size_t rb = line.find(']');
+            const size_t dash = line.find(" - ");
+            if (lb == std::string::npos || rb == std::string::npos || rb <= lb) continue;
+            std::string name = (dash != std::string::npos && dash + 3u < line.size())
+                ? line.substr(dash + 3u) : line.substr(lb + 1u, rb - lb - 1u);
+            while (!name.empty() && (name.back() == ' ' || name.back() == '\r')) name.pop_back();
+            if (name.empty() || name.find("Loopback") != std::string::npos) continue;
+            out.push_back({ id++, 7u, 2u, 2u, true, (id == 4u), name, "alsa" });
+        }
 #endif
         return out;
     }
@@ -538,12 +604,19 @@ private:
 #endif
         if (ok) {
             int reuse = 1, bcast = 1;
+            int dscp_ef = 0xB8; /* DSCP EF 46 (Expedited Forwarding for RT audio control/trunk) */
 #if defined(_WIN32)
+            DWORD rcv_ms = 50;
             (void)setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&reuse), sizeof(reuse));
             (void)setsockopt(sock, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char *>(&bcast), sizeof(bcast));
+            (void)setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&rcv_ms), sizeof(rcv_ms));
+            (void)setsockopt(sock, IPPROTO_IP, IP_TOS, reinterpret_cast<const char *>(&dscp_ef), sizeof(dscp_ef));
 #else
+            timeval rcv_tv{ 0, 50000 }; /* 50 ms non-blocking shutdown guarantee */
             (void)::setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
             (void)::setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
+            (void)::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_tv, sizeof(rcv_tv));
+            (void)::setsockopt(sock, IPPROTO_IP, IP_TOS, &dscp_ef, sizeof(dscp_ef));
 #endif
             struct sockaddr_in ba{};
             ba.sin_family = AF_INET;
@@ -638,8 +711,10 @@ private:
         }
         if (ok) {
 #if defined(_WIN32)
+            (void)shutdown(sock, SD_BOTH);
             closesocket(sock);
 #else
+            (void)::shutdown(sock, SHUT_RDWR);
             ::close(sock);
 #endif
         }
