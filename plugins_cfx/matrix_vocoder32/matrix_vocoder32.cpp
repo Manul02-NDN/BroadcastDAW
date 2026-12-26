@@ -14,7 +14,6 @@ namespace {
 constexpr uint32_t kNumParams = 7u;
 constexpr uint32_t kBands     = 32u;
 constexpr uint32_t kVoices    = 8u;
-constexpr float    kTwoPi     = 6.28318530717958647692f;
 
 struct SvfBand {
     float g = 0.1f, k = 0.25f, a1 = 0.0f, a2 = 0.0f, a3 = 0.0f;
@@ -73,7 +72,7 @@ void voc_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int voc_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<VocoderState *>(p);
-    std::memset(st, 0, sizeof(VocoderState));
+    std::memset(p, 0, sizeof(VocoderState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     init_bands(st);
     /* Default rich C-minor9 chord for built-in 8-voice PolyBLEP carrier */

@@ -18,7 +18,6 @@ constexpr uint32_t kSsmDim      = 16u;
 constexpr uint32_t kCabTaps     = 32u;
 constexpr uint32_t kTunerBuf    = 1024u;
 constexpr uint32_t kCapOrder    = 6u; /* Chebyshev T0..T5 */
-constexpr float    kTwoPi       = 6.28318530717958647692f;
 
 struct BqSt { float z1 = 0.0f, z2 = 0.0f; };
 
@@ -110,7 +109,7 @@ void amp_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int amp_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<AmpForgeState *>(p);
-    std::memset(st, 0, sizeof(AmpForgeState));
+    std::memset(p, 0, sizeof(AmpForgeState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->tuner_hz = 440.0f;
     init_cab_and_ssm(st);

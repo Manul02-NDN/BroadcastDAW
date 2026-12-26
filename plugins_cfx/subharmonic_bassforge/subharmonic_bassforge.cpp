@@ -50,7 +50,7 @@ void sh_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int sh_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<SubHarmState *>(p);
-    std::memset(st, 0, sizeof(SubHarmState));
+    std::memset(p, 0, sizeof(SubHarmState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->div1 = 1;
     st->div2 = 1;

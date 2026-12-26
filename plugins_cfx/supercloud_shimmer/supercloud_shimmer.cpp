@@ -55,7 +55,7 @@ void sc_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int sc_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<SuperCloudState *>(p);
-    std::memset(st, 0, sizeof(SuperCloudState));
+    std::memset(p, 0, sizeof(SuperCloudState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     return 0;
 }

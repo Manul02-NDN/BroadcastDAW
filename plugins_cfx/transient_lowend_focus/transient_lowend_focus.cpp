@@ -36,7 +36,7 @@ void lf_mem_req(uint32_t, CfxMemoryRequirements *r) {
 }
 int  lf_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<LowEndFocusState *>(p);
-    std::memset(st, 0, sizeof(LowEndFocusState));
+    std::memset(p, 0, sizeof(LowEndFocusState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     return 0;
 }

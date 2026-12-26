@@ -36,7 +36,7 @@ void pr_mem_req(uint32_t, CfxMemoryRequirements *r) {
 }
 int  pr_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<PlosiveState *>(p);
-    std::memset(st, 0, sizeof(PlosiveState));
+    std::memset(p, 0, sizeof(PlosiveState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->rustle_gain = 1.0f;
     return 0;

@@ -48,7 +48,7 @@ void hm8_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int hm8_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<HarmonyState *>(p);
-    std::memset(st, 0, sizeof(HarmonyState));
+    std::memset(p, 0, sizeof(HarmonyState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->ms_ph_r = 0.37f;
     return 0;

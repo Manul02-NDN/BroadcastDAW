@@ -72,7 +72,7 @@ void pw_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int pw_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<PolyWaveState *>(p);
-    std::memset(st, 0, sizeof(PolyWaveState));
+    std::memset(p, 0, sizeof(PolyWaveState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     return 0;
 }

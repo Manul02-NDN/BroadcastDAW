@@ -67,7 +67,7 @@ void cir_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int cir_init(void *p, uint32_t sr, const uint8_t *rom, uint64_t rom_bytes) {
     auto *st = static_cast<ConvIrState *>(p);
-    std::memset(st, 0, sizeof(ConvIrState));
+    std::memset(p, 0, sizeof(ConvIrState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     build_ir_head(st, 0, rom, rom_bytes);
     return 0;

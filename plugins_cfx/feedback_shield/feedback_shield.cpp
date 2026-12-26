@@ -81,7 +81,7 @@ void fb_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int fb_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<FeedbackShieldState *>(p);
-    std::memset(st, 0, sizeof(FeedbackShieldState));
+    std::memset(p, 0, sizeof(FeedbackShieldState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->roam_cursor = 8u;
     for (uint32_t i = 0u; i < 8u; ++i) st->slots[i].is_fixed = true;

@@ -60,7 +60,7 @@ void hm_mem_req(uint32_t, CfxMemoryRequirements *r) {
 }
 int  hm_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<HumMatrixState *>(p);
-    std::memset(st, 0, sizeof(HumMatrixState));
+    std::memset(p, 0, sizeof(HumMatrixState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->tracked_hz = 50.0f;
     for (uint32_t i = 0u; i < kDecimLen; ++i) {

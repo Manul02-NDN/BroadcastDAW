@@ -75,7 +75,7 @@ void vm_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int vm_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<VocalMantraState *>(p);
-    std::memset(st, 0, sizeof(VocalMantraState));
+    std::memset(p, 0, sizeof(VocalMantraState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->gate_g = 1.0f;
     return 0;

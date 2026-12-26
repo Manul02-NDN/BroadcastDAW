@@ -49,7 +49,7 @@ void r128_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int r128_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<R128AuditState *>(p);
-    std::memset(st, 0, sizeof(R128AuditState));
+    std::memset(p, 0, sizeof(R128AuditState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->corr = 1.0f;
     return 0;

@@ -26,7 +26,6 @@ constexpr uint32_t kTotalParams       = kGlobalParams + kNumBands * kParamsPerBa
 constexpr uint32_t kLinPhaseTaps      = 65u;
 constexpr uint32_t kLinPhaseLatency   = 32u;
 constexpr uint32_t kSpecResonators    = 12u;
-constexpr float    kPi                = 3.14159265358979323846f;
 constexpr float    kTwoPi             = 6.28318530717958647692f;
 constexpr float    kDenormGuard       = 1e-24f;
 
@@ -211,7 +210,7 @@ void cfx_q24_get_mem_req(uint32_t /*sample_rate*/, CfxMemoryRequirements *out_re
 int cfx_q24_init(void *persistent_state, uint32_t sample_rate, const uint8_t * /*rom_arena*/, uint64_t /*rom_bytes*/) {
     if (persistent_state == nullptr) return -1;
     auto *st = static_cast<ChronoQ24State *>(persistent_state);
-    std::memset(st, 0, sizeof(ChronoQ24State));
+    std::memset(persistent_state, 0, sizeof(ChronoQ24State));
     st->sr = (sample_rate >= 8000u) ? sample_rate : 48000u;
     build_linear_phase_kernel(st);
     return 0;
@@ -221,7 +220,7 @@ void cfx_q24_reset(void *persistent_state) {
     if (persistent_state == nullptr) return;
     auto *st = static_cast<ChronoQ24State *>(persistent_state);
     const uint32_t sr = st->sr;
-    std::memset(st, 0, sizeof(ChronoQ24State));
+    std::memset(persistent_state, 0, sizeof(ChronoQ24State));
     st->sr = sr;
     build_linear_phase_kernel(st);
 }

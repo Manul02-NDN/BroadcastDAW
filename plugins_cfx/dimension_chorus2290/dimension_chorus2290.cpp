@@ -52,7 +52,7 @@ void dc2_mem_req(uint32_t, CfxMemoryRequirements *r) {
 
 int dc2_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<DimChorusState *>(p);
-    std::memset(st, 0, sizeof(DimChorusState));
+    std::memset(p, 0, sizeof(DimChorusState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     for (int v = 0; v < 6; ++v) st->ens_ph[v] = static_cast<float>(v) / 6.0f;
     return 0;

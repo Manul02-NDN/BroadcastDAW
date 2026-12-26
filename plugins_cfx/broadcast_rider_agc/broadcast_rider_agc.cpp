@@ -30,7 +30,7 @@ void br_mem_req(uint32_t, CfxMemoryRequirements *r) {
 }
 int  br_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<RiderState *>(p);
-    std::memset(st, 0, sizeof(RiderState));
+    std::memset(p, 0, sizeof(RiderState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     return 0;
 }

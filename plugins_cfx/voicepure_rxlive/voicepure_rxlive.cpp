@@ -37,7 +37,7 @@ void vp_mem_req(uint32_t, CfxMemoryRequirements *r) {
 }
 int  vp_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<VoicePureState *>(p);
-    std::memset(st, 0, sizeof(VoicePureState));
+    std::memset(p, 0, sizeof(VoicePureState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->gain_env = 1.0f;
     for (uint32_t b = 0u; b < kBands; ++b) st->noise_floor[b] = 0.005f;

@@ -31,7 +31,7 @@ void rd_mem_req(uint32_t, CfxMemoryRequirements *r) {
 }
 int  rd_init(void *p, uint32_t sr, const uint8_t *, uint64_t) {
     auto *st = static_cast<RoomDryState *>(p);
-    std::memset(st, 0, sizeof(RoomDryState));
+    std::memset(p, 0, sizeof(RoomDryState));
     st->sr = (sr >= 8000u) ? sr : 48000u;
     st->gain_env = 1.0f;
     return 0;
