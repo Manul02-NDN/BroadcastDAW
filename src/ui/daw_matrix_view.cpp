@@ -218,11 +218,14 @@ void DawMatrixView::draw(Canvas &c) {
     const float cp = cell_px();
     const float tot_w = std::max(1.0f, static_cast<float>(cols_.size()) * cp);
     const float tot_h = std::max(1.0f, static_cast<float>(rows_.size()) * cp);
-    const float vx = mm_inner.x + (scroll_x_ / tot_w) * mm_inner.w;
-    const float vy = mm_inner.y + (scroll_y_ / tot_h) * mm_inner.h;
-    const float vw = std::min(mm_inner.w, (grid_rect_.w / tot_w) * mm_inner.w);
-    const float vh = std::min(mm_inner.h, (grid_rect_.h / tot_h) * mm_inner.h);
-    c.stroke({ vx, vy, std::max(10.0f, vw), std::max(10.0f, vh) }, c_blue, 1.5f);
+    const float vw = std::clamp((grid_rect_.w / tot_w) * mm_inner.w, 12.0f, mm_inner.w);
+    const float vh = std::clamp((grid_rect_.h / tot_h) * mm_inner.h, 10.0f, mm_inner.h);
+    const float max_sx = std::max(0.0f, tot_w - grid_rect_.w);
+    const float max_sy = std::max(0.0f, tot_h - grid_rect_.h);
+    const float vx = mm_inner.x + (max_sx > 0.5f ? (scroll_x_ / max_sx) * (mm_inner.w - vw) : 0.0f);
+    const float vy = mm_inner.y + (max_sy > 0.5f ? (scroll_y_ / max_sy) * (mm_inner.h - vh) : 0.0f);
+    c.fill({ vx, vy, vw, vh }, { c_blue.r, c_blue.g, c_blue.b, 0.14f });
+    c.stroke({ vx, vy, vw, vh }, c_blue, 1.5f);
 
     /* 3. Top Sticky Axis (Group Headers + 45° Angled Column Labels + Output LEDs) */
     c.fill_rounded(top_axis_rect_, 6.0f, bg_card);
@@ -288,6 +291,13 @@ void DawMatrixView::draw(Canvas &c) {
         c.fill({ cx, grid_rect_.y, cp, grid_rect_.h }, c_cross);
     }
 
+    /* Draw ALL visible vertical grid lines unconditionally (never tied to ri == 0!) */
+    for (size_t ci = 0; ci < cols_.size(); ++ci) {
+        const float cx = grid_rect_.x + static_cast<float>(ci) * cp - scroll_x_;
+        if (cx + cp < grid_rect_.x || cx > grid_rect_.x + grid_rect_.w) continue;
+        c.line(cx, grid_rect_.y, cx, grid_rect_.y + grid_rect_.h, (ci % 8 == 0) ? brd_8 : brd, 1.0f);
+    }
+
     for (size_t ri = 0; ri < rows_.size(); ++ri) {
         const float ry = grid_rect_.y + static_cast<float>(ri) * cp - scroll_y_;
         if (ry + cp < grid_rect_.y || ry > grid_rect_.y + grid_rect_.h) continue;
@@ -296,7 +306,6 @@ void DawMatrixView::draw(Canvas &c) {
         for (size_t ci = 0; ci < cols_.size(); ++ci) {
             const float cx = grid_rect_.x + static_cast<float>(ci) * cp - scroll_x_;
             if (cx + cp < grid_rect_.x || cx > grid_rect_.x + grid_rect_.w) continue;
-            if (ri == 0) c.line(cx, grid_rect_.y, cx, grid_rect_.y + grid_rect_.h, (ci % 8 == 0) ? brd_8 : brd, 1.0f);
 
             const auto &row = rows_[ri];
             const auto &col = cols_[ci];
@@ -376,10 +385,12 @@ void DawMatrixView::update_status_formula(int r, int c) {
 
 void DawMatrixView::scroll_to_norm(float nx01, float ny01) {
     const float cp = cell_px();
-    const float max_x = std::max(0.0f, static_cast<float>(cols_.size()) * cp - grid_rect_.w);
-    const float max_y = std::max(0.0f, static_cast<float>(rows_.size()) * cp - grid_rect_.h);
-    scroll_x_ = std::clamp(nx01, 0.0f, 1.0f) * max_x;
-    scroll_y_ = std::clamp(ny01, 0.0f, 1.0f) * max_y;
+    const float tot_w = static_cast<float>(cols_.size()) * cp;
+    const float tot_h = static_cast<float>(rows_.size()) * cp;
+    const float max_x = std::max(0.0f, tot_w - grid_rect_.w);
+    const float max_y = std::max(0.0f, tot_h - grid_rect_.h);
+    scroll_x_ = std::clamp(std::clamp(nx01, 0.0f, 1.0f) * tot_w - grid_rect_.w * 0.5f, 0.0f, max_x);
+    scroll_y_ = std::clamp(std::clamp(ny01, 0.0f, 1.0f) * tot_h - grid_rect_.h * 0.5f, 0.0f, max_y);
 }
 
 bool DawMatrixView::pointer_down(float x, float y, int click_count, bool shift, bool right_btn) {
@@ -387,10 +398,10 @@ bool DawMatrixView::pointer_down(float x, float y, int click_count, bool shift, 
     for (const auto &ctrl : controls_) {
         if (ctrl.rect.contains(x, y)) return press(ctrl.id);
     }
+    const Rect mm_inner{ minimap_rect_.x + 6.0f, minimap_rect_.y + 20.0f, std::max(1.0f, minimap_rect_.w - 12.0f), std::max(1.0f, minimap_rect_.h - 26.0f) };
     if (minimap_rect_.contains(x, y)) {
         dragging_minimap_ = true;
-        scroll_to_norm((x - minimap_rect_.x) / std::max(1.0f, minimap_rect_.w),
-                       (y - minimap_rect_.y) / std::max(1.0f, minimap_rect_.h));
+        scroll_to_norm((x - mm_inner.x) / mm_inner.w, (y - mm_inner.y) / mm_inner.h);
         return true;
     }
     int r = -1, col = -1;
@@ -432,8 +443,8 @@ bool DawMatrixView::pointer_down(float x, float y, int click_count, bool shift, 
 
 void DawMatrixView::pointer_move(float x, float y, bool dragging, bool shift) {
     if (dragging && dragging_minimap_) {
-        scroll_to_norm((x - minimap_rect_.x) / std::max(1.0f, minimap_rect_.w),
-                       (y - minimap_rect_.y) / std::max(1.0f, minimap_rect_.h));
+        const Rect mm_inner{ minimap_rect_.x + 6.0f, minimap_rect_.y + 20.0f, std::max(1.0f, minimap_rect_.w - 12.0f), std::max(1.0f, minimap_rect_.h - 26.0f) };
+        scroll_to_norm((x - mm_inner.x) / mm_inner.w, (y - mm_inner.y) / mm_inner.h);
         return;
     }
     int r = -1, col = -1;
@@ -484,7 +495,9 @@ void DawMatrixView::wheel(float x, float y, float dy, bool alt, bool ctrl) {
     }
     const float cp = cell_px();
     const float max_y = std::max(0.0f, static_cast<float>(rows_.size()) * cp - grid_rect_.h);
-    scroll_y_ = std::clamp(scroll_y_ - dy * 28.0f, 0.0f, max_y);
+    /* WM_MOUSEWHEEL passes ~40px per notch; unit tests pass +/-1.0f */
+    const float step_px = (std::fabs(dy) <= 3.0f) ? (dy * cp * 1.5f) : (dy * 1.15f);
+    scroll_y_ = std::clamp(scroll_y_ - step_px, 0.0f, max_y);
 }
 
 bool DawMatrixView::press(const std::string &id) {

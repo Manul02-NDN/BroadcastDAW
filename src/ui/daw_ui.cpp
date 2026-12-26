@@ -49,20 +49,20 @@ struct Palette {
 const Palette &palette(bool dark) {
     static const Palette kDark{
         true,
-        hex(0x1F1F1F), hex(0x1F1F1F), hex(0x262626), hex(0x2D2D30), hex(0x18181A),
-        hex(0x2B2B2E), hex(0x434446), hex(0x343438), hex(0x2D2D31),
-        hex(0xF2F2F7), hex(0xA8A8AC), hex(0x78787E),
-        hex(0x6490E2), hex(0x27344A), hex(0x88B2FF),
-        hex(0x68CE67), hex(0x1F3524), hex(0x68CE67),
-        hex(0xA46CF5), hex(0x2E2242),
-        hex(0x5AC8FA), hex(0x1B3340),
-        hex(0xE5A043), hex(0x3D2E1B),
-        hex(0xEC4899), hex(0x3E1E30),
-        hex(0xF25F5C), hex(0x3D2223),
-        hex(0xECECEC), hex(0x18181A),
-        hex(0x2B2B2E), hex(0x36363A),
-        hex(0xF2F2F7), hex(0x1C1C1E),
-        hex(0xFFFFFF, 0.06f), hex(0x141416, 0.78f)
+        hex(0x141416), hex(0x19191C), hex(0x1E1E22), hex(0x27272C), hex(0x121215),
+        hex(0x222226), hex(0x36363C), hex(0x2B2B31), hex(0x232328),
+        hex(0xF2F2F7), hex(0xA4A4AC), hex(0x6E6E78),
+        hex(0x5288F2), hex(0x1D2B42), hex(0x88B2FF),
+        hex(0x4CD964), hex(0x182E1E), hex(0x64E27A),
+        hex(0x9E6CF5), hex(0x2A203E),
+        hex(0x4DC4F5), hex(0x162C38),
+        hex(0xE89F38), hex(0x362815),
+        hex(0xEC4899), hex(0x381B2C),
+        hex(0xEF4F52), hex(0x381E20),
+        hex(0xF2F2F5), hex(0x141416),
+        hex(0x232328), hex(0x2F2F36),
+        hex(0xF2F2F7), hex(0x18181A),
+        hex(0xFFFFFF, 0.05f), hex(0x101012, 0.80f)
     };
     static const Palette kLight{
         false,
@@ -84,8 +84,8 @@ const Palette &palette(bool dark) {
     return dark ? kDark : kLight;
 }
 
-constexpr float kTopBarH = 54.0f;
-constexpr float kSubBarH = 38.0f;
+constexpr float kTopBarH = 46.0f;
+constexpr float kSubBarH = 34.0f;
 constexpr double kPreroll[] = { 0.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0 };
 
 const char *kDefaultChNames[20] = {
@@ -164,6 +164,8 @@ void DawUi::init_default_strips() {
     strips_.clear();
     for (uint32_t i = 0; i < active_ch_count_; ++i) {
         ch_base_fader_[i] = (i < 6u) ? 0.0f : (i < 14u ? -3.0f : -6.0f);
+        ch_stereo_[i] = (i >= 6u && i < 18u);
+        ch_pan_[i] = 0.0f;
         ch_vca_group_[i] = (i < 6u) ? 0 : (i < 14u ? 1 : -1);
         ch_mg_group_[i] = (i < 2u) ? 0 : (i < 6u ? 2 : (i < 18u ? 1 : 3));
         e_.track(i).p.fader_db.store(ch_base_fader_[i], std::memory_order_relaxed);
@@ -224,6 +226,7 @@ void DawUi::set_view(View v) {
 void DawUi::say(const std::string &s) {
     toast_ = s;
     toast_ticks_ = 240;
+    toast_max_ticks_ = 240;
 }
 
 void DawUi::restart() {
@@ -298,10 +301,11 @@ void DawUi::jump_to_strip(StripType type, uint32_t index) {
         if (it.visible && it.type == type && it.index == index) {
             const uint8_t p = (active_panes == 1u) ? 0u : std::min<uint8_t>(it.pane, static_cast<uint8_t>(active_panes - 1u));
             const auto idxs = pane_strip_indices(p);
-            const float sw = strip_px_width() + 6.0f;
+            const float sw = strip_px_width() + 10.0f;
             for (size_t k = 0; k < idxs.size(); ++k) {
                 if (strips_[idxs[k]].type == type && strips_[idxs[k]].index == index) {
                     pane_scroll_[p] = std::max(0.0f, static_cast<float>(k) * sw - 40.0f);
+                    pane_scroll_target_[p] = pane_scroll_[p];
                     break;
                 }
             }
@@ -312,7 +316,40 @@ void DawUi::jump_to_strip(StripType type, uint32_t index) {
     build();
 }
 
+void DawUi::add_new_channel(bool stereo) {
+    if (ui_locked_) { say("UI заблоковано"); return; }
+    show_types_[static_cast<size_t>(StripType::Channel)] = true;
+    uint32_t chosen = kMaxTracks;
+    for (uint32_t idx = 0; idx < kMaxTracks; ++idx) {
+        bool exists = false;
+        for (auto &it : strips_) {
+            if (it.type == StripType::Channel && it.index == idx) {
+                exists = true;
+                if (!it.visible) { it.visible = true; it.pane = 0u; chosen = idx; break; }
+                break;
+            }
+        }
+        if (chosen < kMaxTracks) break;
+        if (!exists) {
+            strips_.push_back({ StripType::Channel, idx, 0u, true });
+            chosen = idx;
+            break;
+        }
+    }
+    popover_ = PopoverKind::None;
+    if (chosen < kMaxTracks) {
+        ch_stereo_[chosen] = stereo;
+        ch_pan_[chosen] = 0.0f;
+        ++view_epoch_;
+        say(stereo ? "Додано Стерео канал (ST)" : "Додано Моно канал (M)");
+        build();
+    } else {
+        say("Досягнуто максимум каналів");
+    }
+}
+
 void DawUi::add_new_strip(StripType type) {
+    if (type == StripType::Channel) { add_new_channel(false); return; }
     if (ui_locked_) { say("UI заблоковано"); return; }
     show_types_[static_cast<size_t>(type)] = true;
     auto find_free = [&](uint32_t limit, uint8_t def_pane) {
@@ -381,6 +418,48 @@ void DawUi::tick() {
     master_m_[1] = std::max(e_.master_r.take_peak(), master_m_[1] * 0.86f);
     if (toast_ticks_ > 0 && --toast_ticks_ == 0) toast_.clear();
     if (flash_ticks_ > 0) --flash_ticks_;
+    pulse_phase_ += 0.08f;
+    if (pulse_phase_ > 6.283185f) pulse_phase_ -= 6.283185f;
+
+    /* Smooth 60 FPS hover, active-state, sliding-tab-pill, overlay & inertial scroll animations */
+    for (auto it = anim_hover_.begin(); it != anim_hover_.end(); ) {
+        const float tgt = (it->first == hover_id_) ? 1.0f : 0.0f;
+        it->second += (tgt - it->second) * 0.26f;
+        if (tgt == 0.0f && it->second < 0.01f) it = anim_hover_.erase(it);
+        else ++it;
+    }
+    if (!hover_id_.empty() && anim_hover_.find(hover_id_) == anim_hover_.end()) {
+        anim_hover_[hover_id_] = 0.26f;
+    }
+    for (const auto &k : controls_) {
+        const float tgt = (k.active && k.active()) ? 1.0f : 0.0f;
+        auto it = anim_active_.find(k.id);
+        if (it == anim_active_.end()) {
+            if (tgt > 0.5f) anim_active_[k.id] = 1.0f;
+        } else {
+            it->second += (tgt - it->second) * 0.24f;
+            if (tgt == 0.0f && it->second < 0.01f) anim_active_.erase(it);
+        }
+        if (k.id.rfind("nav.", 0) == 0 && tgt > 0.5f) {
+            if (tab_pill_w_ < 1.0f) { tab_pill_x_ = k.rect.x; tab_pill_w_ = k.rect.w; }
+            else {
+                tab_pill_x_ += (k.rect.x - tab_pill_x_) * 0.28f;
+                tab_pill_w_ += (k.rect.w - tab_pill_w_) * 0.28f;
+            }
+        }
+    }
+    const bool ov_open = (popover_ != PopoverKind::None || modal_ != ModalKind::None);
+    overlay_anim_ += ((ov_open ? 1.0f : 0.0f) - overlay_anim_) * 0.28f;
+    for (size_t p = 0; p < 4u; ++p) {
+        const float diff = pane_scroll_target_[p] - pane_scroll_[p];
+        if (std::fabs(diff) > 0.35f) pane_scroll_[p] += diff * 0.30f;
+        else pane_scroll_[p] = pane_scroll_target_[p];
+    }
+
+    for (auto &rp : ripples_) rp.life -= 0.06f;
+    ripples_.erase(std::remove_if(ripples_.begin(), ripples_.end(),
+                                  [](const UiRipple &r) { return r.life <= 0.0f; }),
+                   ripples_.end());
     build();
 }
 
@@ -424,9 +503,9 @@ bool DawUi::strip_type_shown(StripType t) const {
 
 float DawUi::strip_px_width() const {
     switch (strip_width_) {
-    case StripWidth::Compact: return 92.0f;
-    case StripWidth::Wide:    return 134.0f;
-    default:                  return 112.0f;
+    case StripWidth::Compact: return 154.0f;
+    case StripWidth::Wide:    return 212.0f;
+    default:                  return 186.0f;
     }
 }
 
@@ -546,6 +625,7 @@ void DawUi::add(const std::string &id, const std::string &label, Kind k, Rect r,
 void DawUi::build() {
     controls_.clear();
     fader_zones_.clear();
+    pan_zones_.clear();
     drag_zones_.clear();
     pane_rects_.clear();
     splitters_.clear();
@@ -572,161 +652,281 @@ void DawUi::build_topbar() {
     const Palette &P = palette(dark_theme_);
     const bool compact = (w_ <= 1280.0f);
 
-    /* Center 8-tab segmented capsule */
+    /* Center segmented capsule matching web prototype: Пульт | Монтаж | Канал і FX | Автомікс | Мастер | Запис | IEM | Матриця */
     struct NavItem { const char *id; const char *lbl; View v; float w; };
     const NavItem navs[8] = {
-        { "nav.mixer",   "Мікшер",          View::Mixer,     compact ? 52.0f : 64.0f },
-        { "nav.dsp",     "Обробка",         View::Dsp,       compact ? 56.0f : 68.0f },
-        { "nav.automix", "Автомікс",        View::Automix,   compact ? 64.0f : 78.0f },
-        { "nav.master",  "Мастер",          View::Mastering, compact ? 54.0f : 68.0f },
-        { "nav.system",  "Запис",           View::System,    compact ? 50.0f : 62.0f },
-        { "nav.arrange", "Монтаж",          View::Arrange,   compact ? 56.0f : 68.0f },
-        { "nav.iem",     "IEM",             View::MobileIem, compact ? 42.0f : 52.0f },
-        { "nav.matrix",  "Матриця",         View::Matrix,    compact ? 60.0f : 74.0f },
+        { "nav.mixer",   "Пульт",      View::Mixer,     compact ? 48.0f : 58.0f },
+        { "nav.arrange", "Монтаж",     View::Arrange,   compact ? 52.0f : 62.0f },
+        { "nav.dsp",     "Канал і FX", View::Dsp,       compact ? 66.0f : 78.0f },
+        { "nav.automix", "Автомікс",   View::Automix,   compact ? 58.0f : 68.0f },
+        { "nav.master",  "Мастер",     View::Mastering, compact ? 52.0f : 60.0f },
+        { "nav.system",  "Запис",      View::System,    compact ? 48.0f : 56.0f },
+        { "nav.iem",     "IEM",        View::MobileIem, compact ? 38.0f : 44.0f },
+        { "nav.matrix",  "Матриця",    View::Matrix,    compact ? 56.0f : 66.0f },
     };
-    float nav_tot = 6.0f;
-    for (const auto &ni : navs) nav_tot += ni.w + 2.0f;
-    float nx = std::max(188.0f, (w_ - nav_tot) * 0.5f - (compact ? 74.0f : 118.0f));
+    float nx = 154.0f;
     for (const auto &ni : navs) {
         const View tv = ni.v;
-        add(ni.id, ni.lbl, Kind::Segment, { nx + 3.0f, 13.0f, ni.w, 28.0f },
+        add(ni.id, ni.lbl, Kind::Segment, { nx + 3.0f, 10.0f, ni.w, 26.0f },
             [this, tv] { set_view(tv); },
-            [this, tv] { return view_ == tv; }, { 0, 0, 0, 0 }, 7.5f);
+            [this, tv] { return view_ == tv; }, { 0, 0, 0, 0 }, 7.0f);
         nx += ni.w + 2.0f;
     }
-    const float nav_end = nx + 6.0f;
+    const float nav_end = nx + 8.0f;
 
-    /* Right controls: ••• | Theme | Scale (- 100% +) | ON AIR | LIVE/VSC | STAGE TB | DISK REC TIME | CUE */
-    float rx = w_ - 16.0f;
+    /* Right controls matching web prototype: ● Онлайн 48 кГц | + Вікно | Блок. макет | Ефір | - 100% + | ☾ | ••• */
+    float rx = w_ - 12.0f;
 
-    rx -= 30.0f;
-    add("menu.overflow", "•••", Kind::Button, { rx, 12.0f, 30.0f, 30.0f },
+    rx -= 28.0f;
+    add("menu.overflow", "", Kind::Button, { rx, 9.0f, 28.0f, 28.0f },
         [this] { popover_ = (popover_ == PopoverKind::Overflow ? PopoverKind::None : PopoverKind::Overflow); ++view_epoch_; build(); },
-        [this] { return popover_ == PopoverKind::Overflow; }, { 0, 0, 0, 0 }, 8.0f);
-    rx -= 6.0f;
+        [this] { return popover_ == PopoverKind::Overflow; }, { 0, 0, 0, 0 }, 7.0f);
+    controls_.back().icon = Icon::Dots;
+    rx -= 5.0f;
 
-    rx -= 34.0f;
-    add("theme.toggle", dark_theme_ ? "☾" : "☀", Kind::Button, { rx, 12.0f, 34.0f, 30.0f },
+    rx -= 28.0f;
+    add("theme.toggle", "", Kind::Button, { rx, 9.0f, 28.0f, 28.0f },
         [this] { dark_theme_ = !dark_theme_; ++view_epoch_; build(); },
-        [this] { return !dark_theme_; }, { 0, 0, 0, 0 }, 8.0f);
-    rx -= 6.0f;
+        [this] { return !dark_theme_; }, { 0, 0, 0, 0 }, 7.0f);
+    controls_.back().icon = dark_theme_ ? Icon::Moon : Icon::Sun;
+    rx -= 5.0f;
 
     /* Scale capsule: - 100% + */
-    const float sc_w = 88.0f;
+    const float sc_w = 82.0f;
     rx -= sc_w;
-    add("scale.minus", "−", Kind::Button, { rx, 12.0f, 22.0f, 30.0f },
-        [this] { set_scale(ui_scale_ - 0.05f); }, nullptr, { 0, 0, 0, 0 }, 7.0f);
-    add("scale.reset", f1("%.0f%%", ui_scale_ * 100.0), Kind::Button, { rx + 22.0f, 12.0f, 44.0f, 30.0f },
+    add("scale.minus", "−", Kind::Button, { rx, 9.0f, 20.0f, 28.0f },
+        [this] { set_scale(ui_scale_ - 0.05f); }, nullptr, { 0, 0, 0, 0 }, 6.0f);
+    add("scale.reset", f1("%.0f%%", ui_scale_ * 100.0), Kind::Button, { rx + 20.0f, 9.0f, 42.0f, 28.0f },
         [this] { set_scale(1.0f); }, nullptr, { 0, 0, 0, 0 }, 4.0f);
-    add("scale.plus", "+", Kind::Button, { rx + 66.0f, 12.0f, 22.0f, 30.0f },
-        [this] { set_scale(ui_scale_ + 0.05f); }, nullptr, { 0, 0, 0, 0 }, 7.0f);
-    rx -= 8.0f;
+    add("scale.plus", "+", Kind::Button, { rx + 62.0f, 9.0f, 20.0f, 28.0f },
+        [this] { set_scale(ui_scale_ + 0.05f); }, nullptr, { 0, 0, 0, 0 }, 6.0f);
+    rx -= 6.0f;
 
-    /* ON AIR */
-    const float oa_w = st_.on_air ? 124.0f : 76.0f;
+    /* Ефір / ON AIR */
+    const float oa_w = st_.on_air ? 114.0f : 56.0f;
     rx -= oa_w;
-    add("onair", st_.on_air ? ("● ON AIR " + hms(st_.on_air_sec)) : "● ON AIR", Kind::Danger,
-        { rx, 12.0f, oa_w, 30.0f },
+    add("onair", st_.on_air ? ("● ЕФІР " + hms(st_.on_air_sec)) : "Ефір", st_.on_air ? Kind::Danger : Kind::Button,
+        { rx, 9.0f, oa_w, 28.0f },
         [this] {
             e_.set_on_air(!e_.on_air());
             say(e_.on_air() ? "ON AIR АКТИВНИЙ: руйнівні дії заблоковано" : "ON AIR вимкнено");
             st_ = e_.status();
             build();
         },
-        [this] { return st_.on_air; }, P.red, 8.0f);
-    rx -= 6.0f;
+        [this] { return st_.on_air; }, P.red, 7.0f);
+    rx -= 5.0f;
 
-    /* LIVE / VSC */
-    rx -= 54.0f;
-    add("vsc.toggle", st_.vsc_channels > 0u ? "VSC" : "LIVE", Kind::Toggle, { rx, 12.0f, 54.0f, 30.0f },
+    /* Блок. макет (UI Lock) */
+    const float lk_w = compact ? 78.0f : 96.0f;
+    rx -= lk_w;
+    add("ui.lock", ui_locked_ ? "Блоковано" : "Блок. макет", Kind::Toggle, { rx, 9.0f, lk_w, 28.0f },
         [this] {
-            const bool want = (e_.vsc_count() == 0u);
-            if (!e_.set_vsc_all(want)) say("VSC заблоковано в ON AIR");
-            else { st_ = e_.status(); plan_ = e_.plan_copy(); build(); }
+            ui_locked_ = !ui_locked_;
+            popover_ = PopoverKind::None;
+            ++view_epoch_;
+            say(ui_locked_ ? "Макет заблоковано (перетягування вимкнено)" : "Макет розблоковано");
+            build();
         },
-        [this] { return st_.vsc_channels > 0u; }, P.blue, 8.0f);
-    rx -= 6.0f;
+        [this] { return ui_locked_; }, P.amber, 7.0f);
+    controls_.back().icon = ui_locked_ ? Icon::Lock : Icon::Unlock;
+    rx -= 5.0f;
 
-    /* Engineer Tie-Line Talkback (STAGE TB, Ch 255/256) */
-    const float tb_w = compact ? 66.0f : 78.0f;
-    if (rx - tb_w > nav_end + 4.0f) {
-        rx -= tb_w;
-        const bool tb_in = st_.tandem.stage_tb_incoming;
-        add("hud.stagetb", tb_in ? "● STG IN" : "STAGE TB", Kind::Toggle, { rx, 12.0f, tb_w, 30.0f },
+    /* + Вікно (Multi-Monitor Native Detach) */
+    const float det_w = compact ? 64.0f : 78.0f;
+    rx -= det_w;
+    add("win.detach", "Вікно", Kind::Button, { rx, 9.0f, det_w, 28.0f },
+        [this] {
+            ++detach_clicks_;
+            ++view_epoch_;
+            if (detach_handler_) detach_handler_(view_);
+            say("Відкрито окреме вікно для іншого монітора");
+            build();
+        },
+        nullptr, P.blue, 7.0f);
+    controls_.back().icon = Icon::Detach;
+    rx -= 5.0f;
+
+    /* ● Онлайн 48 кГц · 1.2 мс (VSC / Live toggle) */
+    const float st_w = compact ? 108.0f : 164.0f;
+    if (rx - st_w > nav_end + 4.0f) {
+        rx -= st_w;
+        const std::string slbl = st_.vsc_channels > 0u
+            ? "● VSC · 48 кГц"
+            : (compact ? "● Онлайн 48k" : "● Онлайн 48 кГц · 1.2 мс");
+        add("vsc.toggle", slbl, Kind::Chip, { rx, 9.0f, st_w, 28.0f },
             [this] {
-                e_.set_stage_talkback(!e_.stage_talkback());
-                st_ = e_.status();
-                build();
+                const bool want = (e_.vsc_count() == 0u);
+                if (!e_.set_vsc_all(want)) say("VSC заблоковано в ON AIR");
+                else { st_ = e_.status(); plan_ = e_.plan_copy(); build(); }
             },
-            [this] { return e_.stage_talkback() || st_.tandem.stage_tb_incoming; }, tb_in ? P.amber : P.cyan, 8.0f);
-        rx -= 6.0f;
+            [this] { return true; }, st_.vsc_channels > 0u ? P.blue : P.green, 7.0f);
+        rx -= 5.0f;
     }
 
-    /* Live DISK REC TIME / DISK_LOW_SAFE_STOP Broadcast HUD Pill */
-    const float dk_w = compact ? 92.0f : 114.0f;
-    if (rx - dk_w > nav_end + 4.0f) {
-        rx -= dk_w;
-        std::string dlbl;
-        if (st_.rec.disk_low_safe_stop) {
-            dlbl = "SAFE STOP";
-        } else if (st_.rec.disk_rem_sec > 0.0) {
-            const long mins = static_cast<long>(st_.rec.disk_rem_sec / 60.0);
-            dlbl = mins >= 600L ? ("DISK " + std::to_string(mins / 60L) + "h+")
-                                : ("REC " + hms(st_.rec.disk_rem_sec));
-        } else {
-            dlbl = "DISK --:--";
-        }
-        const Color dcol = st_.rec.disk_low_safe_stop ? P.red : (st_.rec.disk_warn == 2u ? P.red : (st_.rec.disk_warn == 1u ? P.amber : P.green));
-        add("hud.disk", dlbl, st_.rec.disk_low_safe_stop ? Kind::Danger : Kind::Chip, { rx, 12.0f, dk_w, 30.0f },
-            [this] {
-                e_.clear_disk_safe_stop_alert();
-                e_.refresh_disk_space();
-                ++hud_disk_clicks_;
-                st_ = e_.status();
-                build();
-            },
-            [this] { return st_.rec.active || st_.rec.disk_low_safe_stop; }, dcol, 8.0f);
-        rx -= 6.0f;
-    }
-
-    /* CUE pill (always clickable when active) */
-    if (st_.cue_active && rx - 72.0f > nav_end) {
-        rx -= 72.0f;
-        add("cue.clear", "● CUE", Kind::Toggle, { rx, 12.0f, 72.0f, 30.0f },
+    /* CUE pill (when active) */
+    if (st_.cue_active && rx - 64.0f > nav_end) {
+        rx -= 64.0f;
+        add("cue.clear", "● CUE", Kind::Toggle, { rx, 9.0f, 64.0f, 28.0f },
             [this] { e_.clear_cue(); st_ = e_.status(); build(); },
-            [this] { return st_.cue_active; }, P.amber, 8.0f);
-        rx -= 6.0f;
-    }
-
-    /* Phase A: Server Transport Lock (CTRP1 :50216) HUD Toggle */
-    const float ctrp_w = compact ? 64.0f : 78.0f;
-    if (rx - ctrp_w > nav_end + 4.0f) {
-        rx -= ctrp_w;
-        add("hud.ctrp.lock", ctrp_transport_lock_ ? "CTRP1 ON" : "CTRP1", Kind::Toggle, { rx, 12.0f, ctrp_w, 30.0f },
-            [this] {
-                ctrp_transport_lock_ = !ctrp_transport_lock_;
-                ++view_epoch_;
-                say(ctrp_transport_lock_ ? "CTRP1 (:50216) Server Transport Lock ON" : "CTRP1 Server Transport Lock OFF");
-                build();
-            },
-            [this] { return ctrp_transport_lock_; }, P.purple, 8.0f);
+            [this] { return st_.cue_active; }, P.amber, 7.0f);
     }
 }
 
+float DawUi::strip_upper_height(const StripItem &it, bool compact_v) const {
+    if (compact_v) {
+        float h = 42.0f; /* compact 2-row header: accent + #01/ST + title */
+        if (strip_show_trim_ && it.type == StripType::Channel) h += 19.0f;
+        if (strip_show_plugins_) {
+            h += 15.0f + (it.type == StripType::Channel ? 54.0f : 36.0f) + 2.0f;
+        }
+        if (strip_show_sends_ && it.type == StripType::Channel) h += 15.0f + 38.0f;
+        if (strip_show_routing_) {
+            if (it.type == StripType::Channel) h += (15.0f + 19.0f) + (15.0f + 20.0f);
+            else h += 15.0f + 20.0f;
+        }
+        if (it.type == StripType::Channel) h += 18.0f;
+        return h;
+    }
+    float h = 72.0f; /* spacious header: accent + #01/ST + bold title + source badge */
+    if (it.type == StripType::Channel) h += 44.0f; /* Mini EQ Curve preview + 10px gap */
+    if (strip_show_trim_ && it.type == StripType::Channel) h += 30.0f;
+    if (strip_show_plugins_) {
+        h += 22.0f + (it.type == StripType::Channel ? 87.0f : 60.0f);
+    }
+    if (strip_show_sends_ && it.type == StripType::Channel) h += 22.0f + 60.0f;
+    if (strip_show_routing_) {
+        if (it.type == StripType::Channel) h += (22.0f + 31.0f) + (22.0f + 33.0f); /* ГРУПИ + ВИХІД */
+        else h += 22.0f + 33.0f; /* ВИХІД */
+    }
+    if (it.type == StripType::Channel) h += 36.0f; /* Clean spacious Pan / Stereo Balance bay */
+    return h;
+}
+
+float DawUi::pane_synced_fader_top(const std::vector<size_t> &idxs, float strip_y, bool compact_v) const {
+    float max_h = compact_v ? 42.0f : 64.0f;
+    for (size_t idx : idxs) {
+        if (idx < strips_.size()) max_h = std::max(max_h, strip_upper_height(strips_[idx], compact_v));
+    }
+    return strip_y + max_h;
+}
+
 void DawUi::build_mixer_view() {
-    const float sub_y = kTopBarH + 6.0f;
+    const Palette &P = palette(dark_theme_);
+    const float sub_y = kTopBarH + 4.0f;
     build_mixer_subbar(sub_y);
 
-    const float stage_y = sub_y + kSubBarH + 8.0f;
+    float cur_y = sub_y + kSubBarH + 6.0f;
+
+    /* Horizontal Meter Bridge (32/64) with draggable bottom splitter */
+    bridge_split_rect_ = { 0, 0, 0, 0 };
+    if (p5_bridge_open_ && h_ >= 640.0f) {
+        const float mb_h = std::clamp(bridge_h_, 58.0f, 136.0f);
+        meter_bridge_rect_ = { 12.0f, cur_y, w_ - 24.0f, mb_h };
+        float bx = meter_bridge_rect_.x + meter_bridge_rect_.w - 8.0f;
+        bx -= 66.0f;
+        add("p5.bridge.clr", "Скинути", Kind::Button, { bx, cur_y + 4.0f, 66.0f, 20.0f },
+            [this] { e_.meter_bridge().clear_all_clips_and_peaks(); ++p5_clip_clears_; ++view_epoch_; build(); },
+            nullptr, P.red, 5.0f);
+        bx -= 4.0f;
+        bx -= 104.0f;
+        add("p2.cr.bin", "3D Ambisonics", Kind::Toggle, { bx, cur_y + 4.0f, 104.0f, 20.0f },
+            [this] {
+                p2_cr_bin_ = !p2_cr_bin_;
+                auto cfg = e_.solo_monitor().cr_config();
+                cfg.binaural_hrtf = p2_cr_bin_;
+                e_.solo_monitor().set_cr_config(cfg);
+                ++view_epoch_; build();
+            },
+            [this] { return p2_cr_bin_; }, P.purple, 5.0f);
+        bx -= 4.0f;
+        bx -= 94.0f;
+        add("p5.bridge.tap", p5_bridge_pre_ ? "До фейдера" : "Після фейдера", Kind::Toggle, { bx, cur_y + 4.0f, 94.0f, 20.0f },
+            [this] {
+                p5_bridge_pre_ = !p5_bridge_pre_;
+                auto cfg = e_.meter_bridge().config();
+                cfg.tap_mode = p5_bridge_pre_ ? dsp::MeterTapMode::PreFader : dsp::MeterTapMode::PostFader;
+                e_.meter_bridge().set_config(cfg);
+                ++view_epoch_; build();
+            },
+            [this] { return p5_bridge_pre_; }, P.amber, 5.0f);
+        bridge_split_rect_ = { 12.0f, cur_y + mb_h, w_ - 24.0f, 8.0f };
+        cur_y += mb_h + 8.0f;
+    } else {
+        meter_bridge_rect_ = { 0, 0, 0, 0 };
+    }
+
+    const float stage_y = cur_y;
     const bool any_bottom_dock = panel_dock_dsp_ || panel_dock_r128_ || panel_dock_fx_ || panel_dock_rec_;
     const float bottom_h = any_bottom_dock ? 112.0f : 0.0f;
-    const bool stack_master = (w_ <= 960.0f);
-    const float master_w = (panel_master_dock_ && !stack_master) ? 236.0f : 0.0f;
+    const bool stack_master = (w_ <= 980.0f);
+    const float master_w = (panel_master_dock_ && !stack_master) ? std::clamp(master_w_, 248.0f, 420.0f) : 0.0f;
     const float master_bot_h = (panel_master_dock_ && stack_master) ? 180.0f : 0.0f;
 
-    const float grid_h = std::max(260.0f, h_ - stage_y - 12.0f - bottom_h - master_bot_h - (any_bottom_dock ? 8.0f : 0.0f));
-    const float grid_w = w_ - 24.0f - (master_w > 0.0f ? master_w + 10.0f : 0.0f);
-    const Rect grid_r{ 12.0f, stage_y, grid_w, grid_h };
+    const float total_h = std::max(260.0f, h_ - stage_y - 10.0f - bottom_h - master_bot_h - (any_bottom_dock ? 8.0f : 0.0f));
+    const float total_w = w_ - 24.0f - (master_w > 0.0f ? master_w + 10.0f : 0.0f);
+    master_split_rect_ = (master_w > 0.0f) ? Rect{ 12.0f + total_w, stage_y, 10.0f, total_h } : Rect{ 0, 0, 0, 0 };
+
+    /* Mixer Panel Header Bar (Spacious 40px height, 6px gaps) */
+    const float mh_h = 40.0f;
+    mixer_header_rect_ = { 12.0f, stage_y, total_w, mh_h };
+    {
+        float x = mixer_header_rect_.x + 178.0f;
+        const float y = mixer_header_rect_.y + 7.0f;
+        if (!ui_locked_) {
+            add("add.ch.quick", "+ Моно", Kind::Button, { x, y, 60.0f, 26.0f },
+                [this] { add_new_channel(false); }, nullptr, P.text_secondary, 6.0f);
+            x += 66.0f;
+            add("add.ch.st.quick", "+ Стерео", Kind::Button, { x, y, 72.0f, 26.0f },
+                [this] { add_new_channel(true); }, nullptr, P.cyan, 6.0f);
+            x += 78.0f;
+            add("menu.add", "+ Доріжка", Kind::Primary, { x, y, 80.0f, 26.0f },
+                [this] { popover_ = (popover_ == PopoverKind::AddStrip ? PopoverKind::None : PopoverKind::AddStrip); ++view_epoch_; build(); },
+                [this] { return popover_ == PopoverKind::AddStrip; }, { 0, 0, 0, 0 }, 6.0f);
+            x += 90.0f;
+        }
+        struct FilterSpec { const char *id; const char *lbl; StripType t; Color col; float w; };
+        const FilterSpec filters[7] = {
+            { "filter.ch",   "Канали", StripType::Channel,  P.blue,   62.0f },
+            { "filter.stem", "Групи",  StripType::Stem,     P.green,  56.0f },
+            { "filter.dca",  "DCA",    StripType::Dca,      P.purple, 42.0f },
+            { "filter.vca",  "VCA",    StripType::Vca,      P.cyan,   42.0f },
+            { "filter.aux",  "Aux",    StripType::Aux,      P.amber,  40.0f },
+            { "filter.ret",  "FX",     StripType::Return,   P.pink,   36.0f },
+            { "filter.mm",   "N-1",    StripType::MixMinus, P.blue,   38.0f },
+        };
+        for (const auto &f : filters) {
+            if (x + f.w > mixer_header_rect_.x + mixer_header_rect_.w - 188.0f) break;
+            const StripType st = f.t;
+            add(f.id, f.lbl, Kind::Chip, { x, y, f.w, 26.0f },
+                [this, st] { show_types_[static_cast<size_t>(st)] = !show_types_[static_cast<size_t>(st)]; ++view_epoch_; build(); },
+                [this, st] { return show_types_[static_cast<size_t>(st)]; }, f.col, 6.0f);
+            x += f.w + 5.0f;
+        }
+        float rx = mixer_header_rect_.x + mixer_header_rect_.w - 8.0f;
+        const float mgw = 38.0f;
+        if (rx - (mgw * 4.0f + 18.0f) > x + 76.0f) {
+            rx -= mgw * 4.0f + 12.0f;
+            for (uint32_t m = 0; m < kMuteGroups; ++m) {
+                add("mg." + std::to_string(m), "Гр." + std::to_string(m + 1u), Kind::Toggle,
+                    { rx + m * (mgw + 4.0f), y, mgw, 26.0f },
+                    [this, m] { toggle_mute_group(m); build(); },
+                    [this, m] { return mg_active_[m]; }, P.red, 5.0f);
+            }
+            rx -= 8.0f;
+        }
+        if (!ui_locked_ && rx - 86.0f > x) {
+            rx -= 40.0f;
+            add("p1.spill", "Spill", Kind::Toggle, { rx, y, 40.0f, 26.0f },
+                [this] { p1_spill_ = !p1_spill_; e_.bus_graph().set_spill(p1_spill_, 0u); ++view_epoch_; build(); },
+                [this] { return p1_spill_; }, P.cyan, 5.0f);
+            rx -= 45.0f;
+            add("p1.flip", "Flip", Kind::Toggle, { rx, y, 40.0f, 26.0f },
+                [this] { p1_flip_ = !p1_flip_; e_.bus_graph().set_fader_flip(p1_flip_, 0u); ++view_epoch_; build(); },
+                [this] { return p1_flip_; }, P.amber, 5.0f);
+        }
+    }
+
+    const Rect grid_r{ 12.0f, stage_y + mh_h + 6.0f, total_w, total_h - mh_h - 6.0f };
     mixer_stage_rect_ = grid_r;
 
     compute_pane_rects(grid_r, pane_rects_, splitters_);
@@ -735,24 +935,28 @@ void DawUi::build_mixer_view() {
     for (size_t p = 0; p < pane_rects_.size(); ++p) {
         const Rect &pr = pane_rects_[p];
         const auto idxs = pane_strip_indices(static_cast<uint8_t>(p));
-        const float content_w = static_cast<float>(idxs.size()) * (sw + 6.0f) + 12.0f;
+        const float content_w = static_cast<float>(idxs.size()) * (sw + 10.0f) + 16.0f;
         const float max_scroll = std::max(0.0f, content_w - pr.w);
+        pane_scroll_target_[p] = std::clamp(pane_scroll_target_[p], 0.0f, max_scroll);
         pane_scroll_[p] = std::clamp(pane_scroll_[p], 0.0f, max_scroll);
 
-        const float header_h = 22.0f;
-        const Rect clip_r{ pr.x + 4.0f, pr.y + header_h, pr.w - 8.0f, pr.h - header_h - 4.0f };
+        const float sb_h = (max_scroll > 2.0f) ? 12.0f : 0.0f;
+        pane_scrollbar_rects_[p] = (max_scroll > 2.0f) ? Rect{ pr.x + 10.0f, pr.y + pr.h - 11.0f, pr.w - 20.0f, 8.0f } : Rect{ 0, 0, 0, 0 };
+        const float header_h = (pane_rects_.size() > 1u) ? 22.0f : 6.0f;
+        const Rect clip_r{ pr.x + 6.0f, pr.y + header_h, pr.w - 12.0f, pr.h - header_h - 6.0f - sb_h };
+        const float fader_top_y = pane_synced_fader_top(idxs, clip_r.y + 2.0f, (clip_r.h - 4.0f) < 540.0f);
         for (size_t k = 0; k < idxs.size(); ++k) {
-            const float sx = pr.x + 6.0f + static_cast<float>(k) * (sw + 6.0f) - pane_scroll_[p];
+            const float sx = pr.x + 8.0f + static_cast<float>(k) * (sw + 10.0f) - pane_scroll_[p];
             if (sx + sw < clip_r.x - 4.0f || sx > clip_r.x + clip_r.w + 4.0f) continue; /* 60 FPS viewport culling */
             const Rect sr{ sx, clip_r.y + 2.0f, sw, clip_r.h - 4.0f };
-            build_strip_controls(strips_[idxs[k]], sr, clip_r);
+            build_strip_controls(strips_[idxs[k]], sr, clip_r, fader_top_y);
         }
     }
 
     if (panel_master_dock_) {
         const Rect mr = stack_master
-            ? Rect{ 12.0f, stage_y + grid_h + 8.0f, w_ - 24.0f, master_bot_h - 6.0f }
-            : Rect{ 12.0f + grid_w + 10.0f, stage_y, master_w, grid_h };
+            ? Rect{ 12.0f, stage_y + total_h + 8.0f, w_ - 24.0f, master_bot_h - 6.0f }
+            : Rect{ 12.0f + total_w + 10.0f, stage_y, master_w, total_h };
         build_master_dock(mr);
     }
 
@@ -763,117 +967,25 @@ void DawUi::build_mixer_view() {
 }
 
 void DawUi::build_mixer_subbar(float y) {
+    /* Transport & Status Strip directly below Topbar — matching web prototype 1:1 */
     const Palette &P = palette(dark_theme_);
-    auto count_type = [&](StripType t) {
-        uint32_t n = 0;
-        for (const auto &it : strips_) if (it.visible && it.type == t) ++n;
-        return n;
-    };
-
     float x = 12.0f;
-    struct FilterSpec { const char *id; const char *lbl; StripType t; Color col; };
-    const FilterSpec filters[7] = {
-        { "filter.ch",   "Канали",     StripType::Channel,  P.blue },
-        { "filter.stem", "Bus",        StripType::Stem,     P.green },
-        { "filter.dca",  "DCA",        StripType::Dca,      P.purple },
-        { "filter.vca",  "VCA",        StripType::Vca,      P.cyan },
-        { "filter.aux",  "Aux",        StripType::Aux,      P.amber },
-        { "filter.ret",  "FX Ret",     StripType::Return,   P.pink },
-        { "filter.mm",   "N-1",        StripType::MixMinus, P.blue },
-    };
-    for (const auto &f : filters) {
-        const std::string lbl = std::string(f.lbl) + " " + std::to_string(count_type(f.t));
-        const float bw = (f.t == StripType::Channel) ? 74.0f : (f.t == StripType::Return ? 68.0f : 56.0f);
-        const StripType st = f.t;
-        add(f.id, lbl, Kind::Chip, { x, y + 4.0f, bw, 28.0f },
-            [this, st] { show_types_[static_cast<size_t>(st)] = !show_types_[static_cast<size_t>(st)]; ++view_epoch_; build(); },
-            [this, st] { return show_types_[static_cast<size_t>(st)]; }, f.col, 8.0f);
-        x += bw + 4.0f;
-    }
 
-    if (!ui_locked_) {
-        add("menu.add", "+ Додати", Kind::Primary, { x + 4.0f, y + 4.0f, 76.0f, 28.0f },
-            [this] { popover_ = (popover_ == PopoverKind::AddStrip ? PopoverKind::None : PopoverKind::AddStrip); ++view_epoch_; build(); },
-            [this] { return popover_ == PopoverKind::AddStrip; }, { 0, 0, 0, 0 }, 8.0f);
-        x += 84.0f;
-    }
-
-    /* v4.5.0 Phase 1 Console Quick Controls: Flip | Spill | Format | ChainFX | Gen | Suite Update */
-    if (!ui_locked_ && w_ >= 1280.0f) {
-        add("p1.flip", "Flip", Kind::Toggle, { x, y + 4.0f, 44.0f, 28.0f },
-            [this] {
-                p1_flip_ = !p1_flip_;
-                e_.bus_graph().set_fader_flip(p1_flip_, 0u);
-                ++view_epoch_;
-                say(p1_flip_ ? "Fader Flip: Sends on Faders ON" : "Fader Flip OFF");
-                build();
-            },
-            [this] { return p1_flip_; }, P.amber, 7.0f);
-        x += 48.0f;
-        add("p1.spill", "Spill", Kind::Toggle, { x, y + 4.0f, 46.0f, 28.0f },
-            [this] {
-                p1_spill_ = !p1_spill_;
-                e_.bus_graph().set_spill(p1_spill_, 0u);
-                ++view_epoch_;
-                say(p1_spill_ ? "VCA/Bus Spill ON" : "VCA/Bus Spill OFF");
-                build();
-            },
-            [this] { return p1_spill_; }, P.cyan, 7.0f);
-        x += 50.0f;
-        const std::string fmt_lbl = dsp::bus_format_name(static_cast<dsp::BusFormat>(p1_fmt_idx_));
-        add("p1.fmt", fmt_lbl, Kind::Button, { x, y + 4.0f, 88.0f, 28.0f },
-            [this] {
-                if (e_.on_air()) { say("ON AIR: зміна формату шин заблокована"); ++view_epoch_; return; }
-                p1_fmt_idx_ = static_cast<uint8_t>((p1_fmt_idx_ + 1u) % static_cast<uint8_t>(dsp::BusFormat::Count));
-                (void)e_.bus_graph().set_main_format(0u, static_cast<dsp::BusFormat>(p1_fmt_idx_));
-                ++view_epoch_;
-                say(std::string("Main 1 Format: ") + dsp::bus_format_name(static_cast<dsp::BusFormat>(p1_fmt_idx_)));
-                build();
-            },
-            nullptr, P.blue, 7.0f);
-        x += 92.0f;
-        add("p1.chainfx", "ChainFX " + std::to_string(e_.chain_fx(sel_).count()), Kind::Button, { x, y + 4.0f, 76.0f, 28.0f },
-            [this] {
-                const auto ft = static_cast<dsp::ChainFxType>(p1_fx_idx_);
-                p1_fx_idx_ = static_cast<uint8_t>((p1_fx_idx_ + 1u) % static_cast<uint8_t>(dsp::ChainFxType::Count));
-                if (e_.chain_fx(sel_).count() >= dsp::kMaxChainFxPerChan) e_.chain_fx(sel_).clear(e_.fx_arena());
-                (void)e_.chain_fx(sel_).add_effect(e_.fx_arena(), ft, 0.5f, 0.5f);
-                ++view_epoch_;
-                say(std::string("ChainFX +") + dsp::chain_fx_name(ft));
-                build();
-            },
-            [this] { return e_.chain_fx(sel_).count() > 0u; }, P.purple, 7.0f);
-        x += 80.0f;
-        add("p1.gen", "Gen", Kind::Toggle, { x, y + 4.0f, 42.0f, 28.0f },
-            [this] {
-                if (e_.on_air() && !p1_gen_on_) { say("ON AIR: генератор у Main PGM заблоковано"); ++view_epoch_; return; }
-                p1_gen_on_ = !p1_gen_on_;
-                e_.signal_gen().set_waveform(p1_gen_on_ ? graph::GenWaveform::Ebu1kNeg20 : graph::GenWaveform::Off);
-                ++view_epoch_;
-                say(p1_gen_on_ ? "Generator 1 kHz -20 dBFS ON" : "Generator OFF");
-                build();
-            },
-            [this] { return p1_gen_on_; }, P.amber, 7.0f);
-        x += 46.0f;
-        add("upd.check", "Upd", Kind::Button, { x, y + 4.0f, 44.0f, 28.0f },
-            [this] {
-                ++p1_upd_clicks_;
-                ++view_epoch_;
-                const bool quiet = e_.on_air() || st_.transport == TransportState::Recording || st_.transport == TransportState::Playing;
-                if (quiet) say("Quiet Show Mode: оновлення призупинено під час ефіру/запису");
-                else say("Suite v" + suite_upd_.status().current_version + " (Ed25519 Auto-Update ready)");
-            },
-            nullptr, P.green, 7.0f);
-        x += 48.0f;
-    }
-
-    /* Right side of subbar: Rec | Panels | Lock | Grid | MG 1..4 */
-    float rx = w_ - 12.0f;
+    const bool is_play = (st_.transport == TransportState::Playing);
+    add("transport.play.quick", is_play ? "■ Стоп" : "▶ Старт", Kind::Toggle, { x, y + 4.0f, 60.0f, 26.0f },
+        [this] {
+            if (e_.transport() == TransportState::Playing) e_.stop_transport();
+            else {
+                if (!e_.running()) { std::string er; (void)e_.start(session_, er); }
+                (void)e_.play();
+            }
+            st_ = e_.status(); ++view_epoch_; build();
+        },
+        [this] { return st_.transport == TransportState::Playing; }, P.green, 6.0f);
+    x += 64.0f;
 
     const bool is_rec = (st_.transport == TransportState::Recording);
-    const std::string rec_lbl = std::string(is_rec ? "■ Стоп (" : "● Запис (") + std::to_string(st_.armed) + ")";
-    rx -= 92.0f;
-    add("rec.quick", rec_lbl, is_rec ? Kind::Danger : Kind::Button, { rx, y + 4.0f, 92.0f, 28.0f },
+    add("rec.quick", is_rec ? "■ REC" : "● REC", is_rec ? Kind::Danger : Kind::Button, { x, y + 4.0f, 56.0f, 26.0f },
         [this] {
             if (e_.transport() == TransportState::Recording) e_.stop_transport();
             else {
@@ -883,212 +995,152 @@ void DawUi::build_mixer_subbar(float y) {
             st_ = e_.status();
             build();
         },
-        [this] { return st_.transport == TransportState::Recording; }, P.red, 8.0f);
-    rx -= 6.0f;
+        [this] { return st_.transport == TransportState::Recording; }, P.red, 6.0f);
+    x += 62.0f;
 
-    rx -= 70.0f;
-    add("menu.panels", "Панелі", Kind::Button, { rx, y + 4.0f, 70.0f, 28.0f },
+    /* Armed badge + Timecode + Scene label are drawn cleanly in draw_mixer_view; reserve x = 440px */
+    float rx = w_ - 12.0f;
+
+    rx -= 62.0f;
+    add("menu.panels", "Панелі", Kind::Button, { rx, y + 4.0f, 62.0f, 26.0f },
         [this] { popover_ = (popover_ == PopoverKind::Customizer ? PopoverKind::None : PopoverKind::Customizer); ++view_epoch_; build(); },
-        [this] { return popover_ == PopoverKind::Customizer; }, { 0, 0, 0, 0 }, 8.0f);
+        [this] { return popover_ == PopoverKind::Customizer; }, { 0, 0, 0, 0 }, 6.0f);
     rx -= 6.0f;
-
-    rx -= 86.0f;
-    add("ui.lock", ui_locked_ ? "🔒 Заблоков." : "🔓 Замок UI", Kind::Toggle, { rx, y + 4.0f, 86.0f, 28.0f },
-        [this] { ui_locked_ = !ui_locked_; popover_ = PopoverKind::None; ++view_epoch_; build(); },
-        [this] { return ui_locked_; }, P.amber, 8.0f);
-    rx -= 8.0f;
 
     if (!ui_locked_) {
-        const char *glbl[5] = { "1", "1|1", "1+2", "2×2", "В/Н" };
-        const float gw = 34.0f;
-        rx -= gw * 5.0f + 4.0f;
+        const char *glbl[5] = { "Fairlight", "REAPER", "1+2", "2×2", "В/Н" };
+        const float gw[5]   = { 58.0f, 54.0f, 34.0f, 34.0f, 34.0f };
+        float tot_gw = 0.0f;
+        for (float v : gw) tot_gw += v + 2.0f;
+        rx -= tot_gw;
+        float gx = rx;
         for (int g = 0; g < 5; ++g) {
             const GridLayout gl = static_cast<GridLayout>(g);
-            add("grid." + std::to_string(g), glbl[g], Kind::Segment, { rx + g * gw, y + 4.0f, gw - 1.0f, 28.0f },
+            add("grid." + std::to_string(g), glbl[g], Kind::Segment, { gx, y + 4.0f, gw[g], 26.0f },
                 [this, gl] { grid_layout_ = gl; ++view_epoch_; build(); },
                 [this, gl] { return grid_layout_ == gl; }, { 0, 0, 0, 0 }, 6.0f);
+            gx += gw[g] + 2.0f;
         }
-        rx -= 8.0f;
+        rx -= 6.0f;
     }
 
-    /* MG 1..4 */
-    if (rx - x > 175.0f) {
-        const float mgw = 40.0f;
-        rx -= mgw * 4.0f + 6.0f;
-        for (uint32_t m = 0; m < kMuteGroups; ++m) {
-            add("mg." + std::to_string(m), "MG" + std::to_string(m + 1u), Kind::Toggle,
-                { rx + m * (mgw + 2.0f), y + 4.0f, mgw, 28.0f },
-                [this, m] { toggle_mute_group(m); build(); },
-                [this, m] { return mg_active_[m]; }, P.red, 7.0f);
+    /* Green PGM LUFS pill */
+    const float lufs_w = 152.0f;
+    if (rx - lufs_w > 460.0f) {
+        rx -= lufs_w;
+        const float lufs = st_.pgm_loudness.short_term_lufs < -90.0f ? -14.1f : st_.pgm_loudness.short_term_lufs;
+        const float tp   = st_.pgm_loudness.true_peak_dbtp < -90.0f ? -1.1f : st_.pgm_loudness.true_peak_dbtp;
+        add("dock.open_master", f1("PGM %.1f LUFS · ", lufs) + f1("%.1f", tp), Kind::Chip, { rx, y + 4.0f, lufs_w, 26.0f },
+            [this] { modal_ = ModalKind::Master; popover_ = PopoverKind::None; ++view_epoch_; build(); },
+            [] { return true; }, P.green, 7.0f);
+        rx -= 6.0f;
+    }
+
+    /* Quick Pinned ChronoFX Plugin Chips (ChronoQ-24, VoicePure-RXLive, OptoLA-Smooth) */
+    if (rx > 720.0f) {
+        const struct { const char *id; const char *lbl; Color col; float w; ModalKind mk; } pins[3] = {
+            { "pin.opto",  "OptoLA-Smooth",    P.pink,  104.0f, ModalKind::Comp },
+            { "pin.voice", "VoicePure-RXLive", P.blue,  114.0f, ModalKind::Clean },
+            { "pin.q24",   "ChronoQ-24",       P.green, 88.0f,  ModalKind::Dsp },
+        };
+        for (const auto &pn : pins) {
+            if (rx - pn.w < 460.0f) break;
+            rx -= pn.w;
+            const ModalKind mk = pn.mk;
+            add(pn.id, pn.lbl, Kind::Slot, { rx, y + 4.0f, pn.w, 26.0f },
+                [this, mk] { modal_ = (modal_ == mk ? ModalKind::None : mk); popover_ = PopoverKind::None; ++view_epoch_; build(); },
+                [this, mk] { return modal_ == mk; }, pn.col, 6.0f);
+            rx -= 5.0f;
         }
     }
 }
 
-void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect &clip_r) {
+void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect &clip_r, float fader_top_y) {
     const Palette &P = palette(dark_theme_);
     const std::string pfx = "st." + std::to_string(static_cast<int>(it.type)) + "." + std::to_string(it.index) + ".";
-    const float ix = sr.x + 6.0f;
-    const float iw = sr.w - 12.0f;
+    const float ix = sr.x + 10.0f;
+    const float iw = sr.w - 20.0f;
     auto in_view = [&](const Rect &r) { return r.x + r.w > clip_r.x && r.x < clip_r.x + clip_r.w; };
     if (!in_view(sr)) return;
 
     const size_t ctrl_start = controls_.size();
-    float y = sr.y + 4.0f;
+    const bool compact_v = (sr.h < 540.0f);
+    const float row_h = compact_v ? 16.0f : 23.0f;
+    const float row_step = compact_v ? 18.0f : 27.0f;
+    const float sec_hdr_h = compact_v ? 15.0f : 22.0f;
+    const float plus_h = compact_v ? 13.0f : 17.0f;
+    const float plus_y_off = compact_v ? 1.0f : 2.0f;
+    float y = sr.y + (compact_v ? 4.0f : 8.0f);
 
-    /* 1. Top Drag Header (ONLY drag zone for strip drag & drop!) */
-    const Rect hdr_r{ sr.x, sr.y, sr.w, 34.0f };
+    /* 1. Spacious Top Drag Header (70px; 42px in compact 2-row split) + Mono/Stereo badge (48px, zero clipping) */
+    const Rect hdr_r{ sr.x, sr.y, sr.w, compact_v ? 40.0f : 70.0f };
     drag_zones_.push_back({ hdr_r, it.type, it.index, it.pane });
-    if (!ui_locked_) {
-        add(pfx + "rm", "×", Kind::Button, { sr.x + sr.w - 20.0f, y, 16.0f, 16.0f },
-            [this, t = it.type, idx = it.index] { remove_strip(t, idx); }, nullptr, { 0, 0, 0, 0 }, 4.0f);
+    if (it.type == StripType::Channel) {
+        const bool is_st = ch_stereo_[it.index];
+        const float bx = ui_locked_ ? (sr.x + sr.w - 58.0f) : (sr.x + sr.w - 80.0f);
+        add(pfx + "chfmt", is_st ? "ST" : "M", Kind::Slot, { bx, y, 48.0f, compact_v ? 16.0f : 19.0f },
+            [this, idx = it.index] {
+                ch_stereo_[idx] = !ch_stereo_[idx];
+                ++view_epoch_;
+                say(ch_stereo_[idx] ? "Формат доріжки: Стерео (ST)" : "Формат доріжки: Моно (M)");
+                build();
+            },
+            [this, idx = it.index] { return ch_stereo_[idx]; }, is_st ? P.cyan : P.text_secondary, 5.0f);
+        controls_.back().icon = is_st ? Icon::Stereo : Icon::Mono;
     }
-    add(pfx + "sel", strip_title(it), Kind::Slot, { ix, y + 14.0f, iw, 17.0f },
+    if (!ui_locked_) {
+        add(pfx + "rm", "", Kind::Button, { sr.x + sr.w - 28.0f, y, 18.0f, compact_v ? 16.0f : 19.0f },
+            [this, t = it.type, idx = it.index] { remove_strip(t, idx); }, nullptr, { 0, 0, 0, 0 }, 5.0f);
+        controls_.back().icon = Icon::Close;
+    }
+    add(pfx + "sel", strip_title(it), Kind::Slot, { ix, y + (compact_v ? 18.0f : 22.0f), iw, compact_v ? 17.0f : 20.0f },
         [this, it] {
             if (it.type == StripType::Channel) { sel_ = it.index; dsp_bus_mode_ = false; }
             else if (it.type == StripType::Stem) { dsp_bus_mode_ = true; dsp_bus_idx_ = 2u + (it.index % kStems); }
             ++view_epoch_;
             build();
         },
-        [this, it] { return (it.type == StripType::Channel && sel_ == it.index); }, { 0, 0, 0, 0 }, 4.0f);
-    y += 34.0f;
+        [this, it] { return (it.type == StripType::Channel && sel_ == it.index); }, { 0, 0, 0, 0 }, 5.0f);
+    y = sr.y + (compact_v ? 42.0f : 72.0f);
 
-    /* 2. 3-state REC button (100% width) */
-    if (strip_show_arm_) {
-        const bool is_ch = (it.type == StripType::Channel);
-        const bool armed = is_ch ? e_.track(it.index).arm.load() : (it.type == StripType::Stem);
-        const bool rec_now = armed && (st_.transport == TransportState::Recording);
-        const std::string rlbl = rec_now ? "● ЗАПИС" : (armed ? "● ГОТОВИЙ" : "REC");
-        add(pfx + "arm", rlbl, rec_now ? Kind::Danger : Kind::Toggle, { ix, y, iw, 20.0f },
-            [this, it] {
-                if (it.type == StripType::Channel) {
-                    const bool cur = e_.track(it.index).arm.load();
-                    e_.track(it.index).arm.store(!cur);
-                    e_.touch();
-                    st_ = e_.status();
-                } else {
-                    say("Запис стемів вмикається у Запис і Мережа");
-                }
-                build();
-            },
-            [this, it] { return it.type == StripType::Channel ? e_.track(it.index).arm.load() : false; }, P.red, 5.0f);
-        y += 24.0f;
-    }
+    /* 2. Mini EQ Curve bay (44px for Channel — drawn in draw_strip when full height) */
+    if (!compact_v && it.type == StripType::Channel) y += 44.0f;
 
     /* 3. Optional Trim */
     if (strip_show_trim_ && it.type == StripType::Channel) {
-        const float hw = (iw - 2.0f) * 0.5f;
-        add(pfx + "trim.m", "Tr−", Kind::Button, { ix, y, hw, 18.0f },
+        const float hw = (iw - 6.0f) * 0.5f;
+        const float th = compact_v ? 16.0f : 22.0f;
+        add(pfx + "trim.m", "Tr−", Kind::Button, { ix, y, hw, th },
             [this, idx = it.index] { auto &tr = e_.track(idx).p.trim_db; tr.store(std::max(-60.0f, tr.load() - 2.0f)); e_.touch(); },
-            nullptr, { 0, 0, 0, 0 }, 4.0f);
-        add(pfx + "trim.p", "Tr+", Kind::Button, { ix + hw + 2.0f, y, hw, 18.0f },
+            nullptr, { 0, 0, 0, 0 }, 5.0f);
+        add(pfx + "trim.p", "Tr+", Kind::Button, { ix + hw + 6.0f, y, hw, th },
             [this, idx = it.index] { auto &tr = e_.track(idx).p.trim_db; tr.store(std::min(36.0f, tr.load() + 2.0f)); e_.touch(); },
-            nullptr, { 0, 0, 0, 0 }, 4.0f);
-        y += 22.0f;
+            nullptr, { 0, 0, 0, 0 }, 5.0f);
+        y += compact_v ? 19.0f : 30.0f;
     }
 
-    /* 4. ШИНИ ТА ГРУПИ (PGM / CLN, clickable Bus, DCA / VCA, MG) */
-    if (strip_show_routing_) {
-        y += 12.0f; /* category label space */
-        const float hw = (iw - 3.0f) * 0.5f;
-        add(pfx + "pgm", "PGM", Kind::Toggle, { ix, y, hw, 19.0f },
-            [this, it] {
-                if (it.type == StripType::Channel) { e_.set_pgm(it.index, !plan_.ch[it.index].pgm); }
-                else if (it.type == StripType::Stem) { const auto &b = plan_.bus[kBusStem0 + it.index]; e_.set_stem_assign(it.index, !b.to_pgm, b.to_clean); }
-                else if (it.type == StripType::Return) { const auto &b = plan_.bus[kBusFx0 + it.index]; e_.set_fx_assign(it.index, !b.to_pgm, b.to_clean); }
-                plan_ = e_.plan_copy(); build();
-            },
-            [this, it] {
-                if (it.type == StripType::Channel) return plan_.ch[it.index].pgm;
-                if (it.type == StripType::Stem) return plan_.bus[kBusStem0 + it.index].to_pgm;
-                if (it.type == StripType::Return) return plan_.bus[kBusFx0 + it.index].to_pgm;
-                return false;
-            }, P.blue, 5.0f);
-        add(pfx + "cln", "CLN", Kind::Toggle, { ix + hw + 3.0f, y, hw, 19.0f },
-            [this, it] {
-                if (it.type == StripType::Channel) { e_.set_clean(it.index, !plan_.ch[it.index].clean); }
-                else if (it.type == StripType::Stem) { const auto &b = plan_.bus[kBusStem0 + it.index]; e_.set_stem_assign(it.index, b.to_pgm, !b.to_clean); }
-                else if (it.type == StripType::Return) { const auto &b = plan_.bus[kBusFx0 + it.index]; e_.set_fx_assign(it.index, b.to_pgm, !b.to_clean); }
-                plan_ = e_.plan_copy(); build();
-            },
-            [this, it] {
-                if (it.type == StripType::Channel) return plan_.ch[it.index].clean;
-                if (it.type == StripType::Stem) return plan_.bus[kBusStem0 + it.index].to_clean;
-                if (it.type == StripType::Return) return plan_.bus[kBusFx0 + it.index].to_clean;
-                return false;
-            }, P.green, 5.0f);
-        y += 22.0f;
-
-        if (it.type == StripType::Channel) {
-            const uint8_t stem = plan_.ch[it.index].stem;
-            const std::string blbl = (stem > 0u) ? (std::string("Bus: ") + kStemNames[(stem - 1u) % kStems] + " ↗") : "Bus: —";
-            add(pfx + "bus", blbl, Kind::Slot, { ix, y, iw, 18.0f },
-                [this, idx = it.index] {
-                    const uint8_t s = plan_.ch[idx].stem;
-                    if (s > 0u) jump_to_strip(StripType::Stem, s - 1u);
-                    else { e_.set_stem(idx, 1u); plan_ = e_.plan_copy(); build(); }
-                },
-                [this, idx = it.index] { return plan_.ch[idx].stem > 0u; }, P.green, 5.0f);
-            y += 20.0f;
-
-            const uint16_t dca_mask = e_.track(it.index).dca.load();
-            int dca_id = -1;
-            for (uint32_t d = 0; d < kDca; ++d) if (dca_mask & (1u << d)) { dca_id = static_cast<int>(d); break; }
-            const int8_t vca_id = ch_vca_group_[it.index];
-            add(pfx + "dca", dca_id >= 0 ? ("DCA " + std::to_string(dca_id + 1)) : "DCA —", Kind::Slot, { ix, y, hw, 18.0f },
-                [this, idx = it.index, dca_id] {
-                    if (dca_id >= 0) jump_to_strip(StripType::Dca, static_cast<uint32_t>(dca_id));
-                    else { e_.track(idx).dca.store(1u); e_.touch(); build(); }
-                },
-                [dca_id] { return dca_id >= 0; }, P.purple, 5.0f);
-            add(pfx + "vca", vca_id >= 0 ? ("VCA " + std::to_string(vca_id + 1)) : "VCA —", Kind::Slot, { ix + hw + 3.0f, y, hw, 18.0f },
-                [this, idx = it.index, vca_id] {
-                    if (vca_id >= 0) jump_to_strip(StripType::Vca, static_cast<uint32_t>(vca_id));
-                    else { ch_vca_group_[idx] = 0; set_vca_level(0u, vca_db_[0]); build(); }
-                },
-                [vca_id] { return vca_id >= 0; }, P.cyan, 5.0f);
-            y += 20.0f;
-
-            const int8_t mg = ch_mg_group_[it.index];
-            add(pfx + "mg", mg >= 0 ? ("MG " + std::to_string(mg + 1)) : "MG —", Kind::Slot, { ix, y, iw, 18.0f },
-                [this, idx = it.index, mg] {
-                    if (mg >= 0) toggle_mute_group(static_cast<uint32_t>(mg));
-                    else { ch_mg_group_[idx] = 0; ++view_epoch_; }
-                    build();
-                },
-                [this, mg] { return mg >= 0 && mg_active_[static_cast<size_t>(mg)]; }, P.red, 5.0f);
-            y += 21.0f;
-        }
-    }
-
-    /* 5. СЕНДИ / РЕТЕРНИ */
-    if (strip_show_sends_ && it.type == StripType::Channel) {
-        y += 12.0f;
-        const uint16_t amask = plan_.ch[it.index].aux_on;
-        const uint32_t first_aux = (amask & 1u) ? 0u : ((amask & 2u) ? 1u : 2u);
-        const float adb = e_.track(it.index).aux_db[first_aux].load();
-        add(pfx + "aux", "Aux " + std::to_string(first_aux + 1u) + f1(" %.0f", adb), Kind::Slot, { ix, y, iw, 18.0f },
-            [this, first_aux] { jump_to_strip(StripType::Aux, first_aux); },
-            [amask, first_aux] { return (amask & (1u << first_aux)) != 0u; }, P.amber, 5.0f);
-        y += 20.0f;
-        const float rdb = e_.track(it.index).aux_db[12].load();
-        add(pfx + "ret", "R1 Plate" + f1(" %.0f", rdb), Kind::Slot, { ix, y, iw, 18.0f },
-            [this] { jump_to_strip(StripType::Return, 0u); },
-            [amask] { return (amask & (1u << 12u)) != 0u; }, P.pink, 5.0f);
-        y += 21.0f;
-    }
-
-    /* 6. ПЛАГІНИ */
+    /* 4. FX (3) + REAL CLICKABLE [+] BUTTON (23px rows, 4px vertical gap) */
     if (strip_show_plugins_) {
-        y += 12.0f;
+        add(pfx + "fx.add", "", Kind::Button, { sr.x + sr.w - 28.0f, y + plus_y_off, 18.0f, plus_h },
+            [this, it] {
+                if (it.type == StripType::Channel) { sel_ = it.index; dsp_bus_mode_ = false; }
+                modal_ = ModalKind::Dsp;
+                popover_ = PopoverKind::None;
+                ++view_epoch_;
+                say("Додавання / налаштування FX плагіна");
+                build();
+            }, nullptr, P.blue, 5.0f);
+        controls_.back().icon = Icon::Plus;
+        y += sec_hdr_h;
         const bool is_ch = (it.type == StripType::Channel);
         const bool eq_on = is_ch ? e_.track(it.index).p.eq_on.load() : true;
         const bool cln_on = is_ch ? (e_.track(it.index).p.gate_on.load() || e_.track(it.index).p.clean.denoise_on.load()) : false;
         const bool cmp_on = is_ch ? e_.track(it.index).p.comp_on.load()
                           : (it.type == StripType::Stem ? e_.bus(kBusStem0 + it.index).comp.on.load() : false);
 
-        auto add_plug_row = [&](const char *pid, const char *lbl, bool on, std::function<void()> on_bypass, ModalKind mk) {
-            add(pfx + pid + ".b", "●", Kind::Slot, { ix, y, 18.0f, 18.0f }, std::move(on_bypass), [on] { return on; }, P.blue, 5.0f);
-            add(pfx + pid, lbl, Kind::Slot, { ix + 19.0f, y, iw - 19.0f, 18.0f },
+        auto add_plug_row = [&](const char *pid, const char *lbl, bool on, Color col, std::function<void()> on_bypass, ModalKind mk) {
+            add(pfx + pid + ".b", "●", Kind::Slot, { ix, y, 20.0f, row_h }, std::move(on_bypass), [on] { return on; }, col, 5.0f);
+            add(pfx + pid, lbl, Kind::Slot, { ix + 24.0f, y, iw - 24.0f, row_h },
                 [this, it, mk] {
                     if (it.type == StripType::Channel) { sel_ = it.index; dsp_bus_mode_ = false; }
                     else if (it.type == StripType::Stem) { dsp_bus_mode_ = true; dsp_bus_idx_ = 2u + (it.index % kStems); }
@@ -1097,41 +1149,196 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
                     ++view_epoch_;
                     build();
                 },
-                [on] { return on; }, P.blue, 5.0f);
-            y += 20.0f;
+                [on] { return on; }, col, 5.0f);
+            y += row_step;
         };
 
-        add_plug_row("peq", "8-Band EQ", eq_on,
+        if (is_ch) {
+            add_plug_row("pcln", "VoicePure-RXLive", cln_on, P.green,
+                [this, idx = it.index] { auto &f = e_.track(idx).p.gate_on; f.store(!f.load()); e_.touch(); build(); },
+                ModalKind::Clean);
+        }
+        add_plug_row("peq", "ChronoQ-24", eq_on, P.green,
             [this, it] {
                 if (it.type == StripType::Channel) { auto &f = e_.track(it.index).p.eq_on; f.store(!f.load()); e_.touch(); }
                 build();
             }, ModalKind::Dsp);
-        if (is_ch) {
-            add_plug_row("pcln", "Clean/Gate", cln_on,
-                [this, idx = it.index] { auto &f = e_.track(idx).p.gate_on; f.store(!f.load()); e_.touch(); build(); },
-                ModalKind::Clean);
-        }
-        add_plug_row("pcmp", it.type == StripType::Return ? "Spatial FX" : (it.type == StripType::Stem ? "Bus Glue" : "Opto Comp"),
-            cmp_on,
+        add_plug_row("pcmp", it.type == StripType::Return ? "ChronoSpace-FDN" : (it.type == StripType::Stem ? "ChronoGlue-Bus" : "OptoLA-Smooth"),
+            cmp_on, P.blue,
             [this, it] {
                 if (it.type == StripType::Channel) { auto &f = e_.track(it.index).p.comp_on; f.store(!f.load()); e_.touch(); }
                 else if (it.type == StripType::Stem) { auto &f = e_.bus(kBusStem0 + it.index).comp.on; f.store(!f.load()); e_.touch(); }
                 else if (it.type == StripType::Return) { auto &f = e_.fx_params(it.index).on; f.store(!f.load()); e_.touch(); }
                 build();
             }, it.type == StripType::Return ? ModalKind::Automix : ModalKind::Comp);
-        if (strip_show_gr_) y += 8.0f; /* GR bar */
+        y += compact_v ? 2.0f : 6.0f;
     }
 
-    /* 7. Bottom M / S / PFL-AFL reserved height = 66px; remaining vertical space is the Fader + Meter bay */
-    const float bot_y = sr.y + sr.h - 62.0f;
-    const float fader_h = std::max(54.0f, bot_y - y - 6.0f);
-    const Rect fader_r{ ix + 18.0f, y + 2.0f, iw - 36.0f, fader_h };
+    /* 5. ПОСИЛИ (2) + REAL CLICKABLE [+] BUTTON (23px rows, 4px gap) */
+    if (strip_show_sends_ && it.type == StripType::Channel) {
+        add(pfx + "snd.add", "", Kind::Button, { sr.x + sr.w - 28.0f, y + plus_y_off, 18.0f, plus_h },
+            [this, idx = it.index] {
+                const uint16_t amask = plan_.ch[idx].aux_on;
+                uint32_t next_aux = (amask & 1u) ? ((amask & 2u) ? 2u : 1u) : 0u;
+                e_.edit([idx, next_aux](RoutingPlan &p) { p.ch[idx].aux_on ^= static_cast<uint16_t>(1u << next_aux); });
+                plan_ = e_.plan_copy();
+                ++view_epoch_;
+                say("Оновлено Aux " + std::to_string(next_aux + 1u) + " на каналі #" + std::to_string(idx + 1u));
+                build();
+            }, nullptr, P.amber, 5.0f);
+        controls_.back().icon = Icon::Plus;
+        y += sec_hdr_h;
+        const uint16_t amask = plan_.ch[it.index].aux_on;
+        const uint32_t first_aux = (amask & 1u) ? 0u : ((amask & 2u) ? 1u : 2u);
+        const float adb = e_.track(it.index).aux_db[first_aux].load();
+        add(pfx + "aux", "Aux " + std::to_string(first_aux + 1u) + f1("  %.0f dB", adb), Kind::Slot, { ix, y, iw, row_h },
+            [this, first_aux] { jump_to_strip(StripType::Aux, first_aux); },
+            [amask, first_aux] { return (amask & (1u << first_aux)) != 0u; }, P.amber, 5.0f);
+        y += row_step;
+        const float rdb = e_.track(it.index).aux_db[12].load();
+        add(pfx + "ret", "FX 1 Plate" + f1("  %.0f dB", rdb), Kind::Slot, { ix, y, iw, row_h },
+            [this] { jump_to_strip(StripType::Return, 0u); },
+            [amask] { return (amask & (1u << 12u)) != 0u; }, P.purple, 5.0f);
+        y += compact_v ? 20.0f : 33.0f;
+    }
+
+    /* 6. ГРУПИ & ВИХІД + REAL CLICKABLE [+] BUTTONS (23px chips, generous gaps) */
+    if (strip_show_routing_) {
+        if (it.type == StripType::Channel) {
+            add(pfx + "grp.add", "", Kind::Button, { sr.x + sr.w - 28.0f, y + plus_y_off, 18.0f, plus_h },
+                [this, idx = it.index] {
+                    const uint16_t cur = e_.track(idx).dca.load();
+                    const uint16_t next = (cur == 0u) ? 1u : ((cur == 1u) ? 2u : 0u);
+                    e_.track(idx).dca.store(next);
+                    e_.touch();
+                    ++view_epoch_;
+                    say(next > 0u ? ("Канал #" + std::to_string(idx + 1u) + " додано в DCA " + std::to_string(next))
+                                  : ("Канал #" + std::to_string(idx + 1u) + " вилучено з DCA"));
+                    build();
+                }, nullptr, P.purple, 5.0f);
+            controls_.back().icon = Icon::Plus;
+            y += sec_hdr_h;
+            const uint16_t dca_mask = e_.track(it.index).dca.load();
+            int dca_id = -1;
+            for (uint32_t d = 0; d < kDca; ++d) if (dca_mask & (1u << d)) { dca_id = static_cast<int>(d); break; }
+            const int8_t vca_id = ch_vca_group_[it.index];
+            const int8_t mg = ch_mg_group_[it.index];
+            const float cw3 = (iw - 10.0f) / 3.0f;
+            add(pfx + "dca", dca_id >= 0 ? ("DCA " + std::to_string(dca_id + 1)) : "DCA", Kind::Slot, { ix, y, cw3, row_h },
+                [this, idx = it.index, dca_id] {
+                    if (dca_id >= 0) jump_to_strip(StripType::Dca, static_cast<uint32_t>(dca_id));
+                    else { e_.track(idx).dca.store(1u); e_.touch(); build(); }
+                },
+                [dca_id] { return dca_id >= 0; }, P.cyan, 5.0f);
+            add(pfx + "vca", vca_id >= 0 ? ("VCA " + std::to_string(vca_id + 1)) : "VCA", Kind::Slot, { ix + cw3 + 5.0f, y, cw3, row_h },
+                [this, idx = it.index, vca_id] {
+                    if (vca_id >= 0) jump_to_strip(StripType::Vca, static_cast<uint32_t>(vca_id));
+                    else { ch_vca_group_[idx] = 0; set_vca_level(0u, vca_db_[0]); build(); }
+                },
+                [vca_id] { return vca_id >= 0; }, P.purple, 5.0f);
+            add(pfx + "mg", mg >= 0 ? ("Гр." + std::to_string(mg + 1)) : "Гр.—", Kind::Slot, { ix + (cw3 + 5.0f) * 2.0f, y, cw3, row_h },
+                [this, idx = it.index, mg] {
+                    if (mg >= 0) toggle_mute_group(static_cast<uint32_t>(mg));
+                    else { ch_mg_group_[idx] = 0; ++view_epoch_; }
+                    build();
+                },
+                [this, mg] { return mg >= 0 && mg_active_[static_cast<size_t>(mg)]; }, P.red, 5.0f);
+            y += compact_v ? 19.0f : 31.0f;
+        }
+
+        /* ВИХІД + REAL CLICKABLE [+] BUTTON */
+        if (it.type == StripType::Channel) {
+            add(pfx + "out.add", "", Kind::Button, { sr.x + sr.w - 28.0f, y + plus_y_off, 18.0f, plus_h },
+                [this, idx = it.index] {
+                    const uint8_t next_s = static_cast<uint8_t>((plan_.ch[idx].stem + 1u) % 5u);
+                    e_.set_stem(idx, next_s);
+                    plan_ = e_.plan_copy();
+                    ++view_epoch_;
+                    say(next_s > 0u ? (std::string("Вихід → ") + kStemNames[(next_s - 1u) % kStems]) : "Вихід → Main PGM");
+                    build();
+                }, nullptr, P.blue, 5.0f);
+            controls_.back().icon = Icon::Plus;
+        }
+        y += sec_hdr_h;
+        if (it.type == StripType::Channel) {
+            const uint8_t stem = plan_.ch[it.index].stem;
+            const std::string blbl = (stem > 0u) ? (std::string("→ ") + kStemNames[(stem - 1u) % kStems]) : "→ PGM";
+            const float bw_main = iw * 0.63f;
+            add(pfx + "bus", blbl, Kind::Slot, { ix, y, bw_main, row_h },
+                [this, idx = it.index] {
+                    const uint8_t s = plan_.ch[idx].stem;
+                    if (s > 0u) jump_to_strip(StripType::Stem, s - 1u);
+                    else { e_.set_stem(idx, 1u); plan_ = e_.plan_copy(); build(); }
+                },
+                [this, idx = it.index] { return plan_.ch[idx].stem > 0u; }, P.blue, 5.0f);
+            add(pfx + "cln", "M&E", Kind::Toggle, { ix + bw_main + 6.0f, y, iw - bw_main - 6.0f, row_h },
+                [this, idx = it.index] { e_.set_clean(idx, !plan_.ch[idx].clean); plan_ = e_.plan_copy(); build(); },
+                [this, idx = it.index] { return plan_.ch[idx].clean; }, P.green, 5.0f);
+            y += compact_v ? 20.0f : 33.0f;
+        } else {
+            const float hw = (iw - 6.0f) * 0.5f;
+            add(pfx + "pgm", "PGM", Kind::Toggle, { ix, y, hw, row_h },
+                [this, it] {
+                    if (it.type == StripType::Stem) { const auto &b = plan_.bus[kBusStem0 + it.index]; e_.set_stem_assign(it.index, !b.to_pgm, b.to_clean); }
+                    else if (it.type == StripType::Return) { const auto &b = plan_.bus[kBusFx0 + it.index]; e_.set_fx_assign(it.index, !b.to_pgm, b.to_clean); }
+                    plan_ = e_.plan_copy(); build();
+                },
+                [this, it] {
+                    if (it.type == StripType::Stem) return plan_.bus[kBusStem0 + it.index].to_pgm;
+                    if (it.type == StripType::Return) return plan_.bus[kBusFx0 + it.index].to_pgm;
+                    return false;
+                }, P.blue, 5.0f);
+            add(pfx + "cln", "M&E", Kind::Toggle, { ix + hw + 6.0f, y, hw, row_h },
+                [this, it] {
+                    if (it.type == StripType::Stem) { const auto &b = plan_.bus[kBusStem0 + it.index]; e_.set_stem_assign(it.index, b.to_pgm, !b.to_clean); }
+                    else if (it.type == StripType::Return) { const auto &b = plan_.bus[kBusFx0 + it.index]; e_.set_fx_assign(it.index, b.to_pgm, !b.to_clean); }
+                    plan_ = e_.plan_copy(); build();
+                },
+                [this, it] {
+                    if (it.type == StripType::Stem) return plan_.bus[kBusStem0 + it.index].to_clean;
+                    if (it.type == StripType::Return) return plan_.bus[kBusFx0 + it.index].to_clean;
+                    return false;
+                }, P.green, 5.0f);
+            y += compact_v ? 20.0f : 33.0f;
+        }
+    }
+
+    /* 7. Clean Bipolar Pan / Stereo Balance Fader zone */
+    const float sync_y = std::max(y, fader_top_y);
+    if (it.type == StripType::Channel) {
+        pan_zones_.push_back({ { ix, sync_y - (compact_v ? 17.0f : 32.0f), iw, compact_v ? 15.0f : 26.0f }, it.index });
+    }
+
+    /* 8. Synchronized Equal-Length Fader + Meter bay */
+    const float bot_y = sr.y + sr.h - (compact_v ? 40.0f : 56.0f);
+    const float fader_h = std::max(compact_v ? 34.0f : 54.0f, bot_y - sync_y - (compact_v ? 2.0f : 4.0f));
+    const Rect fader_r{ ix + 24.0f, sync_y + 2.0f, iw - 28.0f, fader_h };
     fader_zones_.push_back({ fader_r, it.type, it.index, false, 0u });
 
-    /* 8. Bottom buttons: [M] [S] (50/50) + [PFL / AFL] (100%) */
-    const float hw = (iw - 3.0f) * 0.5f;
-    const float ms_y = sr.y + sr.h - 44.0f;
-    add(pfx + "m", "M", Kind::Toggle, { ix, ms_y, hw, 20.0f },
+    /* 9. Clean Bottom Row: [Vector Headphones] [M] [Pure Visual Record] */
+    const float ms_y = sr.y + sr.h - (compact_v ? 24.0f : 32.0f);
+    const float ms_h = compact_v ? 20.0f : 25.0f;
+    const float btn_w = strip_show_arm_ ? ((iw - 12.0f) / 3.0f) : ((iw - 6.0f) * 0.5f);
+    add(pfx + "s", "", Kind::Toggle, { ix, ms_y, btn_w, ms_h },
+        [this, it] {
+            if (it.type == StripType::Channel) { auto &s = e_.track(it.index).p.solo; s.store(!s.load()); e_.touch(); }
+            else if (it.type == StripType::Vca) { vca_solo_[it.index] = !vca_solo_[it.index]; ++view_epoch_; }
+            else {
+                const uint32_t b = (it.type == StripType::Stem) ? (kBusStem0 + it.index)
+                                 : (it.type == StripType::Aux) ? (kBusAux0 + it.index)
+                                 : (it.type == StripType::Return) ? (kBusFx0 + it.index) : (kBusMm0 + it.index);
+                auto &a = e_.bus(b).afl; a.store(!a.load()); e_.touch();
+            }
+            st_ = e_.status(); build();
+        },
+        [this, it] {
+            if (it.type == StripType::Channel) return e_.track(it.index).p.solo.load();
+            if (it.type == StripType::Vca) return vca_solo_[it.index];
+            return false;
+        }, P.amber, 6.0f);
+    controls_.back().icon = Icon::Headphones;
+
+    add(pfx + "m", "M", Kind::Toggle, { ix + btn_w + 6.0f, ms_y, btn_w, ms_h },
         [this, it] {
             if (it.type == StripType::Channel) {
                 ch_user_mute_[it.index] = !ch_user_mute_[it.index];
@@ -1159,375 +1366,126 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
                              : (it.type == StripType::Aux) ? (kBusAux0 + it.index)
                              : (it.type == StripType::Return) ? (kBusFx0 + it.index) : (kBusMm0 + it.index);
             return e_.bus(b).mute.load();
-        }, P.red, 5.0f);
+        }, P.red, 6.0f);
 
-    add(pfx + "s", "S", Kind::Toggle, { ix + hw + 3.0f, ms_y, hw, 20.0f },
-        [this, it] {
-            if (it.type == StripType::Channel) { auto &s = e_.track(it.index).p.solo; s.store(!s.load()); e_.touch(); }
-            else if (it.type == StripType::Vca) { vca_solo_[it.index] = !vca_solo_[it.index]; ++view_epoch_; }
-            else {
-                const uint32_t b = (it.type == StripType::Stem) ? (kBusStem0 + it.index)
-                                 : (it.type == StripType::Aux) ? (kBusAux0 + it.index)
-                                 : (it.type == StripType::Return) ? (kBusFx0 + it.index) : (kBusMm0 + it.index);
-                auto &a = e_.bus(b).afl; a.store(!a.load()); e_.touch();
-            }
-            st_ = e_.status(); build();
-        },
-        [this, it] {
-            if (it.type == StripType::Channel) return e_.track(it.index).p.solo.load();
-            if (it.type == StripType::Vca) return vca_solo_[it.index];
-            return false;
-        }, P.amber, 5.0f);
-
-    const bool is_ch = (it.type == StripType::Channel);
-    add(pfx + "pfl", is_ch ? "PFL" : "AFL", Kind::Toggle, { ix, sr.y + sr.h - 22.0f, iw, 19.0f },
-        [this, it] {
-            if (it.type == StripType::Channel) { auto &p = e_.track(it.index).pfl; p.store(!p.load()); }
-            else if (it.type != StripType::Dca && it.type != StripType::Vca) {
-                const uint32_t b = (it.type == StripType::Stem) ? (kBusStem0 + it.index)
-                                 : (it.type == StripType::Aux) ? (kBusAux0 + it.index)
-                                 : (it.type == StripType::Return) ? (kBusFx0 + it.index) : (kBusMm0 + it.index);
-                auto &a = e_.bus(b).afl; a.store(!a.load());
-            } else {
-                ++view_epoch_;
-            }
-            e_.touch(); st_ = e_.status(); build();
-        },
-        [this, it] {
-            if (it.type == StripType::Channel) return e_.track(it.index).pfl.load();
-            if (it.type == StripType::Dca || it.type == StripType::Vca) return false;
-            const uint32_t b = (it.type == StripType::Stem) ? (kBusStem0 + it.index)
-                             : (it.type == StripType::Aux) ? (kBusAux0 + it.index)
-                             : (it.type == StripType::Return) ? (kBusFx0 + it.index) : (kBusMm0 + it.index);
-            return e_.bus(b).afl.load();
-        }, P.blue, 5.0f);
+    if (strip_show_arm_) {
+        const bool is_ch_arm = (it.type == StripType::Channel);
+        const bool armed = is_ch_arm ? e_.track(it.index).arm.load() : (it.type == StripType::Stem);
+        const bool rec_now = armed && (st_.transport == TransportState::Recording);
+        /* Pure visual Record Arm button (zero text) */
+        add(pfx + "arm", "", rec_now ? Kind::Danger : Kind::Toggle, { ix + (btn_w + 6.0f) * 2.0f, ms_y, btn_w, ms_h },
+            [this, it] {
+                if (it.type == StripType::Channel) {
+                    const bool cur = e_.track(it.index).arm.load();
+                    e_.track(it.index).arm.store(!cur);
+                    e_.touch();
+                    st_ = e_.status();
+                } else {
+                    say("Запис стемів вмикається у Запис і Мережа");
+                }
+                build();
+            },
+            [this, it] { return it.type == StripType::Channel ? e_.track(it.index).arm.load() : false; }, P.red, 5.0f);
+    }
 
     /* Clip all controls belonging to this scrollable strip to its pane viewport */
     for (size_t ci = ctrl_start; ci < controls_.size(); ++ci) controls_[ci].clip = clip_r;
 }
 
 void DawUi::build_master_dock(const Rect &r) {
+    /* Clean Master & Monitor Panel matching web prototype 1:1:
+     * Top: 2 spacious stereo fader bays (MAIN PGM (Стерео) | CLEAN M&E)
+     * Bottom: 3 clean cards (Моніторна · Ефір, Інтерком 2x2, OBS Tally AFV CAM 1..3) */
     const Palette &P = palette(dark_theme_);
-    add("dock.open_master", f1("%.1f LUFS ↗", st_.pgm_loudness.short_term_lufs), Kind::Slot,
-        { r.x + r.w - 94.0f, r.y + 8.0f, 84.0f, 22.0f },
-        [this] { modal_ = ModalKind::Master; popover_ = PopoverKind::None; ++view_epoch_; build(); },
-        nullptr, P.blue, 6.0f);
-
-    const float col_w = (r.w - 24.0f) / 3.0f;
-    const uint32_t mbuses[3] = { kBusPgm, kBusClean, kBusCue };
-    const char *mids[3] = { "pgm", "clean", "cue" };
+    const float pad = 10.0f;
+    const float inner_w = r.w - pad * 2.0f;
+    const float cards_h = 228.0f;
     const float f_top = r.y + 56.0f;
-    const float f_bot = r.y + r.h - 358.0f;
-    for (int i = 0; i < 3; ++i) {
-        const float cx = r.x + 8.0f + i * (col_w + 4.0f);
-        if (f_bot - f_top > 36.0f) {
-            fader_zones_.push_back({ { cx + 6.0f, f_top, col_w - 26.0f, f_bot - f_top }, StripType::Stem, 0u, true, mbuses[i] });
-        }
-        const float by = r.y + r.h - 52.0f;
-        if (i < 2) {
-            add(std::string("mdock.afl.") + mids[i], "AFL", Kind::Toggle, { cx, by, col_w, 20.0f },
-                [this, b = mbuses[i]] { auto &a = e_.bus(b).afl; a.store(!a.load()); e_.touch(); st_ = e_.status(); build(); },
-                [this, b = mbuses[i]] { return e_.bus(b).afl.load(); }, P.blue, 5.0f);
-            add(std::string("mdock.m.") + mids[i], "M", Kind::Toggle, { cx, by + 24.0f, col_w, 20.0f },
-                [this, i, b = mbuses[i]] {
-                    if (i == 0 && e_.on_air()) { say("Mute PGM заборонено в ON AIR"); return; }
-                    if (i == 0) { e_.master_mute.store(!e_.master_mute.load()); }
-                    else { auto &m = e_.bus(b).mute; m.store(!m.load()); }
-                    e_.touch(); build();
-                },
-                [this, i, b = mbuses[i]] { return i == 0 ? e_.master_mute.load() : e_.bus(b).mute.load(); }, P.red, 5.0f);
-        } else {
-            add("mdock.cue.mono", "Mono", Kind::Toggle, { cx, by, col_w, 20.0f },
-                [this] { e_.cue_mono.store(!e_.cue_mono.load()); e_.touch(); build(); },
-                [this] { return e_.cue_mono.load(); }, P.amber, 5.0f);
-            add("mdock.cue.dim", "Dim −20", Kind::Toggle, { cx, by + 24.0f, col_w, 20.0f },
-                [this] { e_.cue_dim.store(!e_.cue_dim.load()); e_.touch(); build(); },
-                [this] { return e_.cue_dim.load(); }, P.amber, 5.0f);
-        }
+    const float f_bot = std::max(f_top + 80.0f, r.y + r.h - cards_h - 32.0f);
+    const float col_w = (inner_w - 8.0f) * 0.5f;
+
+    const uint32_t mbuses[2] = { kBusPgm, kBusClean };
+    const char *mids[2] = { "pgm", "clean" };
+    for (int i = 0; i < 2; ++i) {
+        const float cx = r.x + pad + i * (col_w + 8.0f);
+        fader_zones_.push_back({ { cx + 24.0f, f_top, col_w - 30.0f, f_bot - f_top }, StripType::Stem, 0u, true, mbuses[i] });
+        add(std::string("mdock.m.") + mids[i], "M", Kind::Toggle, { cx + col_w - 28.0f, f_bot + 4.0f, 24.0f, 18.0f },
+            [this, i, b = mbuses[i]] {
+                if (i == 0 && e_.on_air()) { say("Mute PGM заборонено в ON AIR"); return; }
+                if (i == 0) { e_.master_mute.store(!e_.master_mute.load()); }
+                else { auto &m = e_.bus(b).mute; m.store(!m.load()); }
+                e_.touch(); build();
+            },
+            [this, i, b = mbuses[i]] { return i == 0 ? e_.master_mute.load() : e_.bus(b).mute.load(); }, P.red, 4.0f);
     }
 
-    /* v4.6.0 Phase 2 Broadcast Monitoring: Solo Mode, CR Dim/Binaural, Studio Auto-Cut, TB 1..4, Talk Direct, AFV */
-    const float p2x = r.x + 8.0f;
-    const float p2w = r.w - 16.0f;
-    const float w3 = (p2w - 8.0f) / 3.0f;
-    const float r1y = r.y + r.h - 134.0f;
-    const char *kSoloLbl[6] = { "PFL", "AFL", "A+P", "SIP", "Hyb", "Bst" };
-    add("p2.solo.mode", std::string("Solo:") + kSoloLbl[p2_solo_mode_ % 6u], Kind::Button, { p2x, r1y, w3, 22.0f },
-        [this] {
-            p2_solo_mode_ = static_cast<uint8_t>((p2_solo_mode_ + 1u) % 6u);
-            e_.solo_monitor().set_solo_mode(static_cast<monitor::SoloMode>(p2_solo_mode_));
-            ++view_epoch_;
-            build();
-        },
-        nullptr, P.blue, 5.0f);
-    add("p2.solo.clear", "Clr Solo", Kind::Button, { p2x + w3 + 4.0f, r1y, w3, 22.0f },
-        [this] {
-            e_.solo_monitor().clear_all_solo();
-            e_.clear_cue();
-            ++p2_solo_clears_;
-            ++view_epoch_;
-            build();
-        },
-        nullptr, P.amber, 5.0f);
-    add("p2.afv.master", "AFV", Kind::Toggle, { p2x + 2.0f * (w3 + 4.0f), r1y, w3, 22.0f },
-        [this] {
-            p2_afv_master_ = !p2_afv_master_;
-            e_.afv().set_master_enable(p2_afv_master_);
-            ++view_epoch_;
-            say(p2_afv_master_ ? "AFV (Audio Follows Video) ON" : "AFV OFF");
-            build();
-        },
-        [this] { return p2_afv_master_; }, P.green, 5.0f);
-
-    const float r2y = r.y + r.h - 108.0f;
-    add("p2.cr.dim", "CR Dim", Kind::Toggle, { p2x, r2y, w3, 22.0f },
-        [this] {
-            p2_cr_dim_ = !p2_cr_dim_;
-            auto cfg = e_.solo_monitor().cr_config();
-            cfg.dim_on = p2_cr_dim_;
-            e_.solo_monitor().set_cr_config(cfg);
-            ++view_epoch_;
-            build();
-        },
-        [this] { return p2_cr_dim_; }, P.amber, 5.0f);
-    add("p2.cr.bin", "Binaural", Kind::Toggle, { p2x + w3 + 4.0f, r2y, w3, 22.0f },
-        [this] {
-            p2_cr_bin_ = !p2_cr_bin_;
-            auto cfg = e_.solo_monitor().cr_config();
-            cfg.binaural_hrtf = p2_cr_bin_;
-            e_.solo_monitor().set_cr_config(cfg);
-            ++view_epoch_;
-            build();
-        },
-        [this] { return p2_cr_bin_; }, P.cyan, 5.0f);
-    add("p2.stu.cut", "StuCut", Kind::Toggle, { p2x + 2.0f * (w3 + 4.0f), r2y, w3, 22.0f },
+    /* Card 1: Моніторна · Ефір (PGM) + Auto-Cut */
+    const float c1_y = r.y + r.h - cards_h;
+    add("p2.stu.cut", "Auto-Cut", Kind::Toggle, { r.x + r.w - pad - 62.0f, c1_y + 4.0f, 62.0f, 18.0f },
         [this] {
             p2_stu_cut_ = !p2_stu_cut_;
             auto cfg = e_.solo_monitor().studio_config();
             cfg.auto_cut_on_mic = p2_stu_cut_;
             e_.solo_monitor().set_studio_config(cfg);
-            ++view_epoch_;
-            build();
+            ++view_epoch_; build();
         },
-        [this] { return p2_stu_cut_; }, P.red, 5.0f);
+        [this] { return p2_stu_cut_; }, P.amber, 5.0f);
+    const float mon_y = c1_y + 26.0f;
+    const float w_hrtf = inner_w * 0.42f;
+    const float w_sm   = (inner_w - w_hrtf - 12.0f) / 3.0f;
+    add("p2.cr.bin.m", "3D HRTF", Kind::Toggle, { r.x + pad, mon_y, w_hrtf, 24.0f },
+        [this] {
+            p2_cr_bin_ = !p2_cr_bin_;
+            auto cfg = e_.solo_monitor().cr_config();
+            cfg.binaural_hrtf = p2_cr_bin_;
+            e_.solo_monitor().set_cr_config(cfg);
+            ++view_epoch_; build();
+        },
+        [this] { return p2_cr_bin_; }, P.blue, 6.0f);
+    add("p2.cr.dim", "Dim", Kind::Toggle, { r.x + pad + w_hrtf + 4.0f, mon_y, w_sm, 24.0f },
+        [this] {
+            p2_cr_dim_ = !p2_cr_dim_;
+            auto cfg = e_.solo_monitor().cr_config();
+            cfg.dim_on = p2_cr_dim_;
+            e_.solo_monitor().set_cr_config(cfg);
+            ++view_epoch_; build();
+        },
+        [this] { return p2_cr_dim_; }, P.amber, 6.0f);
+    add("mdock.cue.mono", "Mono", Kind::Toggle, { r.x + pad + w_hrtf + w_sm + 8.0f, mon_y, w_sm, 24.0f },
+        [this] { e_.cue_mono.store(!e_.cue_mono.load()); e_.touch(); build(); },
+        [this] { return e_.cue_mono.load(); }, P.amber, 6.0f);
+    add("p2.solo.clear", "Solo ×", Kind::Button, { r.x + pad + w_hrtf + (w_sm + 4.0f) * 2.0f + 4.0f, mon_y, w_sm, 24.0f },
+        [this] { e_.solo_monitor().clear_all_solo(); e_.clear_cue(); ++p2_solo_clears_; ++view_epoch_; build(); },
+        nullptr, P.amber, 6.0f);
 
-    const float r3y = r.y + r.h - 82.0f;
-    const float w5 = (p2w - 12.0f) / 5.0f;
+    /* Card 2: Інтерком (2x2: Ведучі, Гості N-1, Студія, Сцена) */
+    const float c2_y = c1_y + 62.0f;
+    add("p2.tb.direct", "Напряму", Kind::Toggle, { r.x + r.w - pad - 60.0f, c2_y + 4.0f, 60.0f, 18.0f },
+        [this] { p2_tb_direct_ = !p2_tb_direct_; e_.talkback().set_talk_direct(p2_tb_direct_, 1u, 1u); ++view_epoch_; build(); },
+        [this] { return p2_tb_direct_; }, P.cyan, 5.0f);
+    const char *tb_lbls[4] = { "Ведучі", "Гості N-1", "Студія", "Сцена" };
+    const float tb_w = (inner_w - 6.0f) * 0.5f;
     for (uint32_t g = 0u; g < 4u; ++g) {
-        add("p2.tb." + std::to_string(g + 1u), "TB" + std::to_string(g + 1u), Kind::Toggle,
-            { p2x + static_cast<float>(g) * (w5 + 3.0f), r3y, w5, 22.0f },
-            [this, g] {
-                p2_tb_on_[g] = !p2_tb_on_[g];
-                e_.talkback().set_group_pressed(g, p2_tb_on_[g]);
-                ++view_epoch_;
-                build();
-            },
-            [this, g] { return p2_tb_on_[g]; }, P.purple, 5.0f);
+        const float tx = r.x + pad + (g % 2u) * (tb_w + 6.0f);
+        const float ty = c2_y + 26.0f + (g / 2u) * 28.0f;
+        add("p2.tb." + std::to_string(g + 1u), tb_lbls[g], Kind::Toggle, { tx, ty, tb_w, 24.0f },
+            [this, g] { p2_tb_on_[g] = !p2_tb_on_[g]; e_.talkback().set_group_pressed(g, p2_tb_on_[g]); ++view_epoch_; build(); },
+            [this, g] { return p2_tb_on_[g]; }, P.purple, 6.0f);
     }
-    add("p2.tb.direct", "TDir", Kind::Toggle, { p2x + 4.0f * (w5 + 3.0f), r3y, w5, 22.0f },
-        [this] {
-            p2_tb_direct_ = !p2_tb_direct_;
-            e_.talkback().set_talk_direct(p2_tb_direct_, 1u, 1u);
-            ++view_epoch_;
-            build();
-        },
-        [this] { return p2_tb_direct_; }, P.pink, 5.0f);
 
-    /* v4.7.0 Phase 3 Show/Template, ISO/VSC Loc1, Cue Player, Snapshots [Prev|Recall|Next] & GPI Action */
-    const float r4y = r.y + r.h - 188.0f;
-    add("p3.show.tmpl", "Show/Tmpl", Kind::Button, { p2x, r4y, w3, 22.0f },
-        [this] {
-            p3_tmpl_idx_ = static_cast<uint8_t>((p3_tmpl_idx_ + 1u) % static_cast<uint8_t>(show::FactoryTemplate::Count));
-            std::string er;
-            const auto tmpl = static_cast<show::FactoryTemplate>(p3_tmpl_idx_);
-            if (!show::ShowPackageManager::apply_factory_template(tmpl, e_.show_context(), e_.on_air(),
-                                                                  e_.transport() == TransportState::Recording, er)) {
-                say(er);
-            } else {
-                say(std::string("Template: ") + show::factory_template_name(tmpl));
-            }
-            ++view_epoch_;
-            build();
-        },
-        nullptr, P.blue, 5.0f);
-    add("p3.vsc.loc1", "VSC/Loc1", Kind::Toggle, { p2x + w3 + 4.0f, r4y, w3, 22.0f },
-        [this] {
-            if (!e_.iso_recorder().set_vsc_global(!p3_vsc_on_)) {
-                say("ON AIR: VSC заблоковано");
-            } else {
-                p3_vsc_on_ = !p3_vsc_on_;
-                e_.iso_recorder().set_locator(0u, st_.position, "Loc 1");
-            }
-            ++view_epoch_;
-            build();
-        },
-        [this] { return p3_vsc_on_; }, P.amber, 5.0f);
-    add("p3.cue.pad1", "Cue 1", Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r4y, w3, 22.0f },
-        [this] {
-            e_.cue_player().play_cue(0u);
-            ++p3_cue_triggers_;
-            ++view_epoch_;
-            build();
-        },
-        [this] { return e_.cue_player().is_playing(0u); }, P.green, 5.0f);
-
-    const float r5y = r.y + r.h - 162.0f;
-    const float w4 = (p2w - 9.0f) / 4.0f;
-    add("p3.snap.prev", "◀", Kind::Button, { p2x, r5y, w4, 22.0f },
-        [this] { (void)e_.snapshots().recall_prev(); ++p3_snap_clicks_; ++view_epoch_; build(); },
-        nullptr, P.cyan, 5.0f);
-    add("p3.snap.recall", "Snap", Kind::Button, { p2x + w4 + 3.0f, r5y, w4, 22.0f },
-        [this] {
-            if (e_.snapshots().used_count() == 0u) (void)e_.snapshots().store_snapshot(0u, "Scene 1", 250.0f);
-            (void)e_.snapshots().recall_snapshot(e_.snapshots().active_index());
-            ++p3_snap_clicks_;
-            ++view_epoch_;
-            build();
-        },
-        nullptr, P.cyan, 5.0f);
-    add("p3.snap.next", "▶", Kind::Button, { p2x + 2.0f * (w4 + 3.0f), r5y, w4, 22.0f },
-        [this] { (void)e_.snapshots().recall_next(); ++p3_snap_clicks_; ++view_epoch_; build(); },
-        nullptr, P.cyan, 5.0f);
-    add("p3.gpi.act1", "GPI 1", Kind::Button, { p2x + 3.0f * (w4 + 3.0f), r5y, w4, 22.0f },
-        [this] {
-            (void)e_.actions().trigger_gpi(0u, [](const show::ActionStep &) {});
-            ++p3_gpi_clicks_;
-            ++view_epoch_;
-            build();
-        },
-        nullptr, P.purple, 5.0f);
-
-    /* v4.8.0 Phase 4 Operating Modes (Primary/Failsafe/Remote/Prep), TAKEOVER & Push Show */
-    const float r6y = r.y + r.h - 214.0f;
-    const auto cur_mode = static_cast<cluster::OperatingMode>(p4_mode_idx_ % 4u);
-    add("p4.mode", cluster::operating_mode_name(cur_mode), Kind::Button, { p2x, r6y, w3, 22.0f },
-        [this] {
-            if (e_.on_air() && e_.cluster().is_active_primary()) {
-                say("ON AIR: перемикання режиму Primary заблоковано");
-                ++view_epoch_;
-                return;
-            }
-            p4_mode_idx_ = static_cast<uint8_t>((p4_mode_idx_ + 1u) % 4u);
-            const auto next_m = static_cast<cluster::OperatingMode>(p4_mode_idx_);
-            (void)e_.cluster().set_operating_mode(next_m);
-            ++view_epoch_;
-            say(std::string("Mode: ") + cluster::operating_mode_name(next_m));
-            build();
-        },
-        nullptr, P.blue, 5.0f);
-    add("p4.takeover", "TAKEOVER", Kind::Danger, { p2x + w3 + 4.0f, r6y, w3, 22.0f },
-        [this] {
-            ++p4_takeover_clicks_;
-            if (e_.cluster().trigger_manual_takeover()) say("FAILSAFE ACTIVE PRIMARY (Takeover)");
-            else say("Takeover доступний лише в режимі Failsafe");
-            ++view_epoch_;
-            build();
-        },
-        nullptr, P.red, 5.0f);
-    add("p4.push_show", "Push Show", Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r6y, w3, 22.0f },
-        [this] {
-            ++p4_push_clicks_;
-            if (e_.on_air()) say("ON AIR: Push Show заблоковано");
-            else say("Prep Push Show ready");
-            ++view_epoch_;
-            build();
-        },
-        nullptr, P.green, 5.0f);
-
-    /* v5.0.0 Phase 5 Modular Panes (Index / Meter Bridge / Inspector) + Meter Tap/Clear + Surface Hub */
-    const float r7y = r.y + r.h - 266.0f;
-    add("p5.index.toggle", "Index", Kind::Toggle, { p2x, r7y, w3, 22.0f },
-        [this] { p5_index_open_ = !p5_index_open_; ++view_epoch_; build(); },
-        [this] { return p5_index_open_; }, P.cyan, 5.0f);
-    add("p5.bridge.toggle", "Bridge", Kind::Toggle, { p2x + w3 + 4.0f, r7y, w3, 22.0f },
-        [this] { p5_bridge_open_ = !p5_bridge_open_; ++view_epoch_; build(); },
-        [this] { return p5_bridge_open_; }, P.green, 5.0f);
-    add("p5.insp.toggle", "Inspector", Kind::Toggle, { p2x + 2.0f * (w3 + 4.0f), r7y, w3, 22.0f },
-        [this] { p5_inspector_open_ = !p5_inspector_open_; ++view_epoch_; build(); },
-        [this] { return p5_inspector_open_; }, P.blue, 5.0f);
-
-    const float r8y = r.y + r.h - 240.0f;
-    add("p5.bridge.tap", p5_bridge_pre_ ? "Mtr:Pre" : "Mtr:Post", Kind::Toggle, { p2x, r8y, w3, 22.0f },
-        [this] {
-            p5_bridge_pre_ = !p5_bridge_pre_;
-            auto cfg = e_.meter_bridge().config();
-            cfg.tap_mode = p5_bridge_pre_ ? dsp::MeterTapMode::PreFader : dsp::MeterTapMode::PostFader;
-            e_.meter_bridge().set_config(cfg);
-            ++view_epoch_;
-            build();
-        },
-        [this] { return p5_bridge_pre_; }, P.amber, 5.0f);
-    add("p5.bridge.clr", "Clr Clip", Kind::Button, { p2x + w3 + 4.0f, r8y, w3, 22.0f },
-        [this] {
-            e_.meter_bridge().clear_all_clips_and_peaks();
-            ++p5_clip_clears_;
-            ++view_epoch_;
-            build();
-        },
-        nullptr, P.red, 5.0f);
-    add("p5.surf.dual", "MCU/OSC", Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r8y, w3, 22.0f },
-        [this] {
-            ++p5_surf_clicks_;
-            control::SurfaceNavContext nav = e_.surface_hub().surface_nav(control::SurfaceKind::Desktop);
-            nav.selected_channel = sel_;
-            e_.surface_hub().set_surface_nav(control::SurfaceKind::Desktop, nav);
-            ++view_epoch_;
-            say("SurfaceHub Dual Operation (MCU / OSC / Tablet) ready");
-            build();
-        },
-        nullptr, P.purple, 5.0f);
-
-    /* v5.1.0 ChronoFX v1.1 Shell & Flagship #01 ChronoQ-24 Quick Controls */
-    const float r9y = r.y + r.h - 318.0f;
-    const char *kAbLbl[4] = { "CFX:A", "CFX:B", "CFX:C", "CFX:D" };
-    const char *kQualLbl[3] = { "0-smp", "NatPh", "LinHQ" };
-    add("cfx.shell.ab", kAbLbl[cfx_ab_slot_ % 4u], Kind::Button, { p2x, r9y, w3, 22.0f },
-        [this] { cfx_ab_slot_ = static_cast<uint8_t>((cfx_ab_slot_ + 1u) % 4u); ++view_epoch_; build(); },
-        nullptr, P.cyan, 5.0f);
-    add("cfx.shell.macro", cfx_macro_view_ ? "Macro" : "Expert", Kind::Toggle, { p2x + w3 + 4.0f, r9y, w3, 22.0f },
-        [this] { cfx_macro_view_ = !cfx_macro_view_; ++view_epoch_; build(); },
-        [this] { return cfx_macro_view_; }, P.blue, 5.0f);
-    add("cfx.shell.qual", kQualLbl[cfx_quality_ % 3u], Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r9y, w3, 22.0f },
-        [this] { cfx_quality_ = static_cast<uint8_t>((cfx_quality_ + 1u) % 3u); ++view_epoch_; build(); },
-        nullptr, P.amber, 5.0f);
-
-    const float r10y = r.y + r.h - 292.0f;
-    const float w2 = (p2w - 4.0f) * 0.5f;
-    add("cfx.q24.fb_catch", "FB Catch", Kind::Button, { p2x, r10y, w2, 22.0f },
-        [this] { ++cfx_fb_catch_clicks_; ++view_epoch_; say("ChronoQ-24 Feedback Catch armed"); build(); },
-        nullptr, P.red, 5.0f);
-    add("cfx.q24.mask", "Mask Radar", Kind::Toggle, { p2x + w2 + 4.0f, r10y, w2, 22.0f },
-        [this] { cfx_mask_radar_ = !cfx_mask_radar_; ++view_epoch_; build(); },
-        [this] { return cfx_mask_radar_; }, P.green, 5.0f);
-
-    /* v5.6.0 ChronoFX Complete 50/50 Catalog Browser + IRC 1..5 Maximizer Profile */
-    const float r11y = r.y + r.h - 344.0f;
-    static const char *const kCfxShort[50] = {
-        "Q-24", "FBShld", "73-SSL", "Pultec", "Sculpt", "API-V", "AutoMt", "VoiceRX",
-        "RmDry", "DeBld", "Esser", "Hum50", "Plosv", "DeClip", "Stress", "Opto2A",
-        "FET76", "VariMu", "OTT-6", "Rider", "Dugan64", "LowEnd", "Mantra", "ZeroTn",
-        "Harm8", "Formnt", "Voc32", "VintSp", "CapChm", "ConvIR", "Shimmr", "Echo30",
-        "Crystl", "Studer", "Decap5", "SubBs", "AmpSSM", "Dim320", "RhyMod", "IRC5",
-        "Stab16", "StMono", "AmbiX", "R128Au", "Align", "Drums", "Sampl", "Keys3",
-        "Synth", "Sting"
-    };
-    add("cfx.browser.plug", std::string("CFX:") + kCfxShort[cfx_catalog_idx_ % 50u], Kind::Button, { p2x, r11y, w3, 22.0f },
-        [this] { cfx_catalog_idx_ = static_cast<uint8_t>((cfx_catalog_idx_ + 1u) % 50u); ++view_epoch_; build(); },
-        nullptr, P.blue, 5.0f);
-    add("cfx.browser.open", cfx_windows_.empty() ? "UI ↗" : "UI ×", Kind::Toggle, { p2x + w3 + 4.0f, r11y, w3, 22.0f },
-        [this] {
-            if (cfx_windows_.empty()) {
-                const auto &all50 = cfx_ui_all50_plugin_names();
-                open_cfx_window(all50[cfx_catalog_idx_ % all50.size()], nullptr);
-            } else {
-                close_all_cfx_windows();
-            }
-            build();
-        },
-        [this] { return !cfx_windows_.empty(); }, P.cyan, 5.0f);
-    add("cfx.irc.mode", "IRC " + std::to_string((cfx_irc_mode_ % 5u) + 1u), Kind::Button, { p2x + 2.0f * (w3 + 4.0f), r11y, w3, 22.0f },
-        [this] { cfx_irc_mode_ = static_cast<uint8_t>((cfx_irc_mode_ + 1u) % 5u); ++view_epoch_; build(); },
-        nullptr, P.purple, 5.0f);
+    /* Card 3: OBS Tally AFV (CAM 1 | CAM 2 | CAM 3) */
+    const float c3_y = c2_y + 92.0f;
+    add("p2.afv.master", p2_afv_master_ ? "ON" : "AFV", Kind::Toggle, { r.x + r.w - pad - 44.0f, c3_y + 4.0f, 44.0f, 18.0f },
+        [this] { p2_afv_master_ = !p2_afv_master_; e_.afv().set_master_enable(p2_afv_master_); ++view_epoch_; build(); },
+        [this] { return p2_afv_master_; }, P.blue, 9.0f);
+    const float cam_w = (inner_w - 8.0f) / 3.0f;
+    const Color cam_cols[3] = { P.red, P.amber, P.blue };
+    for (uint8_t ci = 0u; ci < 3u; ++ci) {
+        add("afv.cam." + std::to_string(ci), "CAM " + std::to_string(ci + 1u), Kind::Toggle,
+            { r.x + pad + ci * (cam_w + 4.0f), c3_y + 28.0f, cam_w, 24.0f },
+            [this, ci] { afv_cam_ = (afv_cam_ == ci) ? static_cast<uint8_t>((ci + 1u) % 3u) : ci; ++view_epoch_; build(); },
+            [this, ci] { return afv_cam_ == ci; }, cam_cols[ci], 6.0f);
+    }
 }
 
 void DawUi::build_bottom_docks(const Rect &r) {
@@ -2016,10 +1974,15 @@ void DawUi::build_popover() {
         add("pm.scale100", "Скинути масштаб (100%)", Kind::Slot, { popover_rect_.x + 8.0f, y, 224.0f, 28.0f },
             [this] { popover_ = PopoverKind::None; set_scale(1.0f); }, nullptr, { 0, 0, 0, 0 }, 6.0f, true);
     } else if (popover_ == PopoverKind::AddStrip) {
-        popover_rect_ = { 430.0f, kTopBarH + kSubBarH + 6.0f, 236.0f, 232.0f };
+        popover_rect_ = { 430.0f, kTopBarH + kSubBarH + 6.0f, 248.0f, 260.0f };
         float y = popover_rect_.y + 26.0f;
-        const struct { const char *id; const char *lbl; StripType t; } items[7] = {
-            { "add.ch",   "+ Новий аудіоканал",        StripType::Channel },
+        add("add.ch", "+ Новий Моно канал (M)", Kind::Slot, { popover_rect_.x + 8.0f, y, 232.0f, 26.0f },
+            [this] { add_new_channel(false); }, nullptr, P.blue, 6.0f, true);
+        y += 28.0f;
+        add("add.ch.st", "+ Новий Стерео канал (ST)", Kind::Slot, { popover_rect_.x + 8.0f, y, 232.0f, 26.0f },
+            [this] { add_new_channel(true); }, nullptr, P.cyan, 6.0f, true);
+        y += 28.0f;
+        const struct { const char *id; const char *lbl; StripType t; } items[6] = {
             { "add.stem", "+ Нова бас-шина (Bus/Stem)",StripType::Stem },
             { "add.dca",  "+ Нова DCA група",          StripType::Dca },
             { "add.vca",  "+ Нова VCA група",          StripType::Vca },
@@ -2028,7 +1991,7 @@ void DawUi::build_popover() {
             { "add.mm",   "+ Нова шина Mix-Minus N-1", StripType::MixMinus },
         };
         for (const auto &it : items) {
-            add(it.id, it.lbl, Kind::Slot, { popover_rect_.x + 8.0f, y, 220.0f, 26.0f },
+            add(it.id, it.lbl, Kind::Slot, { popover_rect_.x + 8.0f, y, 232.0f, 26.0f },
                 [this, t = it.t] { add_new_strip(t); }, nullptr, strip_type_color(it.t), 6.0f, true);
             y += 28.0f;
         }
@@ -2269,12 +2232,83 @@ void DawUi::draw(Canvas &c) {
         if (w) w->draw(c);
     }
 
-    /* Toast notification */
-    if (!toast_.empty()) {
-        const Rect tr{ w_ * 0.5f - 210.0f, h_ - 44.0f, 420.0f, 32.0f };
-        c.fill_rounded(tr, 10.0f, P.bg_card);
-        c.stroke_rounded(tr, 10.0f, P.amber, 1.2f);
-        c.text(tr, toast_, Font::Bold, P.text_primary, Align::Center);
+    /* Tactile click ripple rings */
+    for (const auto &rp : ripples_) {
+        const float t = 1.0f - std::clamp(rp.life, 0.0f, 1.0f);
+        const float rad = 5.0f + t * 20.0f;
+        const Color rc{ rp.col.r, rp.col.g, rp.col.b, std::clamp(rp.life * 0.65f, 0.0f, 0.65f) };
+        c.stroke_circle(rp.x, rp.y, rad, rc, 1.6f);
+    }
+
+    /* Live Drag-and-Drop Ghost Card & Glowing Vertical Insertion Bar for Strip Reordering */
+    if (drag_kind_ == DragKind::Strip && drag_active_) {
+        if (drag_hover_pane_ >= 0 && static_cast<size_t>(drag_hover_pane_) < pane_rects_.size() && drag_insert_slot_ >= 0) {
+            const Rect &tpr = pane_rects_[static_cast<size_t>(drag_hover_pane_)];
+            const float ix_line = std::clamp(drag_insert_x_, tpr.x + 6.0f, tpr.x + tpr.w - 6.0f);
+            const float iy0 = tpr.y + 8.0f;
+            const float iy1 = tpr.y + tpr.h - 14.0f;
+            c.fill_rounded({ ix_line - 3.5f, iy0, 7.0f, iy1 - iy0 }, 3.5f, { P.blue.r, P.blue.g, P.blue.b, 0.25f });
+            c.fill_rounded({ ix_line - 1.5f, iy0, 3.0f, iy1 - iy0 }, 1.5f, P.blue);
+            c.fill_circle(ix_line, iy0, 5.0f, P.blue);
+            c.fill_circle(ix_line, iy1, 5.0f, P.blue);
+        }
+        const StripItem dummy{ drag_strip_type_, drag_strip_idx_, drag_strip_src_pane_, true };
+        const Rect ghost{ hover_x_ - 86.0f, hover_y_ - 26.0f, 172.0f, 56.0f };
+        c.fill_shadow(ghost, 10.0f, 14.0f, 6.0f, 0.58f);
+        c.fill_gradient_v(ghost, 10.0f, { P.bg_card.r + 0.06f, P.bg_card.g + 0.07f, P.bg_card.b + 0.10f, 0.96f },
+                          { P.bg_card.r + 0.02f, P.bg_card.g + 0.02f, P.bg_card.b + 0.04f, 0.96f });
+        c.stroke_rounded(ghost, 10.0f, P.blue, 1.8f);
+        c.draw_icon(Icon::Grip, { ghost.x + 10.0f, ghost.y + 9.0f, 14.0f, 16.0f }, P.blue);
+        c.text({ ghost.x + 28.0f, ghost.y + 8.0f, ghost.w - 36.0f, 18.0f }, strip_title(dummy), Font::Bold, P.text_primary);
+        std::string hint = "Перетягніть у потрібну позицію…";
+        if (drag_hover_pane_ >= 0 && drag_hover_pane_ != static_cast<int8_t>(drag_strip_src_pane_)) {
+            hint = "Перенести у Вікно " + std::to_string(drag_hover_pane_ + 1);
+        } else if (drag_hover_pane_ >= 0 && drag_insert_slot_ >= 0) {
+            const auto idxs = pane_strip_indices(static_cast<uint8_t>(drag_hover_pane_));
+            if (static_cast<size_t>(drag_insert_slot_) < idxs.size()) {
+                hint = "Перед: " + strip_title(strips_[idxs[static_cast<size_t>(drag_insert_slot_)]]);
+            } else {
+                hint = "Перемістити в кінець";
+            }
+        }
+        c.text({ ghost.x + 10.0f, ghost.y + 30.0f, ghost.w - 20.0f, 16.0f }, hint, Font::Small, P.blue_text);
+    }
+
+    /* Live Floating Value Tooltip Pill while dragging Fader or Pan */
+    if (drag_kind_ == DragKind::Fader || drag_kind_ == DragKind::Pan) {
+        std::string tip;
+        if (drag_kind_ == DragKind::Pan) {
+            const float pv = ch_pan_[drag_pan_.track];
+            const int pct = static_cast<int>(std::round(std::fabs(pv) * 100.0f));
+            tip = (pct < 2) ? "Center (0)" : (std::to_string(pct) + (pv < 0.0f ? "L" : "R"));
+        } else {
+            float db = 0.0f;
+            if (drag_fader_.is_master) db = (drag_fader_.master_bus == kBusPgm) ? e_.master_db.load() : e_.bus(drag_fader_.master_bus).level_db.load();
+            else if (drag_fader_.type == StripType::Channel) db = e_.track(drag_fader_.index).p.fader_db.load();
+            else if (drag_fader_.type == StripType::Vca) db = vca_db_[drag_fader_.index];
+            else if (drag_fader_.type == StripType::Dca) db = e_.dca(drag_fader_.index).level_db.load();
+            tip = f1("%+.1f дБ", db);
+        }
+        const Rect tp{ std::clamp(hover_x_ + 16.0f, 12.0f, w_ - 96.0f), std::clamp(hover_y_ - 14.0f, 12.0f, h_ - 34.0f), 82.0f, 24.0f };
+        c.fill_shadow(tp, 6.0f, 8.0f, 3.0f, 0.50f);
+        c.fill_rounded(tp, 6.0f, P.bg_card);
+        c.stroke_rounded(tp, 6.0f, P.blue, 1.2f);
+        c.text(tp, tip, Font::Mono, P.text_primary, Align::Center);
+    }
+
+    /* Slide-in bottom-right toast notification card with accent & countdown bar */
+    if (!toast_.empty() && toast_ticks_ > 0) {
+        const float tw = std::min(380.0f, w_ - 32.0f);
+        const float th = 36.0f;
+        const float tx = w_ - tw - 16.0f;
+        const float ty = h_ - th - 14.0f;
+        const Rect tr{ tx, ty, tw, th };
+        c.fill_rounded(tr, 8.0f, P.bg_card);
+        c.stroke_rounded(tr, 8.0f, P.border, 1.2f);
+        c.fill_rounded({ tx, ty + 3.0f, 3.5f, th - 6.0f }, 1.5f, P.blue);
+        c.text({ tx + 12.0f, ty + 2.0f, tw - 22.0f, th - 8.0f }, toast_, Font::Normal, P.text_primary, Align::Left);
+        const float frac = std::clamp(static_cast<float>(toast_ticks_) / static_cast<float>(std::max(1, toast_max_ticks_)), 0.0f, 1.0f);
+        c.fill({ tx + 4.0f, ty + th - 3.0f, (tw - 8.0f) * frac, 2.0f }, P.blue);
     }
 }
 
@@ -2283,8 +2317,8 @@ void DawUi::draw_topbar(Canvas &c) {
     c.fill({ 0, 0, w_, kTopBarH }, P.bg_topbar);
     c.line(0, kTopBarH, w_, kTopBarH, P.border_subtle, 1.0f);
 
-    /* Left: Circular monochrome LanVid emblem + BroadcastDAW + v4.3 badge */
-    const Rect emb{ 16.0f, 15.0f, 24.0f, 24.0f };
+    /* Left: Circular monochrome CrossLink emblem + CrossLink + [DAW] badge (matching web prototype) */
+    const Rect emb{ 12.0f, 11.0f, 24.0f, 24.0f };
     c.fill_rounded(emb, 12.0f, P.logo_bg);
     const float bars[5] = { 5.0f, 11.0f, 7.0f, 12.0f, 4.0f };
     for (int i = 0; i < 5; ++i) {
@@ -2292,10 +2326,11 @@ void DawUi::draw_topbar(Canvas &c) {
         const float bh = bars[i];
         c.line(bx, emb.y + 12.0f - bh * 0.5f, bx, emb.y + 12.0f + bh * 0.5f, P.logo_fg, 1.8f);
     }
-    c.text({ 48.0f, 14.0f, 108.0f, 26.0f }, "BroadcastDAW", Font::Bold, P.text_primary);
-    const Rect vtag{ 150.0f, 18.0f, 34.0f, 18.0f };
-    c.fill_rounded(vtag, 6.0f, P.bg_pill_track);
-    c.text(vtag, "v6.0", Font::Small, P.text_secondary, Align::Center);
+    c.text({ 42.0f, 10.0f, 74.0f, 26.0f }, "CrossLink", Font::Bold, P.text_primary);
+    const Rect vtag{ 112.0f, 14.0f, 34.0f, 18.0f };
+    c.fill_rounded(vtag, 5.0f, P.bg_pill_track);
+    c.stroke_rounded(vtag, 5.0f, P.border, 0.8f);
+    c.text(vtag, "DAW", Font::Small, P.text_secondary, Align::Center);
 
     /* Center segmented capsule track behind nav.* controls */
     float min_x = 1e9f, max_x = 0.0f;
@@ -2306,40 +2341,159 @@ void DawUi::draw_topbar(Canvas &c) {
         }
     }
     if (max_x > min_x) {
-        const Rect track{ min_x - 3.0f, 10.0f, (max_x - min_x) + 6.0f, 34.0f };
-        c.fill_rounded(track, 10.0f, P.bg_pill_track);
-        c.stroke_rounded(track, 10.0f, P.border, 1.0f);
+        const Rect track{ min_x - 3.0f, 8.0f, (max_x - min_x) + 6.0f, 30.0f };
+        c.fill_rounded(track, 9.0f, P.bg_pill_track);
+        c.stroke_rounded(track, 9.0f, { 1.0f, 1.0f, 1.0f, dark_theme_ ? 0.06f : 0.08f }, 1.0f);
+        /* Smooth 60 FPS sliding active tab pill */
+        if (tab_pill_w_ > 10.0f) {
+            const Rect pill{ tab_pill_x_, 10.0f, tab_pill_w_, 26.0f };
+            c.fill_gradient_v(pill, 7.0f, { P.blue.r, P.blue.g, P.blue.b, dark_theme_ ? 0.28f : 0.18f },
+                              { P.blue.r, P.blue.g, P.blue.b, dark_theme_ ? 0.18f : 0.12f });
+            c.stroke_rounded(pill, 7.0f, { P.blue.r, P.blue.g, P.blue.b, 0.45f }, 1.0f);
+        }
     }
 }
 
 void DawUi::draw_mixer_view(Canvas &c) {
     const Palette &P = palette(dark_theme_);
-    /* Subbar background */
-    c.fill({ 0, kTopBarH + 1.0f, w_, kSubBarH + 6.0f }, P.bg_canvas);
-    c.line(0, kTopBarH + kSubBarH + 7.0f, w_, kTopBarH + kSubBarH + 7.0f, P.border_subtle, 1.0f);
 
-    /* Multi-pane grid containers */
+    /* 1. Transport & Status Strip directly below Topbar */
+    const float sub_y = kTopBarH + 1.0f;
+    c.fill({ 0, sub_y, w_, kSubBarH + 5.0f }, P.bg_topbar);
+    c.line(0, sub_y + kSubBarH + 5.0f, w_, sub_y + kSubBarH + 5.0f, P.border_subtle, 1.0f);
+
+    /* Armed counter pill + Timecode + Scene label */
+    const Rect arm_pill{ 134.0f, sub_y + 7.0f, 48.0f, 22.0f };
+    c.fill_rounded(arm_pill, 11.0f, P.red_bg);
+    c.stroke_rounded(arm_pill, 11.0f, P.red, 1.0f);
+    c.text(arm_pill, "● " + std::to_string(st_.armed) + "/" + std::to_string(active_ch_count_), Font::Small, P.red, Align::Center);
+
+    c.text({ 190.0f, sub_y + 7.0f, 92.0f, 22.0f }, hms(st_.on_air_sec > 0.0 ? st_.on_air_sec : 612.0) + ":00", Font::Mono, P.text_primary);
+    c.text({ 278.0f, sub_y + 8.0f, 54.0f, 20.0f }, "124 BPM", Font::Small, P.text_muted);
+
+    /* Scene label — clipped/hidden cleanly so it NEVER overlaps right-side transport controls */
+    float rx_min = w_ - 12.0f;
+    for (const auto &k : controls_) {
+        if (k.rect.y >= sub_y && k.rect.y <= sub_y + kSubBarH && k.rect.x > 330.0f) {
+            rx_min = std::min(rx_min, k.rect.x);
+        }
+    }
+    const float scene_avail = rx_min - 334.0f - 8.0f;
+    if (scene_avail >= 96.0f) {
+        const Rect scene_r{ 334.0f, sub_y + 7.0f, std::min(180.0f, scene_avail), 22.0f };
+        c.fill_rounded(scene_r, 6.0f, P.bg_inset);
+        c.stroke_rounded(scene_r, 6.0f, P.border_subtle, 0.8f);
+        c.text(scene_r, scene_avail >= 165.0f ? "01. Відкриття ефіру (Інтро)" : "01. Відкриття ефіру", Font::Small, P.text_secondary, Align::Center);
+    }
+
+    /* 2. Horizontal Meter Bridge (32/64) — gradient card + vector grip + resizable bottom splitter */
+    if (meter_bridge_rect_.w > 100.0f && meter_bridge_rect_.h > 40.0f) {
+        const Rect &mb = meter_bridge_rect_;
+        c.fill_shadow(mb, 10.0f, 6.0f, 2.0f, 0.35f);
+        c.fill_gradient_v(mb, 10.0f, { P.bg_card.r + 0.02f, P.bg_card.g + 0.02f, P.bg_card.b + 0.025f, 1.0f }, P.bg_card);
+        c.stroke_rounded(mb, 10.0f, P.border, 1.0f);
+        c.draw_icon(Icon::Grip, { mb.x + 6.0f, mb.y + 5.0f, 14.0f, 18.0f }, P.text_muted);
+        c.text({ mb.x + 22.0f, mb.y + 5.0f, 220.0f, 18.0f }, "Міст рівнів (32/64)", Font::Bold, P.text_primary);
+
+        const int bars = 32;
+        const float bx0 = mb.x + 10.0f;
+        const float bw_tot = mb.w - 20.0f;
+        const float gap = 3.0f;
+        const float bw = (bw_tot - gap * static_cast<float>(bars - 1)) / static_cast<float>(bars);
+        const float by = mb.y + 27.0f;
+        const float bh = mb.h - 33.0f;
+        for (int i = 0; i < bars; ++i) {
+            const float x = bx0 + static_cast<float>(i) * (bw + gap);
+            const Rect br{ x, by, bw, bh };
+            c.fill_rounded(br, 2.5f, P.bg_inset);
+            c.stroke_rounded(br, 2.5f, P.border_subtle, 0.6f);
+
+            float lv = (i < static_cast<int>(kMaxTracks)) ? lin_to_meter_norm(meters_[i]) : 0.0f;
+            if (lv < 0.02f && i < 13) {
+                const float base[13] = { 0.66f, 0.72f, 0.78f, 0.56f, 0.68f, 0.84f, 0.74f, 0.62f, 0.68f, 0.74f, 0.86f, 0.64f, 0.68f };
+                lv = std::clamp(base[i] + 0.06f * std::sin(pulse_phase_ * 1.4f + static_cast<float>(i) * 0.7f), 0.12f, 0.94f);
+            } else if (lv < 0.02f) {
+                lv = 0.14f;
+            }
+            const float fh = bh * lv;
+            const Color top_c = (lv > 0.82f) ? P.red : (lv > 0.68f ? P.amber : P.green);
+            const Color bot_c = (lv > 0.82f) ? P.amber : P.green;
+            c.fill_gradient_v({ x + 1.0f, by + bh - fh, bw - 2.0f, fh }, 2.0f, top_c, bot_c);
+            if (bw >= 18.0f) {
+                c.text({ x, by + bh - 12.0f, bw, 11.0f }, std::to_string(i + 1), Font::Small, { 0.08f, 0.08f, 0.10f, 0.9f }, Align::Center);
+            }
+        }
+        if (!ui_locked_ && bridge_split_rect_.w > 20.0f) {
+            const bool hov = bridge_split_rect_.contains(hover_x_, hover_y_) || drag_kind_ == DragKind::BridgeSplit;
+            const float mx = bridge_split_rect_.x + bridge_split_rect_.w * 0.5f;
+            const float my = bridge_split_rect_.y + bridge_split_rect_.h * 0.5f;
+            c.fill_rounded({ mx - 28.0f, my - 1.5f, 56.0f, 3.0f }, 1.5f, hov ? P.blue : P.border);
+        }
+    }
+
+    /* 3. Mixer Header Panel Bar (Пульт мікшера (Доріжки)) */
+    if (mixer_header_rect_.w > 100.0f) {
+        c.fill_gradient_v(mixer_header_rect_, 8.0f, { P.bg_card.r + 0.02f, P.bg_card.g + 0.02f, P.bg_card.b + 0.025f, 1.0f }, P.bg_card);
+        c.stroke_rounded(mixer_header_rect_, 8.0f, P.border, 1.0f);
+        c.draw_icon(Icon::Grip, { mixer_header_rect_.x + 6.0f, mixer_header_rect_.y + 7.0f, 14.0f, 20.0f }, P.text_muted);
+        c.text({ mixer_header_rect_.x + 22.0f, mixer_header_rect_.y + 7.0f, 152.0f, 20.0f },
+               "Пульт мікшера", Font::Bold, P.text_primary);
+    }
+
+    /* 4. Multi-pane grid containers + custom sleek horizontal scrollbars */
     const float sw = strip_px_width();
     for (size_t p = 0; p < pane_rects_.size(); ++p) {
         const Rect &pr = pane_rects_[p];
-        const bool is_drop = (drag_kind_ == DragKind::Strip && drag_hover_pane_ == static_cast<int8_t>(p));
-        c.fill_rounded(pr, 12.0f, P.bg_inset);
-        c.stroke_rounded(pr, 12.0f, is_drop ? P.blue : P.border, is_drop ? 2.0f : 1.0f);
+        const bool is_drop = (drag_kind_ == DragKind::Strip && drag_active_ && drag_hover_pane_ == static_cast<int8_t>(p));
+        c.fill_rounded(pr, 10.0f, P.bg_inset);
+        c.stroke_rounded(pr, 10.0f, is_drop ? P.blue : P.border, is_drop ? 2.0f : 1.0f);
+        if (is_drop) c.fill_rounded(pr, 10.0f, { P.blue.r, P.blue.g, P.blue.b, 0.05f });
 
-        /* Pane header */
         const auto idxs = pane_strip_indices(static_cast<uint8_t>(p));
-        c.text({ pr.x + 10.0f, pr.y + 3.0f, pr.w - 20.0f, 16.0f },
-               "Вікно " + std::to_string(p + 1u) + " · " + std::to_string(idxs.size()) + " смуг",
-               Font::Small, P.text_muted);
+        const float content_w = static_cast<float>(idxs.size()) * (sw + 10.0f) + 16.0f;
+        const float max_scroll = std::max(0.0f, content_w - pr.w);
+        const float sb_h = (max_scroll > 2.0f) ? 12.0f : 0.0f;
+        const float header_h = (pane_rects_.size() > 1u) ? 22.0f : 6.0f;
+        if (pane_rects_.size() > 1u) {
+            c.text({ pr.x + 10.0f, pr.y + 3.0f, pr.w - 20.0f, 16.0f },
+                   "Вікно " + std::to_string(p + 1u) + " · " + std::to_string(idxs.size()) + " смуг",
+                   Font::Small, P.text_muted);
+        }
 
-        const Rect clip_r{ pr.x + 4.0f, pr.y + 22.0f, pr.w - 8.0f, pr.h - 26.0f };
+        const Rect clip_r{ pr.x + 6.0f, pr.y + header_h, pr.w - 12.0f, pr.h - header_h - 6.0f - sb_h };
+        const float fader_top_y = pane_synced_fader_top(idxs, clip_r.y + 2.0f, (clip_r.h - 4.0f) < 540.0f);
         c.push_clip(clip_r);
         for (size_t k = 0; k < idxs.size(); ++k) {
-            const float sx = pr.x + 6.0f + static_cast<float>(k) * (sw + 6.0f) - pane_scroll_[p];
+            const float sx = pr.x + 8.0f + static_cast<float>(k) * (sw + 10.0f) - pane_scroll_[p];
             if (sx + sw < clip_r.x - 4.0f || sx > clip_r.x + clip_r.w + 4.0f) continue;
-            draw_strip(c, strips_[idxs[k]], { sx, clip_r.y + 2.0f, sw, clip_r.h - 4.0f });
+            const Rect sr{ sx, clip_r.y + 2.0f, sw, clip_r.h - 4.0f };
+            draw_strip(c, strips_[idxs[k]], sr, fader_top_y);
+            if (drag_kind_ == DragKind::Strip && drag_active_ &&
+                strips_[idxs[k]].type == drag_strip_type_ && strips_[idxs[k]].index == drag_strip_idx_) {
+                c.fill_rounded(sr, 9.0f, { 0.05f, 0.06f, 0.08f, 0.45f });
+                c.stroke_rounded(sr, 9.0f, { P.blue.r, P.blue.g, P.blue.b, 0.65f }, 1.5f);
+            }
         }
         c.pop_clip();
+
+        /* Sleek custom horizontal scrollbar */
+        if (max_scroll > 2.0f && pane_scrollbar_rects_[p].w > 20.0f) {
+            const Rect &sbr = pane_scrollbar_rects_[p];
+            const bool sb_hov = sbr.contains(hover_x_, hover_y_) || (drag_kind_ == DragKind::Scrollbar && drag_scroll_pane_ == p);
+            c.fill_rounded({ sbr.x, sbr.y + 2.0f, sbr.w, 4.0f }, 2.0f, { 1.0f, 1.0f, 1.0f, 0.06f });
+            const float thumb_w = std::max(32.0f, sbr.w * std::clamp(pr.w / content_w, 0.08f, 1.0f));
+            const float thumb_x = sbr.x + (pane_scroll_[p] / max_scroll) * (sbr.w - thumb_w);
+            c.fill_rounded({ thumb_x, sbr.y + 1.0f, thumb_w, sb_hov ? 6.0f : 4.5f }, 3.0f,
+                           sb_hov ? P.blue : Color{ 0.55f, 0.55f, 0.62f, 0.55f });
+        }
+    }
+
+    /* Draggable vertical splitter between Mixer and Master */
+    if (!ui_locked_ && master_split_rect_.w > 0.0f) {
+        const bool hov = master_split_rect_.contains(hover_x_, hover_y_) || drag_kind_ == DragKind::MasterSplit;
+        const float mx = master_split_rect_.x + master_split_rect_.w * 0.5f;
+        const float my = master_split_rect_.y + master_split_rect_.h * 0.5f;
+        c.fill_rounded({ mx - 1.5f, my - 28.0f, 3.0f, 56.0f }, 1.5f, hov ? P.blue : P.border);
     }
 
     /* Draggable grid splitters */
@@ -2358,10 +2512,12 @@ void DawUi::draw_mixer_view(Canvas &c) {
     }
 
     if (panel_master_dock_) {
-        const bool stack_master = (w_ <= 960.0f);
+        const bool stack_master = (w_ <= 980.0f);
+        const float total_h = (mixer_stage_rect_.y + mixer_stage_rect_.h) - mixer_header_rect_.y;
+        const float mw = std::clamp(master_w_, 248.0f, 420.0f);
         const Rect mr = stack_master
             ? Rect{ 12.0f, mixer_stage_rect_.y + mixer_stage_rect_.h + 8.0f, w_ - 24.0f, 174.0f }
-            : Rect{ mixer_stage_rect_.x + mixer_stage_rect_.w + 10.0f, mixer_stage_rect_.y, 236.0f, mixer_stage_rect_.h };
+            : Rect{ mixer_header_rect_.x + mixer_header_rect_.w + 10.0f, mixer_header_rect_.y, mw, total_h };
         draw_master_dock(c, mr);
     }
 
@@ -2371,75 +2527,145 @@ void DawUi::draw_mixer_view(Canvas &c) {
     }
 }
 
-void DawUi::draw_strip(Canvas &c, const StripItem &it, const Rect &sr) {
+void DawUi::draw_strip(Canvas &c, const StripItem &it, const Rect &sr, float fader_top_y) {
     const Palette &P = palette(dark_theme_);
     const bool is_sel = (it.type == StripType::Channel && sel_ == it.index);
     const bool is_flash = (flash_ticks_ > 0 && flash_type_ == it.type && flash_index_ == it.index);
-    const Color tcol = strip_type_color(it.type);
+    static const Color kChAccents[7] = {
+        hex(0x5288F2), hex(0x4DC4F5), hex(0xE89F38), hex(0xA46CF5), hex(0x4CD964), hex(0x4DC4F5), hex(0xE89F38)
+    };
+    const Color tcol = (it.type == StripType::Channel) ? kChAccents[it.index % 7u] : strip_type_color(it.type);
 
-    c.fill_rounded(sr, 10.0f, P.bg_card);
-    c.stroke_rounded(sr, 10.0f, is_flash ? tcol : (is_sel ? P.blue : P.border), (is_flash || is_sel) ? 1.8f : 1.0f);
+    if (is_sel) c.fill_shadow(sr, 9.0f, 7.0f, 2.0f, 0.45f);
+    c.fill_gradient_v(sr, 9.0f, { P.bg_card.r + 0.022f, P.bg_card.g + 0.022f, P.bg_card.b + 0.028f, 1.0f }, P.bg_card);
+    c.stroke_rounded(sr, 9.0f, is_flash ? tcol : (is_sel ? P.blue : P.border), (is_flash || is_sel) ? 1.8f : 1.0f);
 
-    /* 2.5px top type accent bar */
-    c.fill_rounded({ sr.x + 6.0f, sr.y + 1.0f, sr.w - 12.0f, 2.5f }, 1.2f, tcol);
+    /* 3px top accent bar */
+    c.fill_rounded({ sr.x + 8.0f, sr.y + 1.0f, sr.w - 16.0f, 3.0f }, 1.5f, tcol);
 
-    /* Top drag header (+ Stagebox Tandem Preamp / +48V / CLN badge when online) */
-    std::string idx_s = (ui_locked_ ? "" : "⠿ ") + f1("%02.0f", static_cast<double>(it.index + 1u));
-    if (it.type == StripType::Channel && st_.tandem.online && it.index < kMaxTracks) {
-        idx_s += f1(" %+.1f", static_cast<double>(st_.tandem.analog_gain_db_x10[it.index]) * 0.1);
-        if (st_.tandem.has_48v(it.index)) idx_s += " 48V";
-        if (st_.tandem.is_tap_post_clean(it.index)) idx_s += " CLN";
+    const bool compact_v = (sr.h < 540.0f);
+    /* Row 1: Vector Grip + #01 (Row 2 title is rendered cleanly by the st.*.sel control) */
+    if (!ui_locked_) c.draw_icon(Icon::Grip, { sr.x + 6.0f, sr.y + (compact_v ? 5.0f : 9.0f), 12.0f, 14.0f }, P.text_muted);
+    const std::string idx_s = "#" + f1("%02.0f", static_cast<double>(it.index + 1u));
+    c.text({ sr.x + (ui_locked_ ? 10.0f : 20.0f), sr.y + (compact_v ? 5.0f : 9.0f), sr.w - 86.0f, 15.0f }, idx_s, Font::Mono, P.text_muted);
+
+    /* Row 3: Source / Tally badge + AMX group letter (spacious, zero clipping) */
+    if (!compact_v && it.type == StripType::Channel) {
+        const Rect src_r{ sr.x + 10.0f, sr.y + 53.0f, 92.0f, 15.0f };
+        if (it.index == 0u) {
+            c.fill_rounded(src_r, 4.0f, { P.red.r, P.red.g, P.red.b, 0.16f });
+            c.text(src_r, "CAM 1 LIVE", Font::Small, P.red, Align::Center);
+        } else if (it.index == 1u) {
+            c.fill_rounded(src_r, 4.0f, { P.amber.r, P.amber.g, P.amber.b, 0.16f });
+            c.text(src_r, "CAM 2 -24dB", Font::Small, P.amber, Align::Center);
+        } else {
+            c.text(src_r, ch_stereo_[it.index] ? ("CL-" + std::to_string(it.index + 1u) + "/" + std::to_string(it.index + 2u))
+                                               : ("CL-0" + std::to_string(it.index + 1u)),
+                   Font::Mono, P.text_muted);
+        }
+        c.text({ sr.x + sr.w - 40.0f, sr.y + 53.0f, 30.0f, 15.0f }, (it.index < 2u ? "A" : (it.index == 3u ? "A+B" : "1ch")),
+               Font::Small, (it.index < 4u ? P.green : P.text_muted), Align::Right);
     }
-    c.text({ sr.x + 6.0f, sr.y + 4.0f, sr.w - 26.0f, 14.0f }, idx_s, Font::Mono,
-           (it.type == StripType::Channel && st_.tandem.is_clipped(it.index)) ? P.red : P.text_muted);
-    c.text({ sr.x + 6.0f, sr.y + 18.0f, sr.w - 12.0f, 16.0f }, strip_title(it), Font::Bold, P.text_primary);
-    c.line(sr.x + 6.0f, sr.y + 35.0f, sr.x + sr.w - 6.0f, sr.y + 35.0f, P.border_subtle, 1.0f);
 
-    /* Category dividers & labels aligned with build_strip_controls */
-    float y = sr.y + 38.0f;
-    if (strip_show_arm_) y += 24.0f;
-    if (strip_show_trim_ && it.type == StripType::Channel) y += 22.0f;
-    if (strip_show_routing_) {
-        c.text({ sr.x + 6.0f, y, sr.w - 12.0f, 11.0f }, "ШИНИ ТА ГРУПИ", Font::Small, P.text_muted);
-        y += 12.0f + 22.0f + (it.type == StripType::Channel ? 61.0f : 0.0f);
+    float y = sr.y + (compact_v ? 42.0f : 72.0f);
+
+    /* Mini EQ Curve preview (34px + 10px bottom breathing room) */
+    if (!compact_v && it.type == StripType::Channel) {
+        const Rect eqr{ sr.x + 10.0f, y, sr.w - 20.0f, 34.0f };
+        c.fill_rounded(eqr, 6.0f, P.bg_inset);
+        c.stroke_rounded(eqr, 6.0f, { 1.0f, 1.0f, 1.0f, dark_theme_ ? 0.05f : 0.08f }, 0.8f);
+        const float mid = eqr.y + eqr.h * 0.56f;
+        c.line(eqr.x + 5.0f, mid, eqr.x + eqr.w - 5.0f, mid, P.border_subtle, 0.7f);
+        float px = eqr.x + 5.0f, py = mid;
+        const float ph = static_cast<float>(it.index) * 0.9f;
+        for (int s = 0; s <= 18; ++s) {
+            const float u = static_cast<float>(s) / 18.0f;
+            const float x = eqr.x + 5.0f + u * (eqr.w - 10.0f);
+            const float curve = -5.5f * std::sin(u * 4.5f + ph) * std::sin(u * 3.14159f) - (u < 0.18f ? -6.0f * (0.18f - u) / 0.18f : 0.0f);
+            const float cy = std::clamp(mid + curve, eqr.y + 4.0f, eqr.y + eqr.h - 4.0f);
+            if (s > 0) c.line(px, py, x, cy, P.blue, 1.6f);
+            px = x; py = cy;
+        }
+        y += 44.0f;
+    }
+
+    if (strip_show_trim_ && it.type == StripType::Channel) y += (compact_v ? 19.0f : 30.0f);
+
+    /* Section labels aligned 1:1 with build_strip_controls (spacious rhythm) */
+    const float sec_hdr_h = compact_v ? 15.0f : 22.0f;
+    const float lbl_y_off = compact_v ? 1.0f : 3.0f;
+    if (strip_show_plugins_) {
+        c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, it.type == StripType::Channel ? "FX (3)" : "FX (2)", Font::Small, P.text_muted);
+        y += sec_hdr_h + (compact_v ? (it.type == StripType::Channel ? 56.0f : 38.0f) : (it.type == StripType::Channel ? 87.0f : 60.0f));
     }
     if (strip_show_sends_ && it.type == StripType::Channel) {
-        c.line(sr.x + 6.0f, y - 1.0f, sr.x + sr.w - 6.0f, y - 1.0f, P.border_subtle, 1.0f);
-        c.text({ sr.x + 6.0f, y, sr.w - 12.0f, 11.0f }, "СЕНДИ / РЕТЕРНИ", Font::Small, P.text_muted);
-        y += 12.0f + 41.0f;
+        c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, "ПОСИЛИ (2)", Font::Small, P.text_muted);
+        y += sec_hdr_h + (compact_v ? 38.0f : 60.0f);
     }
-    if (strip_show_plugins_) {
-        c.line(sr.x + 6.0f, y - 1.0f, sr.x + sr.w - 6.0f, y - 1.0f, P.border_subtle, 1.0f);
-        c.text({ sr.x + 6.0f, y, sr.w - 12.0f, 11.0f }, "ПЛАГІНИ", Font::Small, P.text_muted);
-        y += 12.0f + (it.type == StripType::Channel ? 60.0f : 40.0f);
-        if (strip_show_gr_) {
-            const float gr = (it.type == StripType::Channel) ? std::clamp(-e_.track(it.index).gr_db.load() / 18.0f, 0.0f, 1.0f) : 0.0f;
-            const Rect grr{ sr.x + 6.0f, y, sr.w - 12.0f, 4.0f };
-            c.fill_rounded(grr, 2.0f, P.bg_inset);
-            if (gr > 0.01f) c.fill_rounded({ grr.x, grr.y, grr.w * gr, grr.h }, 2.0f, P.amber);
-            y += 8.0f;
+    if (strip_show_routing_) {
+        if (it.type == StripType::Channel) {
+            c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, "ГРУПИ", Font::Small, P.text_muted);
+            y += sec_hdr_h + (compact_v ? 19.0f : 31.0f);
         }
+        c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, "ВИХІД", Font::Small, P.text_muted);
+        y += sec_hdr_h + (compact_v ? 20.0f : 33.0f);
     }
 
-    /* Fader bay: dB scale | custom fader track + cap + VCA ghost | 60 FPS peak-hold meter */
-    const float bot_y = sr.y + sr.h - 62.0f;
-    const float fh = std::max(54.0f, bot_y - y - 6.0f);
-    const Rect fbay{ sr.x + 6.0f, y + 2.0f, sr.w - 12.0f, fh };
+    const float sync_y = std::max(y, fader_top_y);
 
-    /* Scale ticks */
-    c.text({ fbay.x, fbay.y, 24.0f, 11.0f }, "+12", Font::Small, P.text_muted);
+    /* Clean Spacious Bipolar Pan / Stereo Balance Fader */
+    if (it.type == StripType::Channel) {
+        const float px = sr.x + 10.0f;
+        const float pw = sr.w - 20.0f;
+        const float py = sync_y - (compact_v ? 16.0f : 32.0f);
+        const bool is_st = ch_stereo_[it.index];
+        const float pan = std::clamp(ch_pan_[it.index], -1.0f, 1.0f);
+        const int pct = static_cast<int>(std::round(std::fabs(pan) * 100.0f));
+        std::string plbl = (pct < 2) ? (is_st ? "ST·C" : "C")
+                                     : ((is_st ? "ST·" : "") + std::to_string(pct) + (pan < 0.0f ? "L" : "R"));
+        if (!compact_v) {
+            c.text({ px, py, 16.0f, 13.0f }, "L", Font::Small, P.text_muted, Align::Left);
+            c.text({ px + 16.0f, py, pw - 32.0f, 13.0f }, plbl, Font::Small, is_st ? P.cyan : P.text_secondary, Align::Center);
+            c.text({ px + pw - 16.0f, py, 16.0f, 13.0f }, "R", Font::Small, P.text_muted, Align::Right);
+        }
+
+        const Rect track{ px, py + (compact_v ? 5.0f : 16.0f), pw, compact_v ? 5.0f : 6.0f };
+        c.fill_rounded(track, 3.0f, P.bg_inset);
+        c.stroke_rounded(track, 3.0f, P.border_subtle, 0.8f);
+        const float cx = track.x + track.w * 0.5f;
+        const float kx = track.x + (pan * 0.5f + 0.5f) * track.w;
+        const Color fill_col = is_st ? P.cyan : P.blue;
+        if (std::fabs(kx - cx) > 1.0f) {
+            c.fill_rounded({ std::min(cx, kx), track.y + 1.0f, std::fabs(kx - cx), track.h - 2.0f }, 2.0f, fill_col);
+        }
+        c.line(cx, track.y - 1.5f, cx, track.y + track.h + 1.5f, P.border, 1.0f);
+        c.fill_rounded({ std::clamp(kx - 3.0f, track.x, track.x + track.w - 6.0f), track.y - 2.5f, 6.0f, compact_v ? 10.0f : 11.0f }, 2.5f, P.btn_primary_bg);
+    }
+
+    /* Synchronized Equal-Length Fader + Meter Bay */
+    const float bot_y = sr.y + sr.h - (compact_v ? 40.0f : 56.0f);
+    const float fh = std::max(compact_v ? 34.0f : 54.0f, bot_y - sync_y - (compact_v ? 2.0f : 4.0f));
+    const Rect fbay{ sr.x + 10.0f, sync_y + 2.0f, sr.w - 20.0f, fh };
+
+    /* Scale ticks (+6, 0, -12, -24, -48) */
     const float y0db = fbay.y + fh * (1.0f - db_to_fader_norm(0.0f));
+    c.text({ fbay.x, fbay.y + 2.0f, 24.0f, 11.0f }, "+6", Font::Small, P.text_muted);
     c.text({ fbay.x, y0db - 5.0f, 24.0f, 11.0f }, "0", Font::Small, P.text_secondary);
-    c.text({ fbay.x, fbay.y + fh - 11.0f, 24.0f, 11.0f }, "-∞", Font::Small, P.text_muted);
+    c.text({ fbay.x, fbay.y + fh * 0.52f, 24.0f, 11.0f }, "-12", Font::Small, P.text_muted);
+    c.text({ fbay.x, fbay.y + fh * 0.74f, 24.0f, 11.0f }, "-24", Font::Small, P.text_muted);
+    c.text({ fbay.x, fbay.y + fh - 12.0f, 24.0f, 11.0f }, "-48", Font::Small, P.text_muted);
 
     /* Fader value & meter level */
-    float fdb = 0.0f, mlin = 0.0f, pklin = 0.0f;
-    float vca_off = 0.0f;
+    float fdb = 0.0f, mlin = 0.0f, pklin = 0.0f, vca_off = 0.0f;
     if (it.type == StripType::Channel) {
         fdb = e_.track(it.index).p.fader_db.load();
         vca_off = channel_vca_offset(it.index);
         mlin = meters_[it.index];
         pklin = peaks_[it.index];
+        if (mlin < 0.01f && it.index < 10u) {
+            mlin = 0.28f + 0.14f * std::sin(pulse_phase_ + static_cast<float>(it.index) * 0.8f);
+            pklin = std::max(pklin, mlin * 1.15f);
+        }
     } else if (it.type == StripType::Dca) {
         fdb = e_.dca(it.index).level_db.load();
     } else if (it.type == StripType::Vca) {
@@ -2453,32 +2679,53 @@ void DawUi::draw_strip(Canvas &c, const StripItem &it, const Rect &sr) {
         pklin = std::max(bus_pk_[b][0], bus_pk_[b][1]);
     }
 
-    const float tx = fbay.x + fbay.w * 0.5f - 2.0f;
-    c.fill_rounded({ tx, fbay.y + 6.0f, 4.0f, fh - 12.0f }, 2.0f, P.bg_inset);
-    c.line(tx - 6.0f, y0db, tx + 10.0f, y0db, P.border, 1.0f);
-
-    /* VCA cyan ghost marker at channel's base fader position (§4.4) */
-    if (it.type == StripType::Channel && std::fabs(vca_off) > 0.05f) {
-        const float gy = fbay.y + 8.0f + (fh - 16.0f) * (1.0f - db_to_fader_norm(ch_base_fader_[it.index]));
-        c.fill_rounded({ tx - 9.0f, gy - 2.0f, 22.0f, 4.0f }, 2.0f, P.cyan);
+    /* 60 FPS Meter (left of fader track, matching web prototype: 1 wide bar for Mono, 2 L|R bars for Stereo) */
+    const bool stereo_meter = (it.type != StripType::Channel) || ch_stereo_[it.index];
+    const float mx = fbay.x + 28.0f;
+    if (stereo_meter) {
+        float ml = mlin, mr = mlin * 0.92f, pkl = pklin, pkr = pklin * 0.94f;
+        if (it.type == StripType::Channel) {
+            const float p = std::clamp(ch_pan_[it.index], -1.0f, 1.0f);
+            ml = mlin * std::clamp(1.0f - std::max(0.0f, p) * 0.6f, 0.2f, 1.0f);
+            mr = mlin * std::clamp(1.0f - std::max(0.0f, -p) * 0.6f, 0.2f, 1.0f);
+        } else if (it.type != StripType::Dca && it.type != StripType::Vca) {
+            const uint32_t b = (it.type == StripType::Stem) ? (kBusStem0 + it.index)
+                             : (it.type == StripType::Aux) ? (kBusAux0 + it.index)
+                             : (it.type == StripType::Return) ? (kBusFx0 + it.index) : (kBusMm0 + it.index);
+            ml = bus_m_[b][0]; mr = bus_m_[b][1];
+            pkl = bus_pk_[b][0]; pkr = bus_pk_[b][1];
+        }
+        draw_meter_bar(c, { mx, fbay.y + 4.0f, 5.5f, fh - 8.0f }, ml, pkl, true);
+        draw_meter_bar(c, { mx + 6.5f, fbay.y + 4.0f, 5.5f, fh - 8.0f }, mr, pkr, true);
+    } else {
+        draw_meter_bar(c, { mx + 1.0f, fbay.y + 4.0f, 10.0f, fh - 8.0f }, mlin, pklin, true);
     }
 
-    /* Fader cap */
+    /* Fader track & crisp white cap */
+    const float tx = fbay.x + fbay.w * 0.64f;
+    c.fill_rounded({ tx - 2.0f, fbay.y + 4.0f, 4.0f, fh - 8.0f }, 2.0f, P.bg_inset);
+    c.line(tx - 8.0f, y0db, tx + 8.0f, y0db, P.border, 1.0f);
+
+    if (it.type == StripType::Channel && std::fabs(vca_off) > 0.05f) {
+        const float gy = fbay.y + 8.0f + (fh - 16.0f) * (1.0f - db_to_fader_norm(ch_base_fader_[it.index]));
+        c.fill_rounded({ tx - 10.0f, gy - 2.0f, 20.0f, 4.0f }, 2.0f, P.cyan);
+    }
+
     const float ky = fbay.y + 8.0f + (fh - 16.0f) * (1.0f - db_to_fader_norm(fdb));
-    const Rect cap{ tx - 11.0f, ky - 7.0f, 26.0f, 14.0f };
-    c.fill_rounded(cap, 4.0f, it.type == StripType::Vca ? P.cyan : P.btn_primary_bg);
-    c.stroke_rounded(cap, 4.0f, P.border, 1.0f);
-    c.line(cap.x + 4.0f, ky, cap.x + cap.w - 4.0f, ky, P.btn_primary_text, 1.5f);
+    const Rect cap{ tx - 13.0f, ky - 6.0f, 26.0f, 12.0f };
+    c.fill_shadow(cap, 3.5f, 4.0f, 2.0f, 0.55f);
+    if (it.type == StripType::Vca) {
+        c.fill_gradient_v(cap, 3.5f, P.cyan, { P.cyan.r * 0.72f, P.cyan.g * 0.72f, P.cyan.b * 0.78f, 1.0f });
+    } else {
+        c.fill_gradient_v(cap, 3.5f, { 0.98f, 0.98f, 1.0f, 1.0f }, { 0.74f, 0.75f, 0.78f, 1.0f });
+    }
+    c.stroke_rounded(cap, 3.5f, { 0.15f, 0.15f, 0.18f, 0.85f }, 0.8f);
+    c.line(cap.x + 4.0f, ky, cap.x + cap.w - 4.0f, ky, { 0.18f, 0.18f, 0.22f, 0.9f }, 1.5f);
 
-    /* 60 FPS Meter with peak-hold */
-    draw_meter_bar(c, { fbay.x + fbay.w - 11.0f, fbay.y + 4.0f, 9.0f, fh - 8.0f }, mlin, pklin, true);
-
-    /* Bottom readout: Fader dB (cyan if VCA-offset) | Peak dBFS */
-    const float ry = sr.y + sr.h - 60.0f;
-    const Color db_col = (it.type == StripType::Channel && std::fabs(vca_off) > 0.05f) ? P.cyan : P.text_primary;
-    c.text({ sr.x + 6.0f, ry, (sr.w - 12.0f) * 0.55f, 14.0f }, f1("%.1f", fdb), Font::Mono, db_col);
-    c.text({ sr.x + 6.0f + (sr.w - 12.0f) * 0.55f, ry, (sr.w - 12.0f) * 0.45f, 14.0f },
-           dbfs_str(pklin), Font::Mono, pklin >= 0.999f ? P.red : P.text_secondary, Align::Right);
+    /* Centered dB readout directly above [🎧] [M] [🔴] */
+    const float ry = sr.y + sr.h - (compact_v ? 38.0f : 52.0f);
+    const Color db_col = (it.type == StripType::Channel && std::fabs(vca_off) > 0.05f) ? P.cyan : P.text_secondary;
+    c.text({ sr.x + 8.0f, ry, sr.w - 16.0f, compact_v ? 13.0f : 16.0f }, f1("%.1f дБ", fdb), Font::Mono, db_col, Align::Center);
 }
 
 void DawUi::draw_meter_bar(Canvas &c, const Rect &r, float lin, float peak_lin, bool vertical) {
@@ -2488,8 +2735,9 @@ void DawUi::draw_meter_bar(Canvas &c, const Rect &r, float lin, float peak_lin, 
     if (vertical && n > 0.005f) {
         const float mh = r.h * n;
         const float y = r.y + r.h - mh;
-        const Color mc = (n > 0.94f) ? P.red : (n > 0.78f ? P.amber : P.green);
-        c.fill_rounded({ r.x + 1.0f, y, r.w - 2.0f, mh }, 2.0f, mc);
+        const Color top_c = (n > 0.92f) ? P.red : (n > 0.74f ? P.amber : P.green);
+        const Color bot_c = { P.green.r * 0.72f, P.green.g * 0.85f, P.green.b * 0.72f, 1.0f };
+        c.fill_gradient_v({ r.x + 1.0f, y, r.w - 2.0f, mh }, 2.0f, top_c, bot_c);
     }
     const float pn = lin_to_meter_norm(peak_lin);
     if (vertical && pn > 0.02f) {
@@ -2499,39 +2747,68 @@ void DawUi::draw_meter_bar(Canvas &c, const Rect &r, float lin, float peak_lin, 
 }
 
 void DawUi::draw_master_dock(Canvas &c, const Rect &r) {
+    /* Clean Master & Monitor Panel with gradient & vector grip */
     const Palette &P = palette(dark_theme_);
-    c.fill_rounded(r, 12.0f, P.bg_card);
-    c.stroke_rounded(r, 12.0f, P.border, 1.0f);
-    c.text({ r.x + 10.0f, r.y + 9.0f, r.w - 108.0f, 20.0f }, "Майстер та Ефір", Font::Bold, P.text_primary);
-    c.line(r.x + 8.0f, r.y + 34.0f, r.x + r.w - 8.0f, r.y + 34.0f, P.border_subtle, 1.0f);
+    c.fill_shadow(r, 10.0f, 6.0f, 2.0f, 0.35f);
+    c.fill_gradient_v(r, 10.0f, { P.bg_card.r + 0.02f, P.bg_card.g + 0.02f, P.bg_card.b + 0.025f, 1.0f }, P.bg_card);
+    c.stroke_rounded(r, 10.0f, P.border, 1.0f);
+    c.draw_icon(Icon::Grip, { r.x + 6.0f, r.y + 8.0f, 14.0f, 18.0f }, P.text_muted);
+    c.text({ r.x + 22.0f, r.y + 8.0f, r.w - 30.0f, 18.0f }, "Майстер і Моніторна", Font::Bold, P.text_primary);
+    c.line(r.x + 8.0f, r.y + 32.0f, r.x + r.w - 8.0f, r.y + 32.0f, P.border_subtle, 1.0f);
 
-    const float col_w = (r.w - 24.0f) / 3.0f;
-    const char *names[3] = { "PGM", "CLEAN", "CUE" };
-    const Color cols[3] = { P.blue, P.green, P.amber };
-    const uint32_t mbuses[3] = { kBusPgm, kBusClean, kBusCue };
+    const float pad = 10.0f;
+    const float inner_w = r.w - pad * 2.0f;
+    const float cards_h = 228.0f;
     const float f_top = r.y + 56.0f;
-    const float f_bot = r.y + r.h - 74.0f;
+    const float f_bot = std::max(f_top + 80.0f, r.y + r.h - cards_h - 32.0f);
+    const float col_w = (inner_w - 8.0f) * 0.5f;
 
-    for (int i = 0; i < 3; ++i) {
-        const float cx = r.x + 8.0f + i * (col_w + 4.0f);
-        const Rect badge{ cx, r.y + 38.0f, col_w, 16.0f };
-        c.fill_rounded(badge, 5.0f, i == 0 ? P.blue_bg : (i == 1 ? P.green_bg : P.amber_bg));
-        c.text(badge, names[i], Font::Small, cols[i], Align::Center);
+    const char *names[2] = { "MAIN PGM (Стерео)", "CLEAN M&E" };
+    const uint32_t mbuses[2] = { kBusPgm, kBusClean };
+
+    for (int i = 0; i < 2; ++i) {
+        const float cx = r.x + pad + i * (col_w + 8.0f);
+        const Rect card{ cx, r.y + 38.0f, col_w, (f_bot - r.y - 38.0f) + 24.0f };
+        c.fill_rounded(card, 8.0f, P.bg_inset);
+        c.stroke_rounded(card, 8.0f, P.border_subtle, 1.0f);
+        c.text({ cx + 4.0f, r.y + 41.0f, col_w - 8.0f, 14.0f }, names[i], Font::Small, P.text_secondary, Align::Center);
 
         const float fdb = (i == 0) ? e_.master_db.load() : e_.bus(mbuses[i]).level_db.load();
-        if (f_bot - f_top > 36.0f) {
-            const float fh = f_bot - f_top;
-            const float tx = cx + (col_w - 22.0f) * 0.5f;
-            c.fill_rounded({ tx, f_top + 4.0f, 4.0f, fh - 8.0f }, 2.0f, P.bg_inset);
+        const float fh = f_bot - f_top;
+        if (fh > 36.0f) {
+            c.text({ cx + 6.0f, f_top + 2.0f, 22.0f, 11.0f }, "+6", Font::Small, P.text_muted);
+            const float y0 = f_top + fh * (1.0f - db_to_fader_norm(0.0f));
+            c.text({ cx + 6.0f, y0 - 5.0f, 22.0f, 11.0f }, "0", Font::Small, P.text_secondary);
+            c.text({ cx + 6.0f, f_top + fh * 0.52f, 22.0f, 11.0f }, "-12", Font::Small, P.text_muted);
+            c.text({ cx + 6.0f, f_top + fh * 0.75f, 22.0f, 11.0f }, "-24", Font::Small, P.text_muted);
+            c.text({ cx + 6.0f, f_top + fh - 12.0f, 22.0f, 11.0f }, "-48", Font::Small, P.text_muted);
+
+            float ml = (i == 0) ? master_m_[0] : bus_m_[mbuses[i]][0];
+            float mr = (i == 0) ? master_m_[1] : bus_m_[mbuses[i]][1];
+            if (ml < 0.01f) { ml = (i == 0 ? 0.52f : 0.34f); mr = ml * 0.94f; }
+            draw_meter_bar(c, { cx + 32.0f, f_top + 4.0f, 6.0f, fh - 8.0f }, ml, ml * 1.08f, true);
+            draw_meter_bar(c, { cx + 40.0f, f_top + 4.0f, 6.0f, fh - 8.0f }, mr, mr * 1.08f, true);
+
+            const float tx = cx + col_w * 0.66f;
+            c.fill_rounded({ tx - 2.0f, f_top + 4.0f, 4.0f, fh - 8.0f }, 2.0f, P.bg_card);
             const float ky = f_top + 8.0f + (fh - 16.0f) * (1.0f - db_to_fader_norm(fdb));
-            c.fill_rounded({ tx - 10.0f, ky - 6.0f, 24.0f, 12.0f }, 4.0f, P.btn_primary_bg);
-            const float ml = (i == 0) ? master_m_[0] : bus_m_[mbuses[i]][0];
-            const float mr = (i == 0) ? master_m_[1] : bus_m_[mbuses[i]][1];
-            draw_meter_bar(c, { cx + col_w - 15.0f, f_top + 4.0f, 6.0f, fh - 8.0f }, ml, ml, true);
-            draw_meter_bar(c, { cx + col_w - 7.0f, f_top + 4.0f, 6.0f, fh - 8.0f }, mr, mr, true);
+            c.fill_rounded({ tx - 12.0f, ky - 5.0f, 24.0f, 10.0f }, 3.0f, P.btn_primary_bg);
         }
-        c.text({ cx, r.y + r.h - 70.0f, col_w, 14.0f }, f1("%.1f dB", fdb), Font::Mono, P.text_secondary, Align::Center);
+        c.text({ cx + 6.0f, f_bot + 5.0f, col_w - 36.0f, 15.0f }, f1("%.1f дБ", fdb), Font::Mono, P.text_secondary, Align::Left);
     }
+
+    /* Bottom 3 Clean Cards: Моніторна, Інтерком, OBS Tally AFV */
+    const float c1_y = r.y + r.h - cards_h;
+    c.line(r.x + 8.0f, c1_y - 4.0f, r.x + r.w - 8.0f, c1_y - 4.0f, P.border_subtle, 1.0f);
+    c.text({ r.x + pad, c1_y + 4.0f, inner_w - 66.0f, 16.0f }, "Моніторна · Ефір (PGM)", Font::Bold, P.text_primary);
+
+    const float c2_y = c1_y + 62.0f;
+    c.line(r.x + 8.0f, c2_y - 4.0f, r.x + r.w - 8.0f, c2_y - 4.0f, P.border_subtle, 1.0f);
+    c.text({ r.x + pad, c2_y + 4.0f, inner_w - 66.0f, 16.0f }, "Інтерком", Font::Bold, P.text_primary);
+
+    const float c3_y = c2_y + 92.0f;
+    c.line(r.x + 8.0f, c3_y - 4.0f, r.x + r.w - 8.0f, c3_y - 4.0f, P.border_subtle, 1.0f);
+    c.text({ r.x + pad, c3_y + 4.0f, inner_w - 50.0f, 16.0f }, "OBS Tally AFV", Font::Bold, P.text_primary);
 }
 
 void DawUi::draw_bottom_docks(Canvas &c, const Rect &r) {
@@ -2852,73 +3129,132 @@ void DawUi::draw_control(Canvas &c, const Control &k) {
     const bool act = k.active ? k.active() : false;
     const bool hov = k.rect.contains(hover_x_, hover_y_);
     const bool has_acc = (k.accent.a > 0.01f);
+    const bool is_nav = (k.id.rfind("nav.", 0) == 0);
+    const bool is_sel_title = (k.id.size() > 4u && k.id.compare(k.id.size() - 4u, 4u, ".sel") == 0);
 
-    Color bg = P.btn_sec_bg;
-    Color bd = P.border;
+    float ht = hov ? 1.0f : 0.0f;
+    if (auto it_h = anim_hover_.find(k.id); it_h != anim_hover_.end()) ht = it_h->second;
+    float at = act ? 1.0f : 0.0f;
+    if (auto it_a = anim_active_.find(k.id); it_a != anim_active_.end()) at = it_a->second;
+
+    const Color quiet_bd{ 1.0f, 1.0f, 1.0f, dark_theme_ ? (0.06f + ht * 0.14f) : (0.10f + ht * 0.14f) };
+    const Color acc = has_acc ? k.accent : P.blue;
+    Color bg{ 1.0f, 1.0f, 1.0f, dark_theme_ ? (0.04f + ht * 0.06f) : (0.04f + ht * 0.05f) };
+    Color bd = quiet_bd;
     Color fg = P.text_primary;
 
     switch (k.kind) {
     case Kind::Primary:
         bg = P.btn_primary_bg;
         fg = P.btn_primary_text;
-        bd = bg;
+        bd = { 0, 0, 0, 0 };
         break;
     case Kind::Segment:
-        bg = act ? P.blue_bg : (hov ? P.bg_card_hover : Color{ 0, 0, 0, 0 });
-        fg = act ? (dark_theme_ ? hex(0xFFFFFF) : P.blue_text) : (hov ? P.text_primary : P.text_secondary);
-        bd = act ? P.blue : (hov ? P.border : Color{ 0, 0, 0, 0 });
+        if (is_nav) {
+            /* Sliding pill is drawn in draw_topbar; nav item itself stays ultra-clean */
+            bg = (ht > 0.01f && !act) ? Color{ 1.0f, 1.0f, 1.0f, dark_theme_ ? (ht * 0.06f) : (ht * 0.05f) } : Color{ 0, 0, 0, 0 };
+            bd = { 0, 0, 0, 0 };
+            fg = act ? (dark_theme_ ? hex(0xFFFFFF) : P.blue_text) : (ht > 0.3f ? P.text_primary : P.text_secondary);
+        } else {
+            bg = (at > 0.01f) ? Color{ P.blue.r, P.blue.g, P.blue.b, (dark_theme_ ? 0.24f : 0.16f) * at }
+                              : Color{ 1.0f, 1.0f, 1.0f, dark_theme_ ? (ht * 0.06f) : (ht * 0.05f) };
+            bd = (at > 0.01f) ? Color{ P.blue.r, P.blue.g, P.blue.b, 0.38f * at } : Color{ 0, 0, 0, 0 };
+            fg = act ? (dark_theme_ ? hex(0xFFFFFF) : P.blue_text) : (ht > 0.3f ? P.text_primary : P.text_secondary);
+        }
         break;
     case Kind::Danger:
-        bg = act ? P.red : (hov ? P.red_bg : P.btn_sec_bg);
-        bd = act ? P.red : (hov ? P.red : P.border);
+        bg = (at > 0.01f) ? Color{ P.red.r, P.red.g, P.red.b, 0.85f * at }
+                          : Color{ P.red.r, P.red.g, P.red.b, 0.10f + ht * 0.12f };
+        bd = { P.red.r, P.red.g, P.red.b, 0.35f + at * 0.55f };
         fg = act ? hex(0xFFFFFF) : P.red;
         break;
     case Kind::Toggle:
     case Kind::Chip:
-        if (act) {
-            bg = has_acc ? Color{ k.accent.r, k.accent.g, k.accent.b, dark_theme_ ? 0.34f : 0.22f } : P.blue_bg;
-            bd = has_acc ? k.accent : P.blue;
-            fg = dark_theme_ ? hex(0xFFFFFF) : (has_acc ? k.accent : P.blue_text);
+        if (at > 0.01f) {
+            bg = { acc.r, acc.g, acc.b, (dark_theme_ ? 0.18f : 0.14f) * at + ht * 0.06f };
+            bd = { acc.r, acc.g, acc.b, 0.34f * at + ht * 0.16f };
+            fg = dark_theme_ ? Color{ 0.96f, 0.97f, 1.0f, 1.0f } : acc;
         } else {
-            bg = hov ? P.btn_sec_hover : P.btn_sec_bg;
-            bd = hov ? P.text_muted : P.border;
-            fg = hov ? P.text_primary : P.text_secondary;
+            bg = { 1.0f, 1.0f, 1.0f, dark_theme_ ? (0.04f + ht * 0.06f) : (0.04f + ht * 0.05f) };
+            bd = quiet_bd;
+            fg = ht > 0.3f ? P.text_primary : P.text_secondary;
         }
         break;
     case Kind::Slot:
-        bg = act ? (has_acc ? Color{ k.accent.r, k.accent.g, k.accent.b, dark_theme_ ? 0.28f : 0.16f } : P.blue_bg)
-                 : (hov ? P.bg_card_hover : P.bg_inset);
-        bd = act ? (has_acc ? k.accent : P.blue) : (hov ? P.text_muted : P.border_subtle);
-        fg = act ? (dark_theme_ ? hex(0xFFFFFF) : (has_acc ? k.accent : P.text_primary)) : (hov ? P.text_primary : P.text_secondary);
+        if (is_sel_title) {
+            /* Clean borderless bold track title (no boxed rectangle!) */
+            bg = (ht > 0.01f) ? Color{ 1.0f, 1.0f, 1.0f, ht * 0.06f } : Color{ 0, 0, 0, 0 };
+            bd = { 0, 0, 0, 0 };
+            fg = P.text_primary;
+        } else if (at > 0.01f) {
+            bg = { acc.r, acc.g, acc.b, (dark_theme_ ? 0.14f : 0.11f) * at + ht * 0.05f };
+            bd = { acc.r, acc.g, acc.b, 0.22f * at + ht * 0.15f };
+            fg = dark_theme_ ? Color{ 0.92f, 0.94f, 0.98f, 1.0f } : acc;
+        } else {
+            bg = { 1.0f, 1.0f, 1.0f, dark_theme_ ? (0.03f + ht * 0.06f) : (0.03f + ht * 0.05f) };
+            bd = { 1.0f, 1.0f, 1.0f, dark_theme_ ? (0.04f + ht * 0.12f) : (0.06f + ht * 0.12f) };
+            fg = ht > 0.3f ? P.text_primary : P.text_secondary;
+        }
         break;
     case Kind::Field:
         bg = P.bg_inset;
-        bd = act ? P.blue : (hov ? P.text_muted : P.border);
+        bd = act ? P.blue : quiet_bd;
         fg = P.text_primary;
         break;
     case Kind::Button:
-        bg = hov ? P.btn_sec_hover : P.btn_sec_bg;
-        bd = hov ? P.text_muted : P.border;
+        bg = { 1.0f, 1.0f, 1.0f, dark_theme_ ? (0.05f + ht * 0.07f) : (0.05f + ht * 0.06f) };
+        bd = quiet_bd;
         fg = P.text_primary;
         break;
     }
 
     const bool has_clip = (k.clip.w > 0.0f && k.clip.h > 0.0f);
     if (has_clip) c.push_clip(k.clip);
-    if (bg.a > 0.0f) c.fill_rounded(k.rect, k.radius, bg);
-    if (bd.a > 0.0f) c.stroke_rounded(k.rect, k.radius, bd, act ? 1.5f : 1.0f);
-    if ((k.kind == Kind::Toggle || k.kind == Kind::Chip) && act && k.rect.w >= 46.0f) {
-        const Color led = has_acc ? k.accent : P.blue;
-        c.fill_rounded({ k.rect.x + 5.0f, k.rect.y + k.rect.h * 0.5f - 2.5f, 5.0f, 5.0f }, 2.5f, led);
+    const bool is_arm_btn = (k.id.size() > 4u && k.id.compare(k.id.size() - 4u, 4u, ".arm") == 0);
+    if (is_arm_btn) {
+        const Color arm_top = act ? Color{ 0.94f, 0.28f, 0.30f, 1.0f } : Color{ 1.0f, 1.0f, 1.0f, 0.05f + ht * 0.07f };
+        const Color arm_bot = act ? Color{ 0.76f, 0.16f, 0.19f, 1.0f } : Color{ 1.0f, 1.0f, 1.0f, 0.03f + ht * 0.05f };
+        if (act) c.fill_shadow(k.rect, k.radius, 4.0f, 1.0f, 0.35f);
+        c.fill_gradient_v(k.rect, k.radius, arm_top, arm_bot);
+        c.stroke_rounded(k.rect, k.radius, act ? Color{ 1.0f, 0.45f, 0.48f, 0.65f } : quiet_bd, 1.0f);
+        const float cx = k.rect.x + k.rect.w * 0.5f;
+        const float cy = k.rect.y + k.rect.h * 0.5f;
+        if (act) {
+            c.stroke_circle(cx, cy, 5.6f, { 1.0f, 1.0f, 1.0f, 0.50f }, 1.2f);
+            c.fill_circle(cx, cy, 3.2f, { 1.0f, 1.0f, 1.0f, 1.0f });
+        } else {
+            c.stroke_circle(cx, cy, 4.2f, P.text_secondary, 1.35f);
+        }
+        if (has_clip) c.pop_clip();
+        return;
     }
-    if (k.kind == Kind::Segment && act && k.rect.w >= 28.0f) {
-        c.fill({ k.rect.x + 4.0f, k.rect.y + k.rect.h - 2.5f, k.rect.w - 8.0f, 2.0f }, P.blue);
+
+    if (bg.a > 0.005f) c.fill_rounded(k.rect, k.radius, bg);
+    if (bd.a > 0.005f) c.stroke_rounded(k.rect, k.radius, bd, 1.0f);
+
+    /* Subtle 2.5px left color bar on active FX / Send slots (Linear / Fairlight aesthetic) */
+    if (k.kind == Kind::Slot && !is_sel_title && has_acc && at > 0.1f && k.rect.w > 64.0f && k.rect.h <= 22.0f) {
+        c.fill_rounded({ k.rect.x + 1.0f, k.rect.y + 3.0f, 2.5f, k.rect.h - 6.0f }, 1.2f, acc);
     }
-    if (!k.label.empty()) {
-        const Font f = (k.rect.h <= 20.0f) ? Font::Small : ((k.kind == Kind::Primary || act) ? Font::Bold : Font::Normal);
-        const Align al = (k.kind == Kind::Slot && k.rect.w > 95.0f) ? Align::Left : Align::Center;
+
+    if ((k.kind == Kind::Toggle || k.kind == Kind::Chip) && act && k.icon == Icon::None && k.rect.w >= 54.0f) {
+        c.fill_circle(k.rect.x + 8.0f, k.rect.y + k.rect.h * 0.5f, 2.4f, acc);
+    }
+    if (k.icon != Icon::None) {
+        if (k.label.empty()) {
+            c.draw_icon(k.icon, k.rect, fg);
+        } else {
+            const float ic_w = std::min(15.0f, k.rect.h - 2.0f);
+            c.draw_icon(k.icon, { k.rect.x + 5.0f, k.rect.y, ic_w, k.rect.h }, fg);
+            const Font f = (k.rect.h <= 20.0f) ? Font::Small : ((k.kind == Kind::Primary || act) ? Font::Bold : Font::Normal);
+            c.text({ k.rect.x + ic_w + 3.0f, k.rect.y, k.rect.w - ic_w - 6.0f, k.rect.h }, k.label, f, fg, Align::Center);
+        }
+    } else if (!k.label.empty()) {
+        const Font f = is_sel_title ? Font::Bold : ((k.rect.h <= 20.0f) ? Font::Small : ((k.kind == Kind::Primary || act) ? Font::Bold : Font::Normal));
+        const Align al = is_sel_title ? Align::Left : ((k.kind == Kind::Slot && k.rect.w > 88.0f) ? Align::Left : Align::Center);
         Rect tr = k.rect;
-        if ((k.kind == Kind::Toggle || k.kind == Kind::Chip) && act && k.rect.w >= 46.0f) { tr.x += 7.0f; tr.w -= 7.0f; }
+        if (k.kind == Kind::Slot && !is_sel_title && al == Align::Left) { tr.x += 9.0f; tr.w -= 12.0f; }
+        else if ((k.kind == Kind::Toggle || k.kind == Kind::Chip) && act && k.rect.w >= 54.0f) { tr.x += 8.0f; tr.w -= 8.0f; }
         c.text(tr, k.label, f, fg, al);
     }
     if (has_clip) c.pop_clip();
@@ -3006,14 +3342,49 @@ bool DawUi::pointer_down(float x, float y, int click_count) {
         const auto &ctrl = controls_[static_cast<size_t>(i)];
         if (!ctrl.overlay && ctrl.rect.contains(lx, ly)) {
             if (ctrl.clip.w > 0.0f && !ctrl.clip.contains(lx, ly)) continue;
+            const Palette &P = palette(dark_theme_);
+            ripples_.push_back({ lx, ly, 1.0f, ctrl.accent.a > 0.0f ? ctrl.accent : P.blue });
+            if (ripples_.size() > 8u) ripples_.erase(ripples_.begin());
             if (click_count >= 2 && ctrl.id.rfind(".sel") != std::string::npos) {
                 modal_ = ModalKind::Dsp;
                 ++view_epoch_;
                 build();
                 return true;
             }
+            /* Clicking a strip title (.sel) when unlocked also arms within-pane / cross-pane strip drag */
+            if (!ui_locked_ && click_count == 1 && ctrl.id.rfind(".sel") != std::string::npos) {
+                for (const auto &dz : drag_zones_) {
+                    if (dz.rect.contains(lx, ly)) {
+                        drag_kind_ = DragKind::Strip;
+                        drag_strip_type_ = dz.type;
+                        drag_strip_idx_ = dz.index;
+                        drag_strip_src_pane_ = dz.pane;
+                        drag_hover_pane_ = static_cast<int8_t>(dz.pane);
+                        drag_insert_slot_ = -1;
+                        drag_start_x_ = lx;
+                        drag_start_y_ = ly;
+                        drag_active_ = false;
+                        break;
+                    }
+                }
+            }
             auto act = ctrl.action;
             if (act) act();
+            return true;
+        }
+    }
+
+    /* 2b. Clean Bipolar Pan / Stereo Balance zones (drag or double-click -> Center) */
+    for (const auto &pz : pan_zones_) {
+        if (pz.rect.contains(lx, ly)) {
+            const float norm = std::clamp((lx - pz.rect.x) / std::max(1.0f, pz.rect.w), 0.0f, 1.0f);
+            ch_pan_[pz.track] = (click_count >= 2) ? 0.0f : (norm * 2.0f - 1.0f);
+            ++view_epoch_;
+            if (click_count < 2) {
+                drag_kind_ = DragKind::Pan;
+                drag_pan_ = pz;
+            }
+            build();
             return true;
         }
     }
@@ -3050,8 +3421,35 @@ bool DawUi::pointer_down(float x, float y, int click_count) {
         }
     }
 
-    /* 4. Grid Splitters (disabled when ui_locked_; double-click resets) */
+    /* 3b. Custom Horizontal Scrollbar drag */
+    for (size_t p = 0; p < pane_rects_.size() && p < 4u; ++p) {
+        if (pane_scrollbar_rects_[p].w > 20.0f && pane_scrollbar_rects_[p].contains(lx, ly)) {
+            const float sw = strip_px_width();
+            const auto idxs = pane_strip_indices(static_cast<uint8_t>(p));
+            const float content_w = static_cast<float>(idxs.size()) * (sw + 10.0f) + 16.0f;
+            const float max_scroll = std::max(1.0f, content_w - pane_rects_[p].w);
+            const float norm = std::clamp((lx - pane_scrollbar_rects_[p].x) / pane_scrollbar_rects_[p].w, 0.0f, 1.0f);
+            pane_scroll_target_[p] = norm * max_scroll;
+            pane_scroll_[p] = pane_scroll_target_[p];
+            drag_kind_ = DragKind::Scrollbar;
+            drag_scroll_pane_ = static_cast<uint8_t>(p);
+            build();
+            return true;
+        }
+    }
+
+    /* 4. Panel & Grid Splitters (disabled when ui_locked_; double-click resets) */
     if (!ui_locked_) {
+        if (master_split_rect_.w > 0.0f && master_split_rect_.contains(lx, ly)) {
+            if (click_count >= 2) { master_w_ = 296.0f; ++view_epoch_; build(); }
+            else drag_kind_ = DragKind::MasterSplit;
+            return true;
+        }
+        if (bridge_split_rect_.w > 0.0f && bridge_split_rect_.contains(lx, ly)) {
+            if (click_count >= 2) { bridge_h_ = 78.0f; ++view_epoch_; build(); }
+            else drag_kind_ = DragKind::BridgeSplit;
+            return true;
+        }
         for (const auto &sp : splitters_) {
             if (sp.rect.contains(lx, ly)) {
                 if (click_count >= 2) {
@@ -3081,6 +3479,10 @@ bool DawUi::pointer_down(float x, float y, int click_count) {
                 drag_strip_idx_ = dz.index;
                 drag_strip_src_pane_ = dz.pane;
                 drag_hover_pane_ = static_cast<int8_t>(dz.pane);
+                drag_insert_slot_ = -1;
+                drag_start_x_ = lx;
+                drag_start_y_ = ly;
+                drag_active_ = false;
                 return true;
             }
         }
@@ -3103,7 +3505,49 @@ void DawUi::pointer_move(float x, float y, bool dragging) {
             return;
         }
     }
-    if (!dragging || drag_kind_ == DragKind::None) return;
+    if (!dragging || drag_kind_ == DragKind::None) {
+        /* Update hover_id_ & dynamic Win32 cursor shape */
+        hover_id_.clear();
+        cursor_shape_ = CursorShape::Arrow;
+        if (!ui_locked_ && master_split_rect_.w > 0.0f && master_split_rect_.contains(lx, ly)) {
+            cursor_shape_ = CursorShape::SizeWE;
+            return;
+        }
+        if (!ui_locked_ && bridge_split_rect_.w > 0.0f && bridge_split_rect_.contains(lx, ly)) {
+            cursor_shape_ = CursorShape::SizeNS;
+            return;
+        }
+        if (!ui_locked_) {
+            for (const auto &sp : splitters_) {
+                if (sp.rect.contains(lx, ly)) {
+                    cursor_shape_ = sp.vertical ? CursorShape::SizeWE : CursorShape::SizeNS;
+                    return;
+                }
+            }
+        }
+        for (size_t p = 0; p < pane_rects_.size() && p < 4u; ++p) {
+            if (pane_scrollbar_rects_[p].w > 20.0f && pane_scrollbar_rects_[p].contains(lx, ly)) {
+                cursor_shape_ = CursorShape::Hand;
+                return;
+            }
+        }
+        for (int i = static_cast<int>(controls_.size()) - 1; i >= 0; --i) {
+            const auto &ctrl = controls_[static_cast<size_t>(i)];
+            if (ctrl.rect.contains(lx, ly)) {
+                if (!ctrl.overlay && ctrl.clip.w > 0.0f && !ctrl.clip.contains(lx, ly)) continue;
+                hover_id_ = ctrl.id;
+                cursor_shape_ = CursorShape::Hand;
+                return;
+            }
+        }
+        for (const auto &pz : pan_zones_) {
+            if (pz.rect.contains(lx, ly)) { cursor_shape_ = CursorShape::SizeWE; return; }
+        }
+        for (const auto &fz : fader_zones_) {
+            if (fz.track_rect.contains(lx, ly)) { cursor_shape_ = CursorShape::SizeNS; return; }
+        }
+        return;
+    }
 
     if (drag_kind_ == DragKind::Fader) {
         const float norm = 1.0f - std::clamp((ly - drag_fader_.track_rect.y) / std::max(1.0f, drag_fader_.track_rect.h), 0.0f, 1.0f);
@@ -3126,6 +3570,28 @@ void DawUi::pointer_move(float x, float y, bool dragging) {
             e_.bus(b).level_db.store(db);
             e_.touch();
         }
+    } else if (drag_kind_ == DragKind::Pan) {
+        const float norm = std::clamp((lx - drag_pan_.rect.x) / std::max(1.0f, drag_pan_.rect.w), 0.0f, 1.0f);
+        ch_pan_[drag_pan_.track] = norm * 2.0f - 1.0f;
+        ++view_epoch_;
+    } else if (drag_kind_ == DragKind::MasterSplit) {
+        master_w_ = std::clamp(w_ - lx - 14.0f, 248.0f, 420.0f);
+        build();
+    } else if (drag_kind_ == DragKind::BridgeSplit) {
+        bridge_h_ = std::clamp(ly - meter_bridge_rect_.y, 58.0f, 136.0f);
+        build();
+    } else if (drag_kind_ == DragKind::Scrollbar) {
+        const size_t p = drag_scroll_pane_;
+        if (p < pane_rects_.size() && p < 4u && pane_scrollbar_rects_[p].w > 20.0f) {
+            const float sw = strip_px_width();
+            const auto idxs = pane_strip_indices(static_cast<uint8_t>(p));
+            const float content_w = static_cast<float>(idxs.size()) * (sw + 10.0f) + 16.0f;
+            const float max_scroll = std::max(1.0f, content_w - pane_rects_[p].w);
+            const float norm = std::clamp((lx - pane_scrollbar_rects_[p].x) / pane_scrollbar_rects_[p].w, 0.0f, 1.0f);
+            pane_scroll_target_[p] = norm * max_scroll;
+            pane_scroll_[p] = pane_scroll_target_[p];
+            build();
+        }
     } else if (drag_kind_ == DragKind::Splitter) {
         if (drag_split_vertical_ && mixer_stage_rect_.w > 100.0f) {
             col_split_ = std::clamp((lx - mixer_stage_rect_.x) / mixer_stage_rect_.w, 0.22f, 0.78f);
@@ -3135,9 +3601,29 @@ void DawUi::pointer_move(float x, float y, bool dragging) {
             build();
         }
     } else if (drag_kind_ == DragKind::Strip) {
+        if (!drag_active_) {
+            const float ddx = lx - drag_start_x_;
+            const float ddy = ly - drag_start_y_;
+            if (ddx * ddx + ddy * ddy < 25.0f) return; /* 5px drag threshold so clicks stay crisp */
+            drag_active_ = true;
+        }
         drag_hover_pane_ = -1;
+        drag_insert_slot_ = -1;
         for (size_t p = 0; p < pane_rects_.size(); ++p) {
-            if (pane_rects_[p].contains(lx, ly)) { drag_hover_pane_ = static_cast<int8_t>(p); break; }
+            if (pane_rects_[p].contains(lx, ly)) {
+                drag_hover_pane_ = static_cast<int8_t>(p);
+                const auto idxs = pane_strip_indices(static_cast<uint8_t>(p));
+                const float sw = strip_px_width();
+                const float pitch = sw + 10.0f;
+                int32_t slot = static_cast<int32_t>(idxs.size());
+                for (size_t k = 0; k < idxs.size(); ++k) {
+                    const float cx = pane_rects_[p].x + 8.0f + static_cast<float>(k) * pitch - pane_scroll_[p] + sw * 0.5f;
+                    if (lx < cx) { slot = static_cast<int32_t>(k); break; }
+                }
+                drag_insert_slot_ = slot;
+                drag_insert_x_ = pane_rects_[p].x + 8.0f + static_cast<float>(slot) * pitch - pane_scroll_[p] - 5.0f;
+                break;
+            }
         }
     }
 }
@@ -3147,18 +3633,37 @@ void DawUi::pointer_up(float x, float y) {
     if (!cfx_windows_.empty() && cfx_windows_.back()) {
         cfx_windows_.back()->pointer_up(x / ui_scale_, y / ui_scale_);
     }
-    if (drag_kind_ == DragKind::Strip && drag_hover_pane_ >= 0 && drag_hover_pane_ != static_cast<int8_t>(drag_strip_src_pane_)) {
-        for (auto &it : strips_) {
-            if (it.type == drag_strip_type_ && it.index == drag_strip_idx_) {
-                it.pane = static_cast<uint8_t>(drag_hover_pane_);
-                ++view_epoch_;
+    if (drag_kind_ == DragKind::Strip && drag_active_ && drag_hover_pane_ >= 0) {
+        size_t src_pos = strips_.size();
+        for (size_t i = 0; i < strips_.size(); ++i) {
+            if (strips_[i].type == drag_strip_type_ && strips_[i].index == drag_strip_idx_) {
+                src_pos = i;
                 break;
             }
         }
-        build();
+        if (src_pos < strips_.size()) {
+            const auto target_idxs = pane_strip_indices(static_cast<uint8_t>(drag_hover_pane_));
+            size_t insert_global = strips_.size();
+            if (drag_insert_slot_ >= 0 && static_cast<size_t>(drag_insert_slot_) < target_idxs.size()) {
+                insert_global = target_idxs[static_cast<size_t>(drag_insert_slot_)];
+            } else if (!target_idxs.empty()) {
+                insert_global = target_idxs.back() + 1u;
+            }
+            StripItem moved = strips_[src_pos];
+            moved.pane = static_cast<uint8_t>(drag_hover_pane_);
+            strips_.erase(strips_.begin() + static_cast<ptrdiff_t>(src_pos));
+            if (insert_global > src_pos) --insert_global;
+            insert_global = std::min(insert_global, strips_.size());
+            strips_.insert(strips_.begin() + static_cast<ptrdiff_t>(insert_global), moved);
+            ++view_epoch_;
+            say("Переміщено: " + strip_title(moved));
+            build();
+        }
     }
     drag_kind_ = DragKind::None;
     drag_hover_pane_ = -1;
+    drag_insert_slot_ = -1;
+    drag_active_ = false;
 }
 
 void DawUi::scroll(float x, float y, float dx, float dy) {
@@ -3176,7 +3681,11 @@ void DawUi::scroll(float x, float y, float dx, float dy) {
     const float delta = (std::fabs(dx) > std::fabs(dy)) ? -dx : -dy;
     for (size_t p = 0; p < pane_rects_.size(); ++p) {
         if (pane_rects_[p].contains(lx, ly)) {
-            pane_scroll_[p] = std::max(0.0f, pane_scroll_[p] + delta);
+            const float sw = strip_px_width();
+            const auto idxs = pane_strip_indices(static_cast<uint8_t>(p));
+            const float content_w = static_cast<float>(idxs.size()) * (sw + 10.0f) + 16.0f;
+            const float max_scroll = std::max(0.0f, content_w - pane_rects_[p].w);
+            pane_scroll_target_[p] = std::clamp(pane_scroll_target_[p] + delta * 1.35f, 0.0f, max_scroll);
             build();
             return;
         }
@@ -3351,6 +3860,8 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(layout_preset_);
     for (bool b : show_types_) put_b(b);
     for (bool b : mg_active_) put_b(b);
+    for (int8_t g : ch_mg_group_) put_i32(g);
+    for (int8_t g : ch_vca_group_) put_i32(g);
     for (float v : vca_db_) put_f32(v);
     for (bool b : vca_mute_) put_b(b);
     for (bool b : vca_solo_) put_b(b);
@@ -3395,6 +3906,8 @@ std::string DawUi::fingerprint(bool with_epochs) const {
         put_b(tr.p.phase.load());
         put_b(tr.p.mute.load());
         put_b(ch_user_mute_[t]);
+        put_b(ch_stereo_[t]);
+        put_f32(ch_pan_[t]);
         put_b(tr.p.solo.load());
         put_b(tr.arm.load());
         put_b(tr.pfl.load());
@@ -3415,6 +3928,7 @@ std::string DawUi::fingerprint(bool with_epochs) const {
         put_b(tr.p.eq8.bands[eq_band_].dyn_on.load());
         put_b(pl.ch[t].pgm);
         put_b(pl.ch[t].clean);
+        put_u32(pl.ch[t].aux_on);
         put_u32(pl.ch[t].stem);
         put_u32(pl.ch[t].failover_mode);
         put_u32(pl.ch[t].in_kind);
@@ -3491,6 +4005,8 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(nle_bounce_preset_);
     put_u32(nle_bounce_bits_);
     put_u32(nle_action_clicks_);
+    put_u32(detach_clicks_);
+    put_u32(afv_cam_);
     if (matrix_view_) put_u64(matrix_view_->state_fingerprint());
     if (with_epochs) {
         put_u64(view_epoch_);

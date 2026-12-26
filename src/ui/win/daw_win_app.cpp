@@ -88,15 +88,23 @@ void set_win_dark_titlebar(HWND hwnd, bool dark) {
 
 class D2dCanvas final : public Canvas {
 public:
+    ID2D1Factory *factory = nullptr;
     ID2D1RenderTarget *rt = nullptr;
     ID2D1SolidColorBrush *brush = nullptr;
+    ID2D1StrokeStyle *round_stroke = nullptr;
     IDWriteTextFormat *fmt[5] = {};
 
-    bool init_text(IDWriteFactory *dw) {
+    bool init_text(IDWriteFactory *dw, ID2D1Factory *d2d_fac = nullptr) {
+        factory = d2d_fac;
+        if (factory != nullptr && round_stroke == nullptr) {
+            D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
+            factory->CreateStrokeStyle(sp, nullptr, 0, &round_stroke);
+        }
         const struct { const wchar_t *face; float size; DWRITE_FONT_WEIGHT w; } spec[5] = {
-            { L"Segoe UI", 11.5f, DWRITE_FONT_WEIGHT_NORMAL },  { L"Segoe UI", 12.5f, DWRITE_FONT_WEIGHT_NORMAL },
-            { L"Segoe UI", 13.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD }, { L"Consolas", 18.0f, DWRITE_FONT_WEIGHT_NORMAL },
-            { L"Consolas", 11.5f, DWRITE_FONT_WEIGHT_NORMAL } };
+            { L"Segoe UI", 11.0f, DWRITE_FONT_WEIGHT_MEDIUM },  { L"Segoe UI", 12.0f, DWRITE_FONT_WEIGHT_NORMAL },
+            { L"Segoe UI", 12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD }, { L"Consolas", 17.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD },
+            { L"Consolas", 11.0f, DWRITE_FONT_WEIGHT_NORMAL } };
         for (int i = 0; i < 5; ++i) {
             if (FAILED(dw->CreateTextFormat(spec[i].face, nullptr, spec[i].w, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, spec[i].size, L"en-us", &fmt[i])))
                 return false;
@@ -111,7 +119,10 @@ public:
         }
         return true;
     }
-    void release_text() { for (auto &f : fmt) safe_release(f); }
+    void release_text() {
+        for (auto &f : fmt) safe_release(f);
+        safe_release(round_stroke);
+    }
 
     void set_scale(float s) override {
         if (rt == nullptr) return;
@@ -148,6 +159,183 @@ public:
         color(c);
         rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(snap(r.x) + 0.5f, snap(r.y) + 0.5f, snap(r.x + r.w) - 0.5f, snap(r.y + r.h) - 0.5f), rad, rad), brush, w);
     }
+    void fill_gradient_v(const Rect &r, float radius, Color top, Color bot) override {
+        if (r.w <= 0.0f || r.h <= 0.0f || rt == nullptr) return;
+        D2D1_GRADIENT_STOP stops[2] = {
+            { 0.0f, D2D1::ColorF(top.r, top.g, top.b, top.a) },
+            { 1.0f, D2D1::ColorF(bot.r, bot.g, bot.b, bot.a) }
+        };
+        ID2D1GradientStopCollection *gsc = nullptr;
+        ID2D1LinearGradientBrush *lgb = nullptr;
+        if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &gsc))) {
+            if (SUCCEEDED(rt->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.x, r.y), D2D1::Point2F(r.x, r.y + r.h)),
+                    gsc, &lgb))) {
+                const float rad = std::clamp(radius, 0.0f, std::min(r.w, r.h) * 0.5f);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(snap(r.x), snap(r.y), snap(r.x + r.w), snap(r.y + r.h)), rad, rad), lgb);
+                lgb->Release();
+            }
+            gsc->Release();
+        }
+    }
+    void fill_gradient_h(const Rect &r, float radius, Color left, Color right) override {
+        if (r.w <= 0.0f || r.h <= 0.0f || rt == nullptr) return;
+        D2D1_GRADIENT_STOP stops[2] = {
+            { 0.0f, D2D1::ColorF(left.r, left.g, left.b, left.a) },
+            { 1.0f, D2D1::ColorF(right.r, right.g, right.b, right.a) }
+        };
+        ID2D1GradientStopCollection *gsc = nullptr;
+        ID2D1LinearGradientBrush *lgb = nullptr;
+        if (SUCCEEDED(rt->CreateGradientStopCollection(stops, 2, &gsc))) {
+            if (SUCCEEDED(rt->CreateLinearGradientBrush(
+                    D2D1::LinearGradientBrushProperties(D2D1::Point2F(r.x, r.y), D2D1::Point2F(r.x + r.w, r.y)),
+                    gsc, &lgb))) {
+                const float rad = std::clamp(radius, 0.0f, std::min(r.w, r.h) * 0.5f);
+                rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(snap(r.x), snap(r.y), snap(r.x + r.w), snap(r.y + r.h)), rad, rad), lgb);
+                lgb->Release();
+            }
+            gsc->Release();
+        }
+    }
+    void fill_shadow(const Rect &r, float radius, float blur_px, float offset_y, float alpha) override {
+        if (r.w <= 0.0f || r.h <= 0.0f || alpha <= 0.0f || rt == nullptr) return;
+        const int layers = 4;
+        for (int i = layers; i >= 1; --i) {
+            const float exp = blur_px * (static_cast<float>(i) / static_cast<float>(layers));
+            const float a = alpha * (1.0f - static_cast<float>(i - 1) / static_cast<float>(layers + 1)) * 0.32f;
+            color({ 0.0f, 0.0f, 0.0f, a });
+            const float rad = std::clamp(radius + exp * 0.45f, 0.0f, (std::min(r.w, r.h) + exp * 2.0f) * 0.5f);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(
+                D2D1::RectF(r.x - exp, r.y - exp * 0.4f + offset_y, r.x + r.w + exp, r.y + r.h + exp + offset_y), rad, rad), brush);
+        }
+    }
+    void fill_circle(float cx, float cy, float rad, Color c) override {
+        if (rad <= 0.0f || c.a <= 0.0f || rt == nullptr) return;
+        color(c);
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), brush);
+    }
+    void stroke_circle(float cx, float cy, float rad, Color c, float w) override {
+        if (rad <= 0.0f || c.a <= 0.0f || rt == nullptr) return;
+        color(c);
+        rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad), brush, w, round_stroke);
+    }
+    void draw_icon(Icon ic, const Rect &r, Color c) override {
+        if (ic == Icon::None || rt == nullptr || c.a <= 0.0f) return;
+        color(c);
+        const float cx = r.x + r.w * 0.5f;
+        const float cy = r.y + r.h * 0.5f;
+        const float s = std::min(r.w, r.h) * 0.36f;
+        switch (ic) {
+        case Icon::Headphones: {
+            /* Clean vector headphones: top arc + left/right earcups */
+            const float ar = s * 0.92f;
+            if (factory) {
+                ID2D1PathGeometry *pg = nullptr;
+                if (SUCCEEDED(factory->CreatePathGeometry(&pg))) {
+                    ID2D1GeometrySink *sk = nullptr;
+                    if (SUCCEEDED(pg->Open(&sk))) {
+                        sk->BeginFigure(D2D1::Point2F(cx - ar, cy + s * 0.15f), D2D1_FIGURE_BEGIN_HOLLOW);
+                        sk->AddArc(D2D1::ArcSegment(D2D1::Point2F(cx + ar, cy + s * 0.15f), D2D1::SizeF(ar, ar * 0.95f),
+                                                    0.0f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+                        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+                        sk->Close();
+                        sk->Release();
+                    }
+                    rt->DrawGeometry(pg, brush, 1.5f, round_stroke);
+                    pg->Release();
+                }
+            }
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - ar - 1.2f, cy + s * 0.05f, cx - ar + 2.6f, cy + s * 0.95f), 1.4f, 1.4f), brush);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx + ar - 2.6f, cy + s * 0.05f, cx + ar + 1.2f, cy + s * 0.95f), 1.4f, 1.4f), brush);
+            break;
+        }
+        case Icon::Play: {
+            if (factory) {
+                ID2D1PathGeometry *pg = nullptr;
+                if (SUCCEEDED(factory->CreatePathGeometry(&pg))) {
+                    ID2D1GeometrySink *sk = nullptr;
+                    if (SUCCEEDED(pg->Open(&sk))) {
+                        sk->BeginFigure(D2D1::Point2F(cx - s * 0.55f, cy - s * 0.85f), D2D1_FIGURE_BEGIN_FILLED);
+                        sk->AddLine(D2D1::Point2F(cx + s * 0.85f, cy));
+                        sk->AddLine(D2D1::Point2F(cx - s * 0.55f, cy + s * 0.85f));
+                        sk->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        sk->Close();
+                        sk->Release();
+                    }
+                    rt->FillGeometry(pg, brush);
+                    pg->Release();
+                }
+            }
+            break;
+        }
+        case Icon::Stop:
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - s * 0.7f, cy - s * 0.7f, cx + s * 0.7f, cy + s * 0.7f), 1.5f, 1.5f), brush);
+            break;
+        case Icon::Record:
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), s * 0.72f, s * 0.72f), brush);
+            break;
+        case Icon::Lock:
+        case Icon::Unlock: {
+            const float bw = s * 1.3f, bh = s * 0.95f;
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - bw * 0.5f, cy - 0.5f, cx + bw * 0.5f, cy + bh), 1.6f, 1.6f), brush, 1.3f);
+            const float sh = s * 0.44f;
+            const float sx0 = cx - sh, sx1 = cx + sh;
+            rt->DrawLine(D2D1::Point2F(sx0, cy - 0.5f), D2D1::Point2F(sx0, cy - s * 0.65f), brush, 1.3f, round_stroke);
+            rt->DrawLine(D2D1::Point2F(sx0, cy - s * 0.65f), D2D1::Point2F(sx1, cy - s * 0.65f), brush, 1.3f, round_stroke);
+            if (ic == Icon::Lock) rt->DrawLine(D2D1::Point2F(sx1, cy - s * 0.65f), D2D1::Point2F(sx1, cy - 0.5f), brush, 1.3f, round_stroke);
+            break;
+        }
+        case Icon::Grip: {
+            for (int row = -1; row <= 1; ++row) {
+                for (int col = 0; col < 2; ++col) {
+                    rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 2.0f + col * 4.0f, cy + row * 3.5f), 1.1f, 1.1f), brush);
+                }
+            }
+            break;
+        }
+        case Icon::Detach: {
+            const float d = s * 0.75f;
+            rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx - d, cy - d * 0.45f, cx + d * 0.45f, cy + d), 1.5f, 1.5f), brush, 1.25f);
+            rt->DrawLine(D2D1::Point2F(cx - 0.5f, cy + 0.5f), D2D1::Point2F(cx + d, cy - d), brush, 1.35f, round_stroke);
+            rt->DrawLine(D2D1::Point2F(cx + d * 0.25f, cy - d), D2D1::Point2F(cx + d, cy - d), brush, 1.35f, round_stroke);
+            rt->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx + d, cy - d * 0.25f), brush, 1.35f, round_stroke);
+            break;
+        }
+        case Icon::Moon: {
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), s * 0.78f, s * 0.78f), brush, 1.4f);
+            break;
+        }
+        case Icon::Sun: {
+            rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), s * 0.45f, s * 0.45f), brush);
+            for (int a = 0; a < 8; ++a) {
+                const float ang = static_cast<float>(a) * 0.785398f;
+                rt->DrawLine(D2D1::Point2F(cx + std::cos(ang) * s * 0.68f, cy + std::sin(ang) * s * 0.68f),
+                             D2D1::Point2F(cx + std::cos(ang) * s * 0.98f, cy + std::sin(ang) * s * 0.98f), brush, 1.2f, round_stroke);
+            }
+            break;
+        }
+        case Icon::Mono:
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), s * 0.72f, s * 0.72f), brush, 1.4f);
+            break;
+        case Icon::Stereo:
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx - s * 0.42f, cy), s * 0.62f, s * 0.62f), brush, 1.35f);
+            rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx + s * 0.42f, cy), s * 0.62f, s * 0.62f), brush, 1.35f);
+            break;
+        case Icon::Plus:
+            rt->DrawLine(D2D1::Point2F(cx - s * 0.75f, cy), D2D1::Point2F(cx + s * 0.75f, cy), brush, 1.4f, round_stroke);
+            rt->DrawLine(D2D1::Point2F(cx, cy - s * 0.75f), D2D1::Point2F(cx, cy + s * 0.75f), brush, 1.4f, round_stroke);
+            break;
+        case Icon::Close:
+            rt->DrawLine(D2D1::Point2F(cx - s * 0.65f, cy - s * 0.65f), D2D1::Point2F(cx + s * 0.65f, cy + s * 0.65f), brush, 1.4f, round_stroke);
+            rt->DrawLine(D2D1::Point2F(cx + s * 0.65f, cy - s * 0.65f), D2D1::Point2F(cx - s * 0.65f, cy + s * 0.65f), brush, 1.4f, round_stroke);
+            break;
+        case Icon::Dots:
+            for (int k = -1; k <= 1; ++k)
+                rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(cx + k * 4.5f, cy), 1.35f, 1.35f), brush);
+            break;
+        default: break;
+        }
+    }
     void line(float x0, float y0, float x1, float y1, Color c, float w) override {
         if (c.a <= 0.0f) return;
         color(c);
@@ -176,21 +364,20 @@ public:
     }
 };
 
-struct App {
+struct App;
+
+struct WindowState {
+    App *app = nullptr;
     HWND hwnd = nullptr;
-    ID2D1Factory *d2d = nullptr;
-    IDWriteFactory *dw = nullptr;
     ID2D1HwndRenderTarget *rt = nullptr;
     D2dCanvas canvas;
-    std::unique_ptr<Engine> engine;
     std::unique_ptr<DawUi> ui;
     float dpi = 96.0f;
     bool last_dark = true;
     bool dragging = false;
-    std::atomic<bool> quit{ false };
-    std::thread ticker;
+    bool is_main = false;
 
-    bool make_target() {
+    bool make_target(ID2D1Factory *d2d, IDWriteFactory *dw) {
         if (rt != nullptr) return true;
         RECT rc;
         GetClientRect(hwnd, &rc);
@@ -224,8 +411,8 @@ struct App {
             set_win_dark_titlebar(hwnd, last_dark);
         }
     }
-    void paint() {
-        if (!make_target()) return;
+    void paint(ID2D1Factory *d2d, IDWriteFactory *dw) {
+        if (!make_target(d2d, dw) || !ui) return;
         rt->BeginDraw();
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
         ui->draw(canvas);
@@ -233,33 +420,138 @@ struct App {
     }
     void resize(UINT w, UINT h) {
         if (rt != nullptr) rt->Resize(D2D1::SizeU(w, h));
-        ui->layout(static_cast<float>(w) * 96.0f / dpi, static_cast<float>(h) * 96.0f / dpi);
+        if (ui) ui->layout(static_cast<float>(w) * 96.0f / dpi, static_cast<float>(h) * 96.0f / dpi);
     }
     float dip(int v) const { return static_cast<float>(v) * 96.0f / dpi; }
 };
+
+struct App {
+    ID2D1Factory *d2d = nullptr;
+    IDWriteFactory *dw = nullptr;
+    std::unique_ptr<Engine> engine;
+    WindowState main_win;
+    std::vector<std::unique_ptr<WindowState>> detached;
+    std::atomic<bool> quit{ false };
+    std::thread ticker;
+    HINSTANCE hinst = nullptr;
+    const wchar_t *wnd_class = L"BroadcastDAWNative";
+
+    void spawn_detached_window(View v);
+};
 App *g_app = nullptr;
 
+struct MonitorPick {
+    HMONITOR primary = nullptr;
+    RECT target{};
+    bool found_secondary = false;
+};
+
+BOOL CALLBACK enum_monitors_proc(HMONITOR mon, HDC, LPRECT rc, LPARAM lp) {
+    auto *mp = reinterpret_cast<MonitorPick *>(lp);
+    if (mp && mon != mp->primary && !mp->found_secondary && rc) {
+        mp->target = *rc;
+        mp->found_secondary = true;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void App::spawn_detached_window(View v) {
+    auto ws = std::make_unique<WindowState>();
+    ws->app = this;
+    ws->is_main = false;
+    if (!ws->canvas.init_text(dw, d2d)) return;
+    ws->ui = std::make_unique<DawUi>(*engine);
+    ws->ui->open_view(v);
+    ws->ui->set_detach_handler([this](View nv) { this->spawn_detached_window(nv); });
+    WindowState *raw_ws = ws.get();
+    ws->ui->set_folder_picker([raw_ws](const char *t) { return choose_folder(raw_ws->hwnd, t); });
+
+    const UINT sys_dpi = GetDpiForSystem();
+    ws->dpi = static_cast<float>(sys_dpi);
+    int w = MulDiv(1280, static_cast<int>(sys_dpi), 96);
+    int h = MulDiv(820, static_cast<int>(sys_dpi), 96);
+    int x = CW_USEDEFAULT, y = CW_USEDEFAULT;
+
+    MonitorPick mp{};
+    mp.primary = MonitorFromWindow(main_win.hwnd, MONITOR_DEFAULTTOPRIMARY);
+    EnumDisplayMonitors(nullptr, nullptr, enum_monitors_proc, reinterpret_cast<LPARAM>(&mp));
+    if (mp.found_secondary) {
+        const int mw = mp.target.right - mp.target.left;
+        const int mh = mp.target.bottom - mp.target.top;
+        x = mp.target.left + (mw > w ? (mw - w) / 2 : 24);
+        y = mp.target.top + (mh > h ? (mh - h) / 2 : 24);
+    } else if (main_win.hwnd != nullptr) {
+        RECT mr{};
+        GetWindowRect(main_win.hwnd, &mr);
+        const int off = static_cast<int>(detached.size() + 1) * 36;
+        x = mr.left + off;
+        y = mr.top + off;
+    }
+
+    const wchar_t *title = L"BroadcastDAW — Detached Monitor Window";
+    if (v == View::Mixer) title = L"BroadcastDAW — Mixer Console (Detached)";
+    else if (v == View::Matrix) title = L"BroadcastDAW — Channel Matrix Pro (Detached)";
+    else if (v == View::Dsp) title = L"BroadcastDAW — DSP & EQ Inspector (Detached)";
+    else if (v == View::Mastering) title = L"BroadcastDAW — Master & On-Air (Detached)";
+    else if (v == View::Arrange) title = L"BroadcastDAW — Arrange Timeline (Detached)";
+    else if (v == View::MobileIem) title = L"BroadcastDAW — Mobile IEM (Detached)";
+
+    ws->hwnd = CreateWindowExW(0, wnd_class, title, WS_OVERLAPPEDWINDOW, x, y, w, h,
+                               nullptr, nullptr, hinst, ws.get());
+    if (ws->hwnd == nullptr) {
+        ws->canvas.release_text();
+        return;
+    }
+    ws->dpi = static_cast<float>(GetDpiForWindow(ws->hwnd));
+    set_win_dark_titlebar(ws->hwnd, ws->ui->dark_theme());
+    ShowWindow(ws->hwnd, SW_SHOWDEFAULT);
+    RECT rc{};
+    GetClientRect(ws->hwnd, &rc);
+    ws->resize(static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom));
+    detached.push_back(std::move(ws));
+}
+
 LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
-    App *a = g_app;
+    if (m == WM_NCCREATE) {
+        const auto *cs = reinterpret_cast<const CREATESTRUCTW *>(lp);
+        SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return DefWindowProcW(h, m, wp, lp);
+    }
+    auto *ws = reinterpret_cast<WindowState *>(GetWindowLongPtrW(h, GWLP_USERDATA));
+    App *a = ws ? ws->app : g_app;
     switch (m) {
     case WM_APP:
-        if (a != nullptr && a->ui) { a->ui->tick(); a->sync_theme(); InvalidateRect(h, nullptr, FALSE); }
+        if (ws != nullptr && ws->ui) {
+            ws->ui->tick();
+            ws->sync_theme();
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        if (ws != nullptr && ws->is_main && a != nullptr) {
+            for (auto &dw_win : a->detached) {
+                if (dw_win && dw_win->hwnd && dw_win->ui) {
+                    dw_win->ui->tick();
+                    dw_win->sync_theme();
+                    InvalidateRect(dw_win->hwnd, nullptr, FALSE);
+                }
+            }
+        }
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps;
         BeginPaint(h, &ps);
-        if (a != nullptr && a->ui) a->paint();
+        if (ws != nullptr && a != nullptr && ws->ui) ws->paint(a->d2d, a->dw);
         EndPaint(h, &ps);
         return 0;
     }
     case WM_ERASEBKGND: return 1;
     case WM_SIZE:
-        if (a != nullptr && a->ui) a->resize(LOWORD(lp), HIWORD(lp));
+        if (ws != nullptr && ws->ui) ws->resize(LOWORD(lp), HIWORD(lp));
         return 0;
     case WM_DPICHANGED: {
-        if (a != nullptr) {
-            a->dpi = static_cast<float>(HIWORD(wp));
-            a->drop_target();
+        if (ws != nullptr) {
+            ws->dpi = static_cast<float>(HIWORD(wp));
+            ws->drop_target();
             const RECT *r = reinterpret_cast<const RECT *>(lp);
             SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         }
@@ -267,85 +559,125 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_GETMINMAXINFO: {
         auto *mm = reinterpret_cast<MINMAXINFO *>(lp);
-        const float s = a != nullptr ? a->dpi / 96.0f : 1.0f;
+        const float s = ws != nullptr ? ws->dpi / 96.0f : 1.0f;
         mm->ptMinTrackSize.x = static_cast<LONG>(900 * s);
         mm->ptMinTrackSize.y = static_cast<LONG>(620 * s);
         return 0;
     }
     case WM_LBUTTONDOWN:
-        if (a != nullptr && a->ui) {
-            a->dragging = true;
+        if (ws != nullptr && ws->ui) {
+            ws->dragging = true;
             SetCapture(h);
-            a->ui->pointer_down(a->dip(GET_X_LPARAM(lp)), a->dip(GET_Y_LPARAM(lp)), 1);
-            a->sync_theme();
+            ws->ui->pointer_down(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), 1);
+            ws->sync_theme();
             InvalidateRect(h, nullptr, FALSE);
         }
         SetFocus(h);
         return 0;
     case WM_LBUTTONDBLCLK:
-        if (a != nullptr && a->ui) {
-            a->ui->pointer_down(a->dip(GET_X_LPARAM(lp)), a->dip(GET_Y_LPARAM(lp)), 2);
-            a->sync_theme();
+        if (ws != nullptr && ws->ui) {
+            ws->ui->pointer_down(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), 2);
+            ws->sync_theme();
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
+    case WM_SETCURSOR:
+        if (ws != nullptr && ws->ui && LOWORD(lp) == HTCLIENT) {
+            LPCSTR cid = IDC_ARROW;
+            switch (ws->ui->cursor_shape()) {
+            case CursorShape::Hand:   cid = IDC_HAND;   break;
+            case CursorShape::SizeWE: cid = IDC_SIZEWE; break;
+            case CursorShape::SizeNS: cid = IDC_SIZENS; break;
+            default: break;
+            }
+            SetCursor(LoadCursorA(nullptr, cid));
+            return TRUE;
+        }
+        break;
     case WM_MOUSEMOVE:
-        if (a != nullptr && a->ui) {
-            a->ui->pointer_move(a->dip(GET_X_LPARAM(lp)), a->dip(GET_Y_LPARAM(lp)), a->dragging && ((wp & MK_LBUTTON) != 0));
+        if (ws != nullptr && ws->ui) {
+            ws->ui->pointer_move(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), ws->dragging && ((wp & MK_LBUTTON) != 0));
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
     case WM_LBUTTONUP:
-        if (a != nullptr && a->ui) {
-            a->dragging = false;
+        if (ws != nullptr && ws->ui) {
+            ws->dragging = false;
             ReleaseCapture();
-            a->ui->pointer_up(a->dip(GET_X_LPARAM(lp)), a->dip(GET_Y_LPARAM(lp)));
+            ws->ui->pointer_up(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)));
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
     case WM_MOUSEWHEEL:
-        if (a != nullptr && a->ui) {
+        if (ws != nullptr && ws->ui) {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             ScreenToClient(h, &pt);
             const float dy = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / 3.0f;
-            a->ui->scroll(a->dip(pt.x), a->dip(pt.y), 0.0f, dy);
+            ws->ui->scroll(ws->dip(pt.x), ws->dip(pt.y), 0.0f, dy);
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
     case WM_MOUSEHWHEEL:
-        if (a != nullptr && a->ui) {
+        if (ws != nullptr && ws->ui) {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             ScreenToClient(h, &pt);
             const float dx = -static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / 3.0f;
-            a->ui->scroll(a->dip(pt.x), a->dip(pt.y), dx, 0.0f);
+            ws->ui->scroll(ws->dip(pt.x), ws->dip(pt.y), dx, 0.0f);
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
     case WM_KEYDOWN:
-        if (a != nullptr && a->ui && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+        if (ws != nullptr && ws->ui && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
             char ch = 0;
             if (wp == '0' || wp == VK_NUMPAD0) ch = '0';
             else if (wp == VK_OEM_PLUS || wp == VK_ADD) ch = '+';
             else if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) ch = '-';
-            if (ch != 0 && a->ui->key_shortcut(ch, true)) { InvalidateRect(h, nullptr, FALSE); return 0; }
+            if (ch != 0 && ws->ui->key_shortcut(ch, true)) { InvalidateRect(h, nullptr, FALSE); return 0; }
         }
         break;
     case WM_CHAR:
-        if (a != nullptr && a->ui) {
+        if (ws != nullptr && ws->ui) {
             const wchar_t ch = static_cast<wchar_t>(wp);
-            if (ch == L'\b') a->ui->key_backspace();
-            else if (ch == L'\r') a->ui->key_enter();
-            else if (ch == 27) a->ui->key_escape();
-            else if (ch >= 32) a->ui->key_text(narrow(&ch, 1));
+            if (ch == L'\b') ws->ui->key_backspace();
+            else if (ch == L'\r') ws->ui->key_enter();
+            else if (ch == 27) ws->ui->key_escape();
+            else if (ch >= 32) ws->ui->key_text(narrow(&ch, 1));
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
     case WM_CLOSE:
-        if (a != nullptr && a->ui && !a->ui->request_close()) { InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (ws != nullptr && ws->is_main && ws->ui && !ws->ui->request_close()) { InvalidateRect(h, nullptr, FALSE); return 0; }
         DestroyWindow(h);
         return 0;
     case WM_DESTROY:
-        PostQuitMessage(0);
+        if (ws != nullptr && ws->is_main) {
+            if (a != nullptr) {
+                auto subs = std::move(a->detached);
+                a->detached.clear();
+                for (auto &dw_win : subs) {
+                    if (dw_win && dw_win->hwnd) {
+                        HWND sh = dw_win->hwnd;
+                        dw_win->hwnd = nullptr;
+                        DestroyWindow(sh);
+                    }
+                    if (dw_win) {
+                        dw_win->drop_target();
+                        dw_win->canvas.release_text();
+                    }
+                }
+            }
+            PostQuitMessage(0);
+        } else if (ws != nullptr && a != nullptr) {
+            ws->drop_target();
+            ws->canvas.release_text();
+            ws->hwnd = nullptr;
+            for (auto it = a->detached.begin(); it != a->detached.end(); ++it) {
+                if (it->get() == ws) {
+                    a->detached.erase(it);
+                    break;
+                }
+            }
+        }
         return 0;
     default: break;
     }
@@ -424,7 +756,7 @@ int snapshot(const char *path, double seconds, int argc, char **argv) {
         rt->BindDC(mem, &rc);
         rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &cv.brush);
         cv.rt = rt;
-        ok = cv.init_text(dw);
+        ok = cv.init_text(dw, d2d);
         rt->BeginDraw();
         ui.draw(cv);
         ok = ok && SUCCEEDED(rt->EndDraw());
@@ -462,36 +794,40 @@ int main(int argc, char **argv) {
 
     App app;
     g_app = &app;
+    app.hinst = GetModuleHandleW(nullptr);
+    app.main_win.app = &app;
+    app.main_win.is_main = true;
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &app.d2d))) return 1;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown **>(&app.dw)))) return 1;
-    if (!app.canvas.init_text(app.dw)) return 1;
+    if (!app.main_win.canvas.init_text(app.dw, app.d2d)) return 1;
     app.engine = std::make_unique<Engine>();
-    app.ui = std::make_unique<DawUi>(*app.engine);
-    app.ui->set_folder_picker([&app](const char *t) { return choose_folder(app.hwnd, t); });
+    app.main_win.ui = std::make_unique<DawUi>(*app.engine);
+    app.main_win.ui->set_folder_picker([&app](const char *t) { return choose_folder(app.main_win.hwnd, t); });
+    app.main_win.ui->set_detach_handler([&app](View v) { app.spawn_detached_window(v); });
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = wndproc;
-    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hInstance = app.hinst;
     wc.hCursor = LoadCursorA(nullptr, IDC_ARROW);
-    wc.lpszClassName = L"BroadcastDAWNative";
+    wc.lpszClassName = app.wnd_class;
     wc.hIcon = LoadIconA(nullptr, IDI_APPLICATION);
     RegisterClassExW(&wc);
     const UINT sys_dpi = GetDpiForSystem();
-    app.dpi = static_cast<float>(sys_dpi);
+    app.main_win.dpi = static_cast<float>(sys_dpi);
     const int w = MulDiv(1600, static_cast<int>(sys_dpi), 96), h = MulDiv(940, static_cast<int>(sys_dpi), 96);
-    app.hwnd = CreateWindowExW(0, wc.lpszClassName, L"BroadcastDAW v6.0 — LanVid Studio", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
-                               nullptr, nullptr, wc.hInstance, nullptr);
-    if (app.hwnd == nullptr) return 1;
-    app.dpi = static_cast<float>(GetDpiForWindow(app.hwnd));
-    set_win_dark_titlebar(app.hwnd, app.ui->dark_theme());
-    ShowWindow(app.hwnd, SW_SHOWDEFAULT);
+    app.main_win.hwnd = CreateWindowExW(0, wc.lpszClassName, L"BroadcastDAW v6.0 — LanVid Studio", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
+                                        nullptr, nullptr, wc.hInstance, &app.main_win);
+    if (app.main_win.hwnd == nullptr) return 1;
+    app.main_win.dpi = static_cast<float>(GetDpiForWindow(app.main_win.hwnd));
+    set_win_dark_titlebar(app.main_win.hwnd, app.main_win.ui->dark_theme());
+    ShowWindow(app.main_win.hwnd, SW_SHOWDEFAULT);
     RECT rc;
-    GetClientRect(app.hwnd, &rc);
-    app.resize(static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom));
-    HWND hw = app.hwnd;
+    GetClientRect(app.main_win.hwnd, &rc);
+    app.main_win.resize(static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom));
+    HWND hw = app.main_win.hwnd;
     app.ticker = std::thread([&app, hw] {
         HANDLE t = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         LARGE_INTEGER due;
@@ -512,8 +848,8 @@ int main(int argc, char **argv) {
     if (app.ticker.joinable()) app.ticker.join();
     app.engine->stop();
     app.engine->stop_node();
-    app.drop_target();
-    app.canvas.release_text();
+    app.main_win.drop_target();
+    app.main_win.canvas.release_text();
     safe_release(app.dw);
     safe_release(app.d2d);
     CoUninitialize();

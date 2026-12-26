@@ -23,6 +23,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace daw::cfx { class CfxShellInstance; }
@@ -42,6 +43,11 @@ struct Color { float r, g, b, a; };
 
 enum class Font : uint8_t { Small = 0, Normal = 1, Bold = 2, Big = 3, Mono = 4 };
 enum class Align : uint8_t { Left = 0, Center = 1, Right = 2 };
+enum class Icon : uint8_t {
+    None = 0, Headphones, Lock, Unlock, Grip, Play, Stop, Record,
+    Detach, Moon, Sun, Mono, Stereo, Plus, Close, Dots
+};
+enum class CursorShape : uint8_t { Arrow = 0, Hand = 1, SizeWE = 2, SizeNS = 3 };
 
 class Canvas {
 public:
@@ -54,6 +60,25 @@ public:
     /* Modern LanVid Studio primitives with safe defaults for headless/test canvases */
     virtual void fill_rounded(const Rect &r, float /*radius*/, Color c) { fill(r, c); }
     virtual void stroke_rounded(const Rect &r, float /*radius*/, Color c, float width = 1.0f) { stroke(r, c, width); }
+    virtual void fill_gradient_v(const Rect &r, float radius, Color top, Color /*bot*/) { fill_rounded(r, radius, top); }
+    virtual void fill_gradient_h(const Rect &r, float radius, Color left, Color /*right*/) { fill_rounded(r, radius, left); }
+    virtual void fill_shadow(const Rect & /*r*/, float /*radius*/, float /*blur_px*/, float /*offset_y*/, float /*alpha*/) {}
+    virtual void fill_circle(float cx, float cy, float rad, Color c) {
+        fill_rounded({ cx - rad, cy - rad, rad * 2.0f, rad * 2.0f }, rad, c);
+    }
+    virtual void stroke_circle(float cx, float cy, float rad, Color c, float width = 1.2f) {
+        stroke_rounded({ cx - rad, cy - rad, rad * 2.0f, rad * 2.0f }, rad, c, width);
+    }
+    virtual void draw_icon(Icon ic, const Rect &r, Color c) {
+        const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+        const float s = (r.w < r.h ? r.w : r.h) * 0.34f;
+        if (ic == Icon::Record) fill_circle(cx, cy, s, c);
+        else if (ic == Icon::Stop) fill_rounded({ cx - s, cy - s, s * 2.0f, s * 2.0f }, 1.5f, c);
+        else if (ic == Icon::Mono) stroke_circle(cx, cy, s, c, 1.3f);
+        else if (ic == Icon::Stereo) { stroke_circle(cx - s * 0.45f, cy, s * 0.78f, c, 1.2f); stroke_circle(cx + s * 0.45f, cy, s * 0.78f, c, 1.2f); }
+        else if (ic == Icon::Plus) { line(cx - s, cy, cx + s, cy, c, 1.4f); line(cx, cy - s, cx, cy + s, c, 1.4f); }
+        else if (ic == Icon::Close) { line(cx - s * 0.8f, cy - s * 0.8f, cx + s * 0.8f, cy + s * 0.8f, c, 1.4f); line(cx + s * 0.8f, cy - s * 0.8f, cx - s * 0.8f, cy + s * 0.8f, c, 1.4f); }
+    }
     virtual void push_clip(const Rect & /*r*/) {}
     virtual void pop_clip() {}
     virtual void set_scale(float /*scale*/) {}
@@ -75,6 +100,7 @@ struct Control {
     float radius = 7.0f;
     bool overlay = false;       /* true for popovers & modal dialogs (hit-tested first) */
     Rect clip{ 0, 0, 0, 0 };    /* optional viewport clip rect (when clip.w > 0) */
+    Icon icon = Icon::None;     /* crisp vector icon rendered natively via Direct2D */
 };
 
 /* 5 primary LanVid Studio sections */
@@ -167,6 +193,8 @@ public:
 
     void set_folder_picker(std::function<std::string(const char *title)> f) { pick_folder_ = std::move(f); }
     void set_studio_opener(std::function<bool(std::string &)> f) { open_studio_ = std::move(f); }
+    void set_detach_handler(std::function<void(View)> f) { detach_handler_ = std::move(f); }
+    void open_view(View v) { set_view(v); }
     SessionConfig &session() { return session_; }
 
     const std::vector<Control> &controls() const { return controls_; }
@@ -179,6 +207,7 @@ public:
     bool dark_theme() const { return dark_theme_; }
     float ui_scale() const { return ui_scale_; }
     bool ui_locked() const { return ui_locked_; }
+    CursorShape cursor_shape() const { return cursor_shape_; }
     GridLayout grid_layout() const { return grid_layout_; }
     ModalKind active_modal() const { return modal_; }
     PopoverKind active_popover() const { return popover_; }
@@ -198,6 +227,14 @@ private:
         uint32_t index = 0u;
         bool is_master = false;
         uint32_t master_bus = 0u; /* kBusPgm / kBusClean / kBusCue */
+    };
+    struct PanZone {
+        Rect rect;
+        uint32_t track = 0u;
+    };
+    struct UiRipple {
+        float x = 0.0f, y = 0.0f, life = 0.0f;
+        Color col{ 0.35f, 0.56f, 0.85f, 1.0f };
     };
     struct DragHeaderZone {
         Rect rect;
@@ -225,16 +262,19 @@ private:
     float channel_vca_offset(uint32_t t) const;
     void jump_to_strip(StripType type, uint32_t index);
     void add_new_strip(StripType type);
+    void add_new_channel(bool stereo);
     void remove_strip(StripType type, uint32_t index);
     void compute_pane_rects(const Rect &grid_r, std::vector<Rect> &panes, std::vector<SplitterZone> &splitters) const;
     float strip_px_width() const;
+    float strip_upper_height(const StripItem &it, bool compact_v = false) const;
+    float pane_synced_fader_top(const std::vector<size_t> &idxs, float strip_y, bool compact_v = false) const;
     std::vector<size_t> pane_strip_indices(uint8_t pane) const;
 
     /* Layout builders */
     void build_topbar();
     void build_mixer_view();
     void build_mixer_subbar(float y);
-    void build_strip_controls(const StripItem &it, const Rect &sr, const Rect &clip_r);
+    void build_strip_controls(const StripItem &it, const Rect &sr, const Rect &clip_r, float fader_top_y);
     void build_master_dock(const Rect &r);
     void build_bottom_docks(const Rect &r);
     void build_dsp_view(const Rect &r, bool modal_mode);
@@ -250,7 +290,7 @@ private:
     /* Renderers */
     void draw_topbar(Canvas &c);
     void draw_mixer_view(Canvas &c);
-    void draw_strip(Canvas &c, const StripItem &it, const Rect &sr);
+    void draw_strip(Canvas &c, const StripItem &it, const Rect &sr, float fader_top_y);
     void draw_master_dock(Canvas &c, const Rect &r);
     void draw_bottom_docks(Canvas &c, const Rect &r);
     void draw_dsp_view(Canvas &c, const Rect &r, bool modal_mode);
@@ -274,6 +314,7 @@ private:
     RoutingPlan plan_{};
     std::vector<Control> controls_;
     std::vector<FaderZone> fader_zones_;
+    std::vector<PanZone> pan_zones_;
     std::vector<DragHeaderZone> drag_zones_;
     std::vector<Rect> pane_rects_;
     std::vector<SplitterZone> splitters_;
@@ -296,7 +337,11 @@ private:
     GridLayout grid_layout_ = GridLayout::One;
     float col_split_ = 0.58f;
     float row_split_ = 0.52f;
+    float master_w_ = 296.0f;
+    float bridge_h_ = 78.0f;
     std::array<float, 4> pane_scroll_{ 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<float, 4> pane_scroll_target_{ 0.0f, 0.0f, 0.0f, 0.0f };
+    std::array<Rect, 4> pane_scrollbar_rects_{};
     std::array<bool, 7> show_types_{ true, true, true, true, true, true, false }; /* Ch, Stem, DCA, VCA, Aux, Ret, N-1 */
     bool panel_master_dock_ = true;
     bool panel_dock_dsp_ = false;
@@ -323,6 +368,8 @@ private:
     uint32_t active_mm_count_ = 2u;
 
     std::array<float, kMaxTracks> ch_base_fader_{};
+    std::array<bool, kMaxTracks> ch_stereo_{};
+    std::array<float, kMaxTracks> ch_pan_{};        /* -1.0 (L) .. 0.0 (C) .. +1.0 (R) */
     std::array<int8_t, kMaxTracks> ch_vca_group_{}; /* -1 = none, 0..7 = VCA 1..8 */
     std::array<int8_t, kMaxTracks> ch_mg_group_{};  /* -1 = none, 0..3 = MG 1..4 */
     std::array<bool, kMaxTracks> ch_user_mute_{};
@@ -351,6 +398,11 @@ private:
     uint32_t nle_action_clicks_  = 0u;
     Rect eq_graph_rect_{};
     Rect mixer_stage_rect_{};
+    Rect meter_bridge_rect_{};
+    Rect mixer_header_rect_{};
+    Rect master_split_rect_{};
+    Rect bridge_split_rect_{};
+    uint8_t afv_cam_ = 0u;
     dsp::ChannelDspSnapshot dsp_clip_{};
     uint64_t dsp_clip_gen_ = 0u;
 
@@ -359,16 +411,31 @@ private:
     uint32_t flash_index_ = 0u;
     int flash_ticks_ = 0;
 
-    /* Interactive drag / hover state */
+    /* Interactive drag / hover / smooth animation state */
     float hover_x_ = -1.0f, hover_y_ = -1.0f;
-    enum class DragKind : uint8_t { None = 0, Fader = 1, Splitter = 2, Strip = 3 };
+    std::string hover_id_;
+    CursorShape cursor_shape_ = CursorShape::Arrow;
+    std::unordered_map<std::string, float> anim_hover_;
+    std::unordered_map<std::string, float> anim_active_;
+    float tab_pill_x_ = 0.0f;
+    float tab_pill_w_ = 0.0f;
+    float overlay_anim_ = 0.0f;
+    enum class DragKind : uint8_t { None = 0, Fader = 1, Splitter = 2, Strip = 3, Pan = 4, MasterSplit = 5, BridgeSplit = 6, Scrollbar = 7 };
     DragKind drag_kind_ = DragKind::None;
     FaderZone drag_fader_{};
+    PanZone drag_pan_{};
+    uint8_t drag_scroll_pane_ = 0u;
+    float drag_scroll_offset_ = 0.0f;
     bool drag_split_vertical_ = true;
     StripType drag_strip_type_ = StripType::Channel;
     uint32_t drag_strip_idx_ = 0u;
     uint8_t drag_strip_src_pane_ = 0u;
     int8_t drag_hover_pane_ = -1;
+    int32_t drag_insert_slot_ = -1;
+    float drag_insert_x_ = 0.0f;
+    float drag_start_x_ = 0.0f;
+    float drag_start_y_ = 0.0f;
+    bool drag_active_ = false;
 
     /* Text input, devices, callbacks, telemetry */
     std::string focus_, peer_text_, tandem_ip_text_;
@@ -377,9 +444,14 @@ private:
     std::vector<io::DeviceInfo> devices_;
     std::function<std::string(const char *)> pick_folder_;
     std::function<bool(std::string &)> open_studio_;
+    std::function<void(View)> detach_handler_;
     uint32_t studio_opens_ = 0u;
+    uint32_t detach_clicks_ = 0u;
     std::string toast_;
     int toast_ticks_ = 0;
+    int toast_max_ticks_ = 180;
+    std::vector<UiRipple> ripples_;
+    float pulse_phase_ = 0.0f;
     uint64_t view_epoch_ = 0u;
     uint32_t close_refusals_ = 0u;
 
