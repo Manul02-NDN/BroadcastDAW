@@ -62,6 +62,7 @@ add_library(daw_engine STATIC
     src/engine/offline_bounce.cpp
     src/engine/daw_patch_matrix.cpp
     src/project/show_package.cpp
+    src/project/fairlight_importer.cpp
     src/engine/daw_engine.cpp
     src/ui/cfx_widgets.cpp
     src/ui/cfx_ui_shell.cpp

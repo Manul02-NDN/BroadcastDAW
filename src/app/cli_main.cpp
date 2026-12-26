@@ -15,6 +15,7 @@
  * Prints DAW_STAT lines every --log-ms and one DAW_SUMMARY line at the end.
  */
 #include "engine/daw_engine.hpp"
+#include "project/fairlight_importer.hpp"
 
 #include <chrono>
 #include <csignal>
@@ -72,6 +73,8 @@ int main(int argc, char **argv) {
     int tandem_lock_ms = -1, tandem_tap_clean_ch = -1;
     uint64_t low_disk_bytes = 0ull, raise_low_disk_ms = 0ull, raise_low_disk_bytes = 0ull;
     std::string tandem_ip, tandem_key_hex;
+    std::string fl_import_path, fl_out_dir, fl_cfx_dir, fl_report_path;
+    bool fl_verify_cfx = false;
     double av_dly_ms = -1.0;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
@@ -113,7 +116,34 @@ int main(int argc, char **argv) {
         else if (eq(a, "--low-disk-bytes")) low_disk_bytes = std::strtoull(next(), nullptr, 10);
         else if (eq(a, "--raise-low-disk-ms")) raise_low_disk_ms = std::strtoull(next(), nullptr, 10);
         else if (eq(a, "--raise-low-disk-bytes")) raise_low_disk_bytes = std::strtoull(next(), nullptr, 10);
+        else if (eq(a, "--import-fairlight")) fl_import_path = next();
+        else if (eq(a, "--out")) fl_out_dir = next();
+        else if (eq(a, "--cfx-dir")) fl_cfx_dir = next();
+        else if (eq(a, "--report")) fl_report_path = next();
+        else if (eq(a, "--verify-cfx")) fl_verify_cfx = true;
         else { std::fprintf(stderr, "unknown option %s\n", a); return 2; }
+    }
+    if (!fl_import_path.empty()) {
+        if (fl_out_dir.empty()) { std::fprintf(stderr, "DAW_ERROR --import-fairlight requires --out <dir.bdshow>\n"); return 2; }
+        auto parsed = daw::project::FairlightLiveImporter::parse_flm_readonly(fl_import_path);
+        if (!parsed.ok) {
+            std::fprintf(stderr, "FL_IMPORT_ERROR: %s\n", parsed.error.c_str());
+            return 1;
+        }
+        Engine fl_eng;
+        daw::project::FairlightImportResult res{};
+        if (!daw::project::FairlightLiveImporter::apply_and_save_bdshow(parsed, fl_eng, fl_out_dir, fl_cfx_dir, fl_verify_cfx, res)) {
+            std::fprintf(stderr, "FL_SAVE_ERROR: %s\n", res.error.c_str());
+            return 1;
+        }
+        if (!fl_report_path.empty()) {
+            (void)daw::project::FairlightLiveImporter::write_markdown_report(res, fl_report_path);
+        }
+        std::printf("FL_IMPORT_OK show=\"%s\" channels=%u buses=%u vcas=%u sends=%u plugins=%u cfx_verified=%u nan_inf=%u sha256=%s\n",
+                    res.show_name.c_str(), res.tracks_imported, res.buses_imported, res.vcas_imported,
+                    res.sends_imported, res.plugins_imported, res.cfx_verified_ok, res.cfx_nan_inf_count,
+                    res.manifest_sha256.c_str());
+        return (res.cfx_nan_inf_count == 0u) ? 0 : 1;
     }
     (void)direction;
     std::signal(SIGINT, on_sig);
