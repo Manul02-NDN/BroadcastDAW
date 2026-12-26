@@ -427,9 +427,6 @@ private:
 
     /* v6.1.0 Phase A: CTRP1 (:50216) Server Transport Lock & .mid Setlist Sync */
     bool     ctrp_transport_lock_ = false;
-    bool     midi_marker_auto_recall_ = true;
-    uint16_t ctrp_marker_idx_ = 0u;
-    uint32_t ctrp_bpm_x100_ = 12000u;
 
     /* 60 FPS meters + peak hold */
     float meters_[kMaxTracks] = {};

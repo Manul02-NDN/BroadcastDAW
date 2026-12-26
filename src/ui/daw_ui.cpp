@@ -2127,6 +2127,7 @@ void DawUi::draw(Canvas &c) {
     case View::Automix:   draw_automix_view(c, body, false); break;
     case View::Mastering: draw_mastering_view(c, body, false); break;
     case View::System:    draw_system_view(c, body, false); break;
+    case View::Arrange:   break;
     }
 
     /* Draw non-overlay controls */
