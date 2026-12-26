@@ -106,7 +106,6 @@ daw::dsp::LoudnessSnapshot normalize_stereo_lufs_tp(std::vector<float> &l, std::
 
 void put_u16(std::ofstream &f, uint16_t v) { f.write(reinterpret_cast<const char *>(&v), 2); }
 void put_u32(std::ofstream &f, uint32_t v) { f.write(reinterpret_cast<const char *>(&v), 4); }
-void put_u64(std::ofstream &f, uint64_t v) { f.write(reinterpret_cast<const char *>(&v), 8); }
 
 } /* namespace */
 

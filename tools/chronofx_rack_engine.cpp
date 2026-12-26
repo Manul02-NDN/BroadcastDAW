@@ -825,7 +825,6 @@ void ChronoFxRackUi::pointer_move(float x, float y, bool dragging, bool shift) {
 }
 
 void ChronoFxRackUi::pointer_up(float x, float y) {
-    dragging_slot_ = -1;
     plugin_win_.pointer_up(x - plugin_win_.bounds.x, y - plugin_win_.bounds.y);
 }
 

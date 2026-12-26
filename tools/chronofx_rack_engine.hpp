@@ -270,7 +270,6 @@ private:
     bool lang_ua_      = true;
     float ui_scale_    = 1.0f;
     bool fullscreen_   = false;
-    int dragging_slot_ = -1;
 };
 
 } /* namespace daw::rack */
