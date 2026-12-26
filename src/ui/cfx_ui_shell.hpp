@@ -7,6 +7,7 @@
 #define CFX_UI_SHELL_HPP
 
 #include "cfx/cfx_host.hpp"
+#include "cfx/cfx_tandem_net.h"
 #include "ui/cfx_widgets.hpp"
 
 #include <array>
@@ -126,6 +127,9 @@ struct CfxStudioWindow {
     int   ab_slot      = 0; /* 0=A, 1=B, 2=C, 3=D */
     float ab_morph     = 0.0f;
     int   quality_prof = 0; /* 0=Stage 0-smp, 1=Natural, 2=Mastering HQ */
+    int   placement_mode = CFX_PLACE_LOCAL_PC; /* 0=Local PC, 1=Stage Server 0-smp, 2=Split-Tandem */
+    bool  remote_stage_connected = false;
+    uint32_t distributed_pdc_samples = 0u;
     int   ch_mode      = 0; /* 0=Stereo, 1=M-S, 2=L-R, 3=5.1, 4=7.1.4, 5=AmbiX */
     int   sidechain_ch = 0; /* 0=None, 1..16 named mixer channels */
     bool  eq_before_dyn = true; /* Draggable EQ <-> DYN order for Console Strips */
@@ -303,6 +307,8 @@ struct CfxStudioWindow {
     void open_plugin(const std::string &name, daw::cfx::CfxShellInstance *inst = nullptr);
     void layout(float w, float h);
     void update_telemetry(float dt_sec, const CfxCrossTrackBus *bus = nullptr) noexcept;
+    void apply_remote_telemetry(const ::cfx::tandem::CfxtTelemetryPayload &tp) noexcept;
+    void set_placement_mode(CfxDspPlacement m) noexcept;
     void draw(Canvas &c);
 
     /* Zero-allocation on-screen MIDI helpers for #46..#50 */

@@ -330,7 +330,7 @@ void CfxStudioWindow::layout(float w, float h) {
     push_r1("cfx.hdr.prev", "<", 22.0f, Kind::Button,
             [this] { if (!presets.empty()) { preset_idx = (preset_idx + static_cast<int>(presets.size()) - 1) % static_cast<int>(presets.size()); } layout(bounds.w, bounds.h); });
     const std::string pname = presets.empty() ? "Init" : presets[static_cast<size_t>(preset_idx) % presets.size()];
-    push_r1("cfx.hdr.preset", pname, 118.0f, Kind::Field,
+    push_r1("cfx.hdr.preset", pname, 96.0f, Kind::Field,
             [this] { if (!presets.empty()) { preset_idx = (preset_idx + 1) % static_cast<int>(presets.size()); } layout(bounds.w, bounds.h); });
     push_r1("cfx.hdr.next", ">", 22.0f, Kind::Button,
             [this] { if (!presets.empty()) { preset_idx = (preset_idx + 1) % static_cast<int>(presets.size()); } layout(bounds.w, bounds.h); });
@@ -341,8 +341,8 @@ void CfxStudioWindow::layout(float w, float h) {
         push_r1(std::string("cfx.hdr.ab.") + kAb[s], kAb[s], 22.0f, Kind::Segment,
                 [this, s] { recall_ab(s); layout(bounds.w, bounds.h); }, [this, s] { return ab_slot == s; }, th.blue);
     }
-    morph_rect = { x, y1, 64.0f, h1 };
-    push_r1("cfx.hdr.morph", fmt_f("M %.0f%%", ab_morph * 100.0f), 64.0f, Kind::Chip,
+    morph_rect = { x, y1, 54.0f, h1 };
+    push_r1("cfx.hdr.morph", fmt_f("M %.0f%%", ab_morph * 100.0f), 54.0f, Kind::Chip,
             [this] { apply_morph(ab_morph >= 0.99f ? 0.0f : std::min(1.0f, ab_morph + 0.25f)); layout(bounds.w, bounds.h); });
 
     /* Undo / Redo */
@@ -356,6 +356,17 @@ void CfxStudioWindow::layout(float w, float h) {
             [this] { pinned = !pinned; layout(bounds.w, bounds.h); }, [this] { return pinned; }, th.cyan);
     push_r1("cfx.hdr.full", fullscreen ? "1:1" : "Full", 38.0f, Kind::Toggle,
             [this] { fullscreen = !fullscreen; layout(bounds.w, bounds.h); }, [this] { return fullscreen; }, th.purple);
+
+    /* Phase A: 3-Way DSP Placement Selector (Local PC / Stage Server 0-smp / Split-Tandem) */
+    const char *pl_lbl = (placement_mode == CFX_PLACE_LOCAL_PC) ? "Local PC"
+                       : ((placement_mode == CFX_PLACE_STAGE_SERVER_0SMP) ? "Stage 0" : "Split-HQ");
+    const float pl_w = std::min(88.0f, std::max(58.0f, bounds.x + bounds.w - pad - x));
+    push_r1("cfx.hdr.placement", pl_lbl, pl_w, Kind::Segment,
+            [this] {
+                set_placement_mode(static_cast<CfxDspPlacement>((placement_mode + 1) % 3));
+                layout(bounds.w, bounds.h);
+            }, [this] { return placement_mode != CFX_PLACE_LOCAL_PC; },
+            placement_mode == CFX_PLACE_SPLIT_TANDEM ? th.purple : th.cyan);
 
     /* ===================== Row 2 Studio Strip (y = 38..60) ===================== */
     x = bounds.x + pad;
@@ -1900,6 +1911,36 @@ bool CfxStudioWindow::save_preset_file(const std::string &path) const {
         out << "p" << i << "=" << knobs[i].value << "\n";
     }
     return true;
+}
+
+void CfxStudioWindow::set_placement_mode(CfxDspPlacement m) noexcept {
+    placement_mode = static_cast<int>(m);
+    if (m == CFX_PLACE_STAGE_SERVER_0SMP) {
+        quality_prof = CFX_QUALITY_STAGE_TRACKING_0SMP;
+        distributed_pdc_samples = 0u;
+    } else if (m == CFX_PLACE_SPLIT_TANDEM) {
+        quality_prof = CFX_QUALITY_MASTERING_HQ;
+        distributed_pdc_samples = instance ? instance->current_latency_samples() : 64u;
+    } else {
+        distributed_pdc_samples = instance ? instance->current_latency_samples() : 0u;
+    }
+    if (instance) instance->set_quality_profile(static_cast<CfxQualityProfile>(quality_prof));
+}
+
+void CfxStudioWindow::apply_remote_telemetry(const ::cfx::tandem::CfxtTelemetryPayload &tp) noexcept {
+    remote_stage_connected = true;
+    telem.cpu_us = static_cast<float>(tp.cpu_ns) * 0.001f;
+    telem.watchdog_ok = (tp.watchdog_ok != 0u);
+    const float gr_norm = std::clamp(static_cast<float>(tp.gr_db_x10) * 0.005f, 0.0f, 1.0f);
+    for (int i = 0; i < 95; ++i) telem.gr_history[i] = telem.gr_history[i + 1];
+    telem.gr_history[95] = gr_norm;
+    for (int b = 0; b < 32; ++b) {
+        const float v = std::clamp((static_cast<float>(tp.rta_db[b]) + 120.0f) / 120.0f, 0.0f, 1.0f);
+        telem.rta_post[b * 2]     = v;
+        telem.rta_post[b * 2 + 1] = v;
+    }
+    const float rms_n = std::clamp((static_cast<float>(tp.out_rms_db_x10) * 0.1f + 60.0f) / 60.0f, 0.0f, 1.0f);
+    telem.out_rms[0] = telem.out_rms[1] = rms_n;
 }
 
 bool CfxStudioWindow::load_preset_file(const std::string &path) {

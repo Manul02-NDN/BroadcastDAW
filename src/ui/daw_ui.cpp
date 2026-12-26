@@ -687,6 +687,21 @@ void DawUi::build_topbar() {
         add("cue.clear", "● CUE", Kind::Toggle, { rx, 12.0f, 72.0f, 30.0f },
             [this] { e_.clear_cue(); st_ = e_.status(); build(); },
             [this] { return st_.cue_active; }, P.amber, 8.0f);
+        rx -= 6.0f;
+    }
+
+    /* Phase A: Server Transport Lock (CTRP1 :50216) HUD Toggle */
+    const float ctrp_w = compact ? 64.0f : 78.0f;
+    if (rx - ctrp_w > nav_end + 4.0f) {
+        rx -= ctrp_w;
+        add("hud.ctrp.lock", ctrp_transport_lock_ ? "CTRP1 ON" : "CTRP1", Kind::Toggle, { rx, 12.0f, ctrp_w, 30.0f },
+            [this] {
+                ctrp_transport_lock_ = !ctrp_transport_lock_;
+                ++view_epoch_;
+                say(ctrp_transport_lock_ ? "CTRP1 (:50216) Server Transport Lock ON" : "CTRP1 Server Transport Lock OFF");
+                build();
+            },
+            [this] { return ctrp_transport_lock_; }, P.purple, 8.0f);
     }
 }
 
@@ -3321,6 +3336,7 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(cfx_catalog_idx_);
     put_u32(cfx_irc_mode_);
     put_u32(static_cast<uint32_t>(cfx_windows_.size()));
+    put_b(ctrp_transport_lock_);
     if (with_epochs) {
         put_u64(view_epoch_);
         put_u64(e_.control_epoch());
