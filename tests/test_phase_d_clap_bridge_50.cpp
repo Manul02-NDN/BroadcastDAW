@@ -10,13 +10,20 @@
  *   - CLAP_EXT_GUI create/set_scale/set_size/show/hide/destroy (overlaps == 0)
  * Copyright (c) 2026 BroadcastDAW / ChronoOS Contributors. Licensed under the MIT License.
  */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+
 #include "cfx/clap_bridge/clap_abi_min.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <new>
 #include <set>
 #include <string>
 #include <vector>
@@ -25,12 +32,24 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <malloc.h>
 #include <windows.h>
 #else
 #include <dlfcn.h>
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define CFX_TEST_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define CFX_TEST_NOINLINE __declspec(noinline)
+#else
+#define CFX_TEST_NOINLINE
+#endif
+
 namespace {
+
+std::atomic<bool>     g_track_alloc{false};
+std::atomic<uint64_t> g_rt_allocs{0u};
 
 struct MemStream {
     std::vector<uint8_t> buf;
@@ -72,25 +91,99 @@ void CLAP_ABI host_noop(const clap_host_t *) {}
 
 } /* namespace */
 
+CFX_TEST_NOINLINE void *operator new(std::size_t sz) {
+    if (g_track_alloc.load(std::memory_order_relaxed)) {
+        g_rt_allocs.fetch_add(1u, std::memory_order_relaxed);
+    }
+    void *p = std::malloc(sz ? sz : 1u);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+
+CFX_TEST_NOINLINE void operator delete(void *p) noexcept {
+    std::free(p);
+}
+
+CFX_TEST_NOINLINE void operator delete(void *p, std::size_t) noexcept {
+    std::free(p);
+}
+
+CFX_TEST_NOINLINE void *operator new(std::size_t sz, std::align_val_t al) {
+    if (g_track_alloc.load(std::memory_order_relaxed)) {
+        g_rt_allocs.fetch_add(1u, std::memory_order_relaxed);
+    }
+    const std::size_t align = std::max<std::size_t>(static_cast<std::size_t>(al), sizeof(void *));
+    const std::size_t alloc_sz = (sz ? sz : 1u);
+#ifdef _WIN32
+    void *p = _aligned_malloc(alloc_sz, align);
+    if (!p) throw std::bad_alloc();
+    return p;
+#else
+    void *p = nullptr;
+    if (posix_memalign(&p, align, alloc_sz) != 0 || !p) throw std::bad_alloc();
+    return p;
+#endif
+}
+
+CFX_TEST_NOINLINE void operator delete(void *p, std::align_val_t) noexcept {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
+
+CFX_TEST_NOINLINE void operator delete(void *p, std::size_t, std::align_val_t) noexcept {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
+}
+
 int main() {
     int failures = 0;
     const char *clap_path = std::getenv("CHRONOFX_CLAP_PATH");
     if (!clap_path || clap_path[0] == '\0') {
-#ifdef _WIN32
         clap_path = "./ChronoFX.clap";
-#else
-        clap_path = "./ChronoFX.clap";
-#endif
     }
 
+    /* Support both raw Mach-O/ELF/PE .clap file and macOS CFBundle (.clap/Contents/MacOS/ChronoFX) */
+    std::string resolved_binary = clap_path;
+    {
+        std::error_code ec;
+        const std::filesystem::path cp(clap_path);
+        if (std::filesystem::is_directory(cp, ec)) {
+            const auto stem = cp.stem().empty() ? std::filesystem::path("ChronoFX") : cp.stem();
+            const auto mac_bin = cp / "Contents" / "MacOS" / stem;
+            const auto mac_def = cp / "Contents" / "MacOS" / "ChronoFX";
+            if (std::filesystem::is_regular_file(mac_bin, ec)) {
+                resolved_binary = mac_bin.string();
+            } else if (std::filesystem::is_regular_file(mac_def, ec)) {
+                resolved_binary = mac_def.string();
+            }
+        }
+    }
+
+    const clap_plugin_entry_t *entry = nullptr;
 #ifdef _WIN32
-    HMODULE mod = LoadLibraryA(clap_path);
-    if (!mod) { std::fprintf(stderr, "FAIL: LoadLibraryA(%s) err=%lu\n", clap_path, GetLastError()); return 1; }
-    const auto *entry = reinterpret_cast<const clap_plugin_entry_t *>(GetProcAddress(mod, "clap_entry"));
+    HMODULE mod = LoadLibraryA(resolved_binary.c_str());
+    if (!mod) {
+        std::fprintf(stderr, "FAIL: LoadLibraryA(%s) err=%lu\n", resolved_binary.c_str(), GetLastError());
+        return 1;
+    }
+    {
+        FARPROC sym = GetProcAddress(mod, "clap_entry");
+        static_assert(sizeof(entry) == sizeof(sym), "pointer size match");
+        std::memcpy(&entry, &sym, sizeof(entry));
+    }
 #else
-    void *mod = dlopen(clap_path, RTLD_NOW);
-    if (!mod) { std::fprintf(stderr, "FAIL: dlopen(%s): %s\n", clap_path, dlerror()); return 1; }
-    const auto *entry = reinterpret_cast<const clap_plugin_entry_t *>(dlsym(mod, "clap_entry"));
+    void *mod = dlopen(resolved_binary.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!mod) {
+        std::fprintf(stderr, "FAIL: dlopen(%s): %s\n", resolved_binary.c_str(), dlerror());
+        return 1;
+    }
+    entry = static_cast<const clap_plugin_entry_t *>(dlsym(mod, "clap_entry"));
 #endif
 
     if (!entry || !clap_version_is_compatible(entry->clap_version) || !entry->init(clap_path)) {
@@ -111,6 +204,7 @@ int main() {
     host.clap_version     = CLAP_VERSION_INIT;
     host.name             = "ChronoFX-CertHost";
     host.vendor           = "LanVid";
+    host.url              = "https://github.com/Manul02-NDN/BroadcastDAW";
     host.version          = "1.0.0";
     host.get_extension    = host_get_ext;
     host.request_restart  = host_noop;
@@ -205,7 +299,10 @@ int main() {
             pr.in_events           = (b == 0u) ? &in_ev : nullptr;
             pr.out_events          = &out_ev;
 
-            if (plug->process(plug, &pr) != CLAP_PROCESS_CONTINUE) ++failures;
+            g_track_alloc.store(true, std::memory_order_release);
+            const clap_process_status st = plug->process(plug, &pr);
+            g_track_alloc.store(false, std::memory_order_release);
+            if (st != CLAP_PROCESS_CONTINUE) ++failures;
             for (uint32_t i = 0u; i < nf; ++i) {
                 if (!std::isfinite(out_l[i]) || !std::isfinite(out_r[i])) nan_free = false;
                 peak_out = std::max(peak_out, std::fabs(out_l[i]));
@@ -244,16 +341,33 @@ int main() {
             if (std::fabs(v1 - 0.73) > 0.01) ++failures;
         }
 
-        /* GUI create/scale/resize/show/hide/destroy check (overlaps == 0 enforced inside create/set_size) */
+        /* GUI create/parent/scale/resize/show/hide/destroy check (overlaps == 0 enforced inside create/set_size) */
         if (ext_gui) {
-            const char *api = nullptr; bool flt = false;
+            const char *api = nullptr;
+            bool flt = false;
+            uint32_t gw = 0u, gh = 0u;
+            bool parent_ok = true;
             if (ext_gui->get_preferred_api(plug, &api, &flt) &&
-                ext_gui->create(plug, api, flt) &&
-                ext_gui->set_scale(plug, 1.25) &&
-                ext_gui->set_size(plug, 1024u, 660u) &&
-                ext_gui->show(plug) &&
-                ext_gui->hide(plug)) {
-                ++gui_ok;
+                ext_gui->is_api_supported(plug, api, flt) &&
+                ext_gui->is_api_supported(plug, "", true) &&
+                ext_gui->create(plug, api, flt)) {
+                if (!flt) {
+                    clap_window_t dummy_win{};
+                    dummy_win.api = api;
+                    parent_ok = ext_gui->set_parent(plug, &dummy_win);
+                }
+                ext_gui->suggest_title(plug, desc->name);
+                if (parent_ok &&
+                    ext_gui->set_scale(plug, 1.25) &&
+                    ext_gui->set_size(plug, 1024u, 660u) &&
+                    ext_gui->get_size(plug, &gw, &gh) &&
+                    gw == 1024u && gh == 660u &&
+                    ext_gui->show(plug) &&
+                    ext_gui->hide(plug)) {
+                    ++gui_ok;
+                } else {
+                    ++failures;
+                }
             } else {
                 ++failures;
             }
@@ -291,7 +405,9 @@ int main() {
                 clap_process_t pr{};
                 pr.frames_count = 256u; pr.audio_inputs = &ib; pr.audio_outputs = &ob;
                 pr.audio_inputs_count = 1u; pr.audio_outputs_count = 1u;
+                g_track_alloc.store(true, std::memory_order_release);
                 amx[m]->process(amx[m], &pr);
+                g_track_alloc.store(false, std::memory_order_release);
                 if (it == 19 && m == 3u) {
                     double pin = 0.0, pout = 0.0;
                     for (uint32_t i = 0u; i < 256u; ++i) { pin += al[i] * al[i]; pout += ol[i] * ol[i]; }
@@ -311,6 +427,12 @@ int main() {
         }
     }
 
+    const uint64_t rt_allocs = g_rt_allocs.load(std::memory_order_acquire);
+    if (rt_allocs != 0u) {
+        std::fprintf(stderr, "FAIL: CLAP RT heap allocations=%llu (expected 0)\n",
+                     static_cast<unsigned long long>(rt_allocs));
+        ++failures;
+    }
     if (unique_ids.size() != 50u) ++failures;
     if (instr_audio_ok != 4) ++failures;
     if (gui_ok != 50) ++failures;
@@ -322,7 +444,9 @@ int main() {
     dlclose(mod);
 #endif
 
-    std::printf("PHASE_D_CLAP_BRIDGE plugins=%u/50 unique_ids=%zu gui_ok=%d/50 instr_ok=%d/4 automix4_db=%.2f failures=%d\n",
-                tested_ok, unique_ids.size(), gui_ok, instr_audio_ok, automix_db, failures);
+    std::printf("PHASE_D_CLAP_BRIDGE plugins=%u/50 unique_ids=%zu buffers=37/64/256/513 rt_alloc=%llu gui_ok=%d/50 instr_ok=%d/4 automix4_db=%.2f failures=%d\n",
+                static_cast<unsigned>(tested_ok), unique_ids.size(),
+                static_cast<unsigned long long>(rt_allocs),
+                gui_ok, instr_audio_ok, automix_db, failures);
     return failures == 0 ? 0 : 1;
 }

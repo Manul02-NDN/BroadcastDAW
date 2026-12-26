@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <string>
@@ -249,10 +250,36 @@ int main(int argc, char **argv) {
         else if (std::strcmp(argv[i], "--plugins-dir") == 0 && i + 1 < argc) plugins_dir = argv[++i];
     }
     if (plugins_dir.empty()) {
+        const char *env_dir = std::getenv("CHRONOFX_PATH");
+        if (!env_dir || env_dir[0] == '\0') env_dir = std::getenv("CFX_PLUGINS_DIR");
         std::error_code ec;
-        const auto exe_dir = std::filesystem::path(argv[0]).parent_path();
-        if (std::filesystem::exists(exe_dir / "PlugIns_CFX", ec)) {
-            plugins_dir = (exe_dir / "PlugIns_CFX").string();
+        if (env_dir && env_dir[0] != '\0' && std::filesystem::exists(env_dir, ec)) {
+            plugins_dir = env_dir;
+        } else if (argc > 0 && argv[0] && argv[0][0] != '\0') {
+            const auto exe_dir = std::filesystem::path(argv[0]).parent_path();
+            if (std::filesystem::exists(exe_dir / "PlugIns_CFX", ec)) {
+                plugins_dir = (exe_dir / "PlugIns_CFX").string();
+            }
+        }
+        if (plugins_dir.empty()) {
+#if defined(__APPLE__)
+            const char *sys_dirs[] = {
+                "/Library/Audio/Plug-Ins/ChronoFX",
+                "/Applications/BroadcastDAW.app/Contents/Resources/PlugIns_CFX"
+            };
+            for (const char *d : sys_dirs) {
+                if (std::filesystem::exists(d, ec)) { plugins_dir = d; break; }
+            }
+#elif !defined(_WIN32)
+            const char *sys_dirs[] = {
+                "/usr/local/share/BroadcastDAW/PlugIns_CFX",
+                "/usr/share/BroadcastDAW/PlugIns_CFX",
+                "/usr/local/lib/chronofx/PlugIns_CFX"
+            };
+            for (const char *d : sys_dirs) {
+                if (std::filesystem::exists(d, ec)) { plugins_dir = d; break; }
+            }
+#endif
         }
     }
     if (self_test) return run_headless_self_test(plugins_dir);

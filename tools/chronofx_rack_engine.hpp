@@ -60,7 +60,7 @@ struct RackRigScene {
     bool         safety_guard_on    = true;
     std::array<std::string, kRackNumSlots> slot_plugins{};
     std::array<bool, kRackNumSlots>        slot_bypass{};
-    std::array<float, kRackNumSlots>       slot_mix{ 1, 1, 1, 1, 1, 1, 1, 1 };
+    std::array<float, kRackNumSlots>       slot_mix{{ 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f }};
 };
 
 /* Preallocated 60-second stereo RAM Riff-Looper (strictly rt_alloc == 0) */

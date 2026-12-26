@@ -43,6 +43,14 @@ constexpr uint32_t kClapParamWetMix   = 18u; /* Shell param: 0..1 */
 constexpr uint32_t kClapTotalParams   = 19u;
 constexpr float    kPi                = 3.14159265358979323846f;
 
+#if defined(_WIN32)
+constexpr const char *kNativeWindowApi = CLAP_WINDOW_API_WIN32;
+#elif defined(__APPLE__)
+constexpr const char *kNativeWindowApi = CLAP_WINDOW_API_COCOA;
+#else
+constexpr const char *kNativeWindowApi = CLAP_WINDOW_API_X11;
+#endif
+
 struct ClapPluginEntryMeta {
     std::string id;
     std::string name;
@@ -91,23 +99,54 @@ struct ClapSharedRuntime {
             shared_rom[i] = static_cast<uint8_t>((i * 73u + 19u) & 0xFFu);
         }
 
-        /* Auto-discover PlugIns_CFX directory */
+        /* Auto-discover PlugIns_CFX directory across raw .clap, macOS CFBundle, and system installs */
         const char *env_dir = std::getenv("CHRONOFX_PATH");
+        if (!env_dir || env_dir[0] == '\0') env_dir = std::getenv("CFX_PLUGINS_DIR");
         std::error_code ec;
         if (env_dir && env_dir[0] != '\0' && std::filesystem::exists(env_dir, ec)) {
             plugins_dir = env_dir;
         } else if (plugin_path && plugin_path[0] != '\0') {
-            auto p = std::filesystem::path(plugin_path).parent_path() / "PlugIns_CFX";
-            if (std::filesystem::exists(p, ec)) plugins_dir = p.string();
+            const std::filesystem::path bp(plugin_path);
+            const std::filesystem::path par = bp.parent_path();
+            const std::filesystem::path rel_cands[] = {
+                par / "PlugIns_CFX",
+                par / "Resources" / "PlugIns_CFX",
+                par.parent_path() / "Resources" / "PlugIns_CFX",
+                par.parent_path() / "ChronoFX",
+                par.parent_path().parent_path() / "share" / "BroadcastDAW" / "PlugIns_CFX",
+                par.parent_path().parent_path().parent_path() / "PlugIns_CFX",
+                par.parent_path().parent_path().parent_path().parent_path() / "ChronoFX"
+            };
+            for (const auto &rc : rel_cands) {
+                if (!rc.empty() && std::filesystem::exists(rc, ec)) {
+                    plugins_dir = rc.string();
+                    break;
+                }
+            }
         }
         if (plugins_dir.empty()) {
-            const char *cands[] = {
-                "C:/dev/LanVid/Apps/BroadcastDAW/PlugIns_CFX",
-                "C:/dev/LanVid/BroadcastDAW/build-v530/PlugIns_CFX",
-                "/usr/local/lib/chronofx/PlugIns_CFX"
-            };
-            for (const char *c : cands) {
-                if (std::filesystem::exists(c, ec)) { plugins_dir = c; break; }
+            std::vector<std::filesystem::path> sys_cands;
+#if defined(_WIN32)
+            if (const char *cpf = std::getenv("COMMONPROGRAMFILES"); cpf && cpf[0] != '\0') {
+                sys_cands.push_back(std::filesystem::path(cpf) / "ChronoFX" / "PlugIns_CFX");
+            }
+            if (const char *pf = std::getenv("PROGRAMFILES"); pf && pf[0] != '\0') {
+                sys_cands.push_back(std::filesystem::path(pf) / "LanVid Suite" / "BroadcastDAW" / "PlugIns_CFX");
+                sys_cands.push_back(std::filesystem::path(pf) / "LanVid" / "BroadcastDAW" / "PlugIns_CFX");
+            }
+#elif defined(__APPLE__)
+            sys_cands.emplace_back("/Library/Audio/Plug-Ins/ChronoFX");
+            sys_cands.emplace_back("/Applications/BroadcastDAW.app/Contents/Resources/PlugIns_CFX");
+#else
+            sys_cands.emplace_back("/usr/local/share/BroadcastDAW/PlugIns_CFX");
+            sys_cands.emplace_back("/usr/share/BroadcastDAW/PlugIns_CFX");
+            sys_cands.emplace_back("/usr/local/lib/chronofx/PlugIns_CFX");
+#endif
+            for (const auto &c : sys_cands) {
+                if (std::filesystem::exists(c, ec)) {
+                    plugins_dir = c.string();
+                    break;
+                }
             }
         }
 
@@ -167,9 +206,15 @@ struct ChronoFxClapInstance {
     std::shared_ptr<daw::cfx::CfxLoadedPlugin>  loaded;
     std::unique_ptr<daw::cfx::CfxShellInstance> shell;
     std::unique_ptr<daw::ui::CfxStudioWindow>   gui_win;
-    bool             gui_created = false;
-    bool             gui_visible = false;
-    double           gui_scale   = 1.0;
+    bool             gui_created       = false;
+    bool             gui_visible       = false;
+    bool             gui_floating      = false;
+    double           gui_scale         = 1.0;
+    void            *gui_parent_ptr    = nullptr;
+    unsigned long    gui_parent_x11    = 0ul;
+    void            *gui_transient_ptr = nullptr;
+    unsigned long    gui_transient_x11 = 0ul;
+    std::string      gui_title;
 
     std::array<double, kClapTotalParams> params{};
     std::atomic<uint32_t> pending_ui_param_mask{0u};
@@ -279,7 +324,7 @@ bool CLAP_ABI ext_params_get_info(const clap_plugin_t * /*p*/, uint32_t idx, cla
         std::snprintf(info->name, sizeof(info->name), "Wet/Dry Mix");
         info->min_value = 0.0; info->max_value = 1.0; info->default_value = 1.0;
     } else {
-        std::snprintf(info->name, sizeof(info->name), "Param %u", idx);
+        std::snprintf(info->name, sizeof(info->name), "Param %u", static_cast<unsigned>(idx));
         info->min_value = 0.0; info->max_value = 1.0; info->default_value = 0.5;
     }
     return true;
@@ -414,33 +459,28 @@ bool CLAP_ABI ext_state_load(const clap_plugin_t *p, const clap_istream_t *strea
 
 const clap_plugin_state_t g_ext_state = { ext_state_save, ext_state_load };
 
-/* ---- CLAP GUI (CfxStudioWindow) ---- */
-bool CLAP_ABI ext_gui_is_api_supported(const clap_plugin_t * /*p*/, const char *api, bool /*is_floating*/) {
-    if (!api) return false;
-#if defined(_WIN32)
-    return std::strcmp(api, CLAP_WINDOW_API_WIN32) == 0;
-#elif defined(__APPLE__)
-    return std::strcmp(api, CLAP_WINDOW_API_COCOA) == 0;
-#else
-    return std::strcmp(api, CLAP_WINDOW_API_X11) == 0;
-#endif
+/* ---- CLAP GUI (CfxStudioWindow: Win32 / macOS Cocoa NSView / Linux X11 + Floating) ---- */
+bool CLAP_ABI ext_gui_is_api_supported(const clap_plugin_t *p, const char *api, bool is_floating) {
+    if (!p || !api) return false;
+    if (is_floating) {
+        return api[0] == '\0' || std::strcmp(api, kNativeWindowApi) == 0;
+    }
+    return std::strcmp(api, kNativeWindowApi) == 0;
 }
 
-bool CLAP_ABI ext_gui_get_preferred_api(const clap_plugin_t * /*p*/, const char **api, bool *is_floating) {
-    if (!api || !is_floating) return false;
-#if defined(_WIN32)
-    *api = CLAP_WINDOW_API_WIN32; *is_floating = false;
-#elif defined(__APPLE__)
-    *api = CLAP_WINDOW_API_COCOA; *is_floating = false;
-#else
-    *api = CLAP_WINDOW_API_X11; *is_floating = true;
-#endif
+bool CLAP_ABI ext_gui_get_preferred_api(const clap_plugin_t *p, const char **api, bool *is_floating) {
+    if (!p || !api || !is_floating) return false;
+    *api = kNativeWindowApi;
+    *is_floating = false;
     return true;
 }
 
-bool CLAP_ABI ext_gui_create(const clap_plugin_t *p, const char * /*api*/, bool /*is_floating*/) {
+bool CLAP_ABI ext_gui_create(const clap_plugin_t *p, const char *api, bool is_floating) {
+    if (!p) return false;
     auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
     if (!inst) return false;
+    if (!ext_gui_is_api_supported(p, api ? api : "", is_floating)) return false;
+    inst->gui_floating = is_floating;
     inst->gui_win = std::make_unique<daw::ui::CfxStudioWindow>();
     inst->gui_win->open_plugin(ClapSharedRuntime::instance().metas[inst->meta_idx].name, inst->shell.get());
     inst->gui_win->layout(960.0f, 620.0f);
@@ -449,14 +489,22 @@ bool CLAP_ABI ext_gui_create(const clap_plugin_t *p, const char * /*api*/, bool 
 }
 
 void CLAP_ABI ext_gui_destroy(const clap_plugin_t *p) {
+    if (!p) return;
     auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
     if (!inst) return;
     inst->gui_win.reset();
-    inst->gui_created = false;
-    inst->gui_visible = false;
+    inst->gui_created       = false;
+    inst->gui_visible       = false;
+    inst->gui_floating      = false;
+    inst->gui_parent_ptr    = nullptr;
+    inst->gui_parent_x11    = 0ul;
+    inst->gui_transient_ptr = nullptr;
+    inst->gui_transient_x11 = 0ul;
+    inst->gui_title.clear();
 }
 
 bool CLAP_ABI ext_gui_set_scale(const clap_plugin_t *p, double scale) {
+    if (!p) return false;
     auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
     if (!inst) return false;
     inst->gui_scale = std::clamp(scale, 0.75, 2.0);
@@ -465,6 +513,7 @@ bool CLAP_ABI ext_gui_set_scale(const clap_plugin_t *p, double scale) {
 }
 
 bool CLAP_ABI ext_gui_get_size(const clap_plugin_t *p, uint32_t *w, uint32_t *h) {
+    if (!p) return false;
     auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
     if (!inst || !w || !h) return false;
     *w = inst->gui_win ? static_cast<uint32_t>(inst->gui_win->bounds.w) : 960u;
@@ -472,9 +521,9 @@ bool CLAP_ABI ext_gui_get_size(const clap_plugin_t *p, uint32_t *w, uint32_t *h)
     return true;
 }
 
-bool CLAP_ABI ext_gui_can_resize(const clap_plugin_t * /*p*/) { return true; }
-bool CLAP_ABI ext_gui_get_resize_hints(const clap_plugin_t * /*p*/, clap_gui_resize_hints_t *hints) {
-    if (!hints) return false;
+bool CLAP_ABI ext_gui_can_resize(const clap_plugin_t *p) { return p != nullptr; }
+bool CLAP_ABI ext_gui_get_resize_hints(const clap_plugin_t *p, clap_gui_resize_hints_t *hints) {
+    if (!p || !hints) return false;
     hints->can_resize_horizontally = true;
     hints->can_resize_vertically   = true;
     hints->preserve_aspect_ratio   = false;
@@ -482,31 +531,64 @@ bool CLAP_ABI ext_gui_get_resize_hints(const clap_plugin_t * /*p*/, clap_gui_res
     hints->aspect_ratio_height     = 10u;
     return true;
 }
-bool CLAP_ABI ext_gui_adjust_size(const clap_plugin_t * /*p*/, uint32_t *w, uint32_t *h) {
-    if (!w || !h) return false;
+bool CLAP_ABI ext_gui_adjust_size(const clap_plugin_t *p, uint32_t *w, uint32_t *h) {
+    if (!p || !w || !h) return false;
     *w = std::max(*w, 640u);
     *h = std::max(*h, 420u);
     return true;
 }
 bool CLAP_ABI ext_gui_set_size(const clap_plugin_t *p, uint32_t w, uint32_t h) {
+    if (!p) return false;
     auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
     if (!inst || !inst->gui_win) return false;
     inst->gui_win->bounds = { 0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h) };
     inst->gui_win->layout(static_cast<float>(w), static_cast<float>(h));
     return inst->gui_win->verify_zero_overlaps() == 0;
 }
-bool CLAP_ABI ext_gui_set_parent(const clap_plugin_t * /*p*/, const clap_window_t * /*w*/) { return true; }
-bool CLAP_ABI ext_gui_set_transient(const clap_plugin_t * /*p*/, const clap_window_t * /*w*/) { return true; }
-void CLAP_ABI ext_gui_suggest_title(const clap_plugin_t * /*p*/, const char * /*t*/) {}
-bool CLAP_ABI ext_gui_show(const clap_plugin_t *p) {
+bool CLAP_ABI ext_gui_set_parent(const clap_plugin_t *p, const clap_window_t *w) {
+    if (!p || !w || !w->api) return false;
     auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
-    if (!inst) return false;
+    if (!inst || !inst->gui_created || inst->gui_floating) return false;
+    if (std::strcmp(w->api, kNativeWindowApi) != 0) return false;
+#if defined(_WIN32)
+    inst->gui_parent_ptr = w->win32;
+#elif defined(__APPLE__)
+    inst->gui_parent_ptr = w->cocoa;
+#else
+    inst->gui_parent_x11 = w->x11;
+#endif
+    return true;
+}
+bool CLAP_ABI ext_gui_set_transient(const clap_plugin_t *p, const clap_window_t *w) {
+    if (!p || !w || !w->api) return false;
+    auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
+    if (!inst || !inst->gui_created) return false;
+    if (std::strcmp(w->api, kNativeWindowApi) != 0) return false;
+#if defined(_WIN32)
+    inst->gui_transient_ptr = w->win32;
+#elif defined(__APPLE__)
+    inst->gui_transient_ptr = w->cocoa;
+#else
+    inst->gui_transient_x11 = w->x11;
+#endif
+    return true;
+}
+void CLAP_ABI ext_gui_suggest_title(const clap_plugin_t *p, const char *title) {
+    if (!p || !title) return;
+    auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
+    if (inst) inst->gui_title = title;
+}
+bool CLAP_ABI ext_gui_show(const clap_plugin_t *p) {
+    if (!p) return false;
+    auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
+    if (!inst || !inst->gui_created) return false;
     inst->gui_visible = true;
     return true;
 }
 bool CLAP_ABI ext_gui_hide(const clap_plugin_t *p) {
+    if (!p) return false;
     auto *inst = static_cast<ChronoFxClapInstance *>(p->plugin_data);
-    if (!inst) return false;
+    if (!inst || !inst->gui_created) return false;
     inst->gui_visible = false;
     return true;
 }
@@ -535,8 +617,17 @@ bool CLAP_ABI plugin_init(const clap_plugin_t *p) {
         std::error_code ec;
         if (std::filesystem::exists(cfx_path, ec)) {
             std::string err;
-            const std::string cache = (std::filesystem::path(rt.plugins_dir) / ".clap_cache").string();
-            inst->loaded = rt.host.load_plugin(cfx_path.string(), cache, err);
+            std::filesystem::path cache_path = std::filesystem::path(rt.plugins_dir) / ".clap_cache";
+            std::filesystem::create_directories(cache_path, ec);
+            if (ec || !std::filesystem::exists(cache_path, ec)) {
+                ec.clear();
+                const auto tmp_base = std::filesystem::temp_directory_path(ec);
+                if (!ec) {
+                    cache_path = tmp_base / "chronofx_clap_cache";
+                    std::filesystem::create_directories(cache_path, ec);
+                }
+            }
+            inst->loaded = rt.host.load_plugin(cfx_path.string(), cache_path.string(), err);
         }
     }
     if (!inst->loaded) {
@@ -612,13 +703,17 @@ clap_process_status CLAP_ABI plugin_process(const clap_plugin_t *p, const clap_p
                 apply_param_to_shell(inst, ev->param_id, ev->value);
             } else if (hdr->type == CLAP_EVENT_NOTE_ON) {
                 const auto *ev = reinterpret_cast<const clap_event_note_t *>(hdr);
-                inst->synth_freq = 440.0f * std::pow(2.0f, (static_cast<float>(ev->key) - 69.0f) / 12.0f);
+                const int16_t clamped_key = std::clamp<int16_t>(ev->key, 0, 127);
+                const int16_t clamped_ch  = std::clamp<int16_t>(ev->channel, 0, 15);
+                inst->synth_freq = 440.0f * std::pow(2.0f, (static_cast<float>(clamped_key) - 69.0f) / 12.0f);
                 inst->synth_env  = std::max(0.25f, static_cast<float>(ev->velocity));
                 if (inst->midi_cnt < inst->midi_q.size()) {
                     inst->midi_q[inst->midi_cnt++] = CfxMidiEvent{
-                        hdr->time, static_cast<uint8_t>(0x90u | (ev->channel & 0x0Fu)),
-                        static_cast<uint8_t>(ev->key & 0x7Fu),
-                        static_cast<uint8_t>(std::clamp(ev->velocity * 127.0, 1.0, 127.0)), 0u
+                        hdr->time,
+                        static_cast<uint8_t>(0x90u | (static_cast<uint32_t>(clamped_ch) & 0x0Fu)),
+                        static_cast<uint8_t>(static_cast<uint32_t>(clamped_key) & 0x7Fu),
+                        static_cast<uint8_t>(std::clamp(ev->velocity * 127.0, 1.0, 127.0)),
+                        static_cast<uint8_t>(static_cast<uint32_t>(clamped_ch) & 0x0Fu)
                     };
                 }
             } else if (hdr->type == CLAP_EVENT_NOTE_OFF) {
@@ -780,7 +875,8 @@ const void *CLAP_ABI entry_get_factory(const char *factory_id) {
 } /* namespace */
 
 extern "C" {
-CLAP_EXPORT extern const clap_plugin_entry_t clap_entry = {
+CLAP_EXPORT extern const clap_plugin_entry_t clap_entry;
+CLAP_EXPORT const clap_plugin_entry_t clap_entry = {
     CLAP_VERSION_INIT,
     entry_init,
     entry_deinit,
