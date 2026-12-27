@@ -35,6 +35,7 @@
 
 #include "core/daw_core.hpp"
 #include "daw/daw_av_shm.h"
+#include "lanvid/broadcast_bus_lipsync_delay.hpp"
 #include "dsp/channel_strip.hpp"
 #include "dsp/chain_fx.hpp"
 #include "dsp/loudness_r128.hpp"
@@ -258,6 +259,9 @@ struct EngineStatus {
     double video_latency_ms = 0.0;
     double av_offset_ms = 0.0;
     bool av_auto_sync = false;
+    bool av_tally_shm_fresh = false;
+    uint8_t av_video_profile_mode = LV_PROFILE_STAGE_ULL;
+    float av_stage_iem_delay_ms = 0.0f;
     /* v4.4 ChronoOS Stagebox Tandem (CSPL2 256-ch HMAC) & Engineer Tie-Line Talkback */
     io::StageTandemSnapshot tandem;
     std::string message;
@@ -326,11 +330,15 @@ public:
     std::atomic<bool> cue_mono{false};
     std::atomic<bool> cue_dim{false};
 
-    /* Master A/V Lip-Sync Delay (0..1000 ms on PGM & Clean only; Cue & Aux/IEM stay 0 samples added delay) */
+    /* Master A/V Lip-Sync Delay (0..1000 ms manual, 0..120 ms Auto via LanVidTallyArb_v1 v3 on PGM & Clean only;
+       Cue & Aux/Stage/FOH/ChronoIEM stay strictly 0 samples added delay) */
     std::atomic<float> av_delay_ms{0.0f};
     std::atomic<bool> av_auto_sync{false};
     std::string resolved_av_shm_slot() const;
     av::ChronoAvShmBlock *av_shm_block() const { return av_shm_.block(); }
+    bool poll_tally_arb_lipsync(uint64_t now_ns = 0u) noexcept;
+    bool poll_tally_arb_lipsync_from(const LvTallyArbShm *shm, uint64_t now_ns) noexcept;
+    lanvid::audio::LipSyncStatus lipsync_status() const noexcept;
 
     /* transport */
     bool play();
@@ -459,6 +467,8 @@ private:
         void process(float *l, float *r, uint32_t n, uint32_t want_dly, bool cold_snap);
     };
     AvStereoDelay av_dly_pgm_, av_dly_clean_;
+    lanvid::audio::BroadcastBusLipSyncDelay tally_lipsync_;
+    lanvid::audio::TallyArbDelayPoller tally_poller_;
     std::atomic<uint32_t> av_eff_samples_{0u};
     std::atomic<int64_t> av_base_lat_ns_{0}, av_total_lat_ns_{0}, av_vid_lat_ns_{0};
     uint64_t av_sample_seq_ = 0u;

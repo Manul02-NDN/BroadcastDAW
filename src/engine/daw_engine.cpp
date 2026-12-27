@@ -379,6 +379,28 @@ std::string Engine::resolved_av_shm_slot() const {
     return std::string("BroadcastDAW_ChronoAV_") + c.cl_slot;
 }
 
+bool Engine::poll_tally_arb_lipsync(uint64_t now_ns) noexcept {
+    const uint64_t t_ns = (now_ns != 0u) ? now_ns : static_cast<uint64_t>(std::max<int64_t>(0, mono_ns()));
+    tally_lipsync_.set_auto_enabled(av_auto_sync.load(std::memory_order_relaxed));
+    return tally_poller_.poll(tally_lipsync_, t_ns);
+}
+
+bool Engine::poll_tally_arb_lipsync_from(const LvTallyArbShm *shm, uint64_t now_ns) noexcept {
+    tally_lipsync_.set_auto_enabled(av_auto_sync.load(std::memory_order_relaxed));
+    return tally_lipsync_.poll_tally_arb_shm(shm, now_ns);
+}
+
+lanvid::audio::LipSyncStatus Engine::lipsync_status() const noexcept {
+    lanvid::audio::LipSyncStatus s = tally_lipsync_.status();
+    s.auto_enabled = av_auto_sync.load(std::memory_order_relaxed);
+    s.effective_delay_samples = av_eff_samples_.load(std::memory_order_relaxed);
+    s.effective_delay_ms = rt_rate_ != 0u
+        ? (1000.0f * static_cast<float>(s.effective_delay_samples) / static_cast<float>(rt_rate_))
+        : av_delay_ms.load(std::memory_order_relaxed);
+    s.stage_iem_delay_ms = 0.0f;
+    return s;
+}
+
 void Engine::AvStereoDelay::init(uint32_t cap_pow2, uint32_t xfade_len) {
     mask = cap_pow2 - 1u;
     wp = 0u;
@@ -626,6 +648,7 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
     const uint32_t xfl = c.sample_rate >= 96000u ? 480u : 240u;
     av_dly_pgm_.init(131072u, xfl);
     av_dly_clean_.init(131072u, xfl);
+    tally_lipsync_.prepare_f32(c.sample_rate, 2u, 10u);
     av_eff_samples_.store(0u, std::memory_order_relaxed);
     av_base_lat_ns_.store(0, std::memory_order_relaxed);
     av_total_lat_ns_.store(0, std::memory_order_relaxed);
@@ -732,6 +755,7 @@ void Engine::stop() {
         av_shm_.block()->producer_pid.store(0u, std::memory_order_release);
         av_shm_.close();
     }
+    tally_poller_.close();
     {
         std::lock_guard<std::mutex> g(route_m_);
         running_ = false;
@@ -2249,19 +2273,34 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         }
         meter2(bp, ol, orr);
     }
-    /* v4.3 Master A/V Lip-Sync Delay (0..1000 ms on PGM & Clean ONLY) + BroadcastDAW_ChronoAV_v1 20-ch SHM Bridge */
+    /* v4.3 / ARCH-03 Master A/V Lip-Sync Delay (PGM & Clean ONLY; Cue & Aux/Stage/FOH/IEM strictly 0 samples added) */
     {
         const uint32_t lim_lat = fin_pgm_.latency_samples(fin_pgm_params_);
         const int64_t base_ns = static_cast<int64_t>(std::llround(1e9 * static_cast<double>(lim_lat) / static_cast<double>(rt_rate_)));
         const bool auto_sync = av_auto_sync.load(std::memory_order_relaxed);
         int64_t vid_ns = 0;
-        if (av_shm_.is_open()) vid_ns = av_shm_.block()->video_pipeline_latency_ns.load(std::memory_order_acquire);
+        bool tally_fresh = tally_lipsync_.shm_fresh();
+        if (tally_fresh) {
+            vid_ns = static_cast<int64_t>(tally_lipsync_.video_delay_us()) * 1000LL;
+        } else if (av_shm_.is_open()) {
+            vid_ns = av_shm_.block()->video_pipeline_latency_ns.load(std::memory_order_acquire);
+        }
 
         uint32_t want_av_samps = 0u;
-        if (auto_sync && vid_ns > 0) {
-            const int64_t need_ns = std::clamp<int64_t>(vid_ns - base_ns, 0, 1000000000LL);
-            want_av_samps = static_cast<uint32_t>(std::llround(static_cast<double>(need_ns) * static_cast<double>(rt_rate_) * 1e-9));
-            av_delay_ms.store(static_cast<float>(1000.0 * static_cast<double>(want_av_samps) / static_cast<double>(rt_rate_)), std::memory_order_relaxed);
+        if (auto_sync) {
+            if (tally_fresh) {
+                const int64_t need_ns = std::clamp<int64_t>(vid_ns - base_ns, 0, 120000000LL);
+                want_av_samps = static_cast<uint32_t>(std::llround(static_cast<double>(need_ns) * static_cast<double>(rt_rate_) * 1e-9));
+                av_delay_ms.store(static_cast<float>(1000.0 * static_cast<double>(want_av_samps) / static_cast<double>(rt_rate_)), std::memory_order_relaxed);
+            } else if (vid_ns > 0) {
+                const int64_t need_ns = std::clamp<int64_t>(vid_ns - base_ns, 0, 1000000000LL);
+                want_av_samps = static_cast<uint32_t>(std::llround(static_cast<double>(need_ns) * static_cast<double>(rt_rate_) * 1e-9));
+                av_delay_ms.store(static_cast<float>(1000.0 * static_cast<double>(want_av_samps) / static_cast<double>(rt_rate_)), std::memory_order_relaxed);
+            } else {
+                /* Stale or absent video delay telemetry: graceful fallback to 0 ms (zero stale delay) */
+                want_av_samps = 0u;
+                av_delay_ms.store(0.0f, std::memory_order_relaxed);
+            }
         } else {
             const float req_ms = std::clamp(av_delay_ms.load(std::memory_order_relaxed), 0.0f, 1000.0f);
             want_av_samps = static_cast<uint32_t>(std::llround(static_cast<double>(req_ms) * 0.001 * static_cast<double>(rt_rate_)));
@@ -2495,6 +2534,9 @@ EngineStatus Engine::status() const {
     s.video_latency_ms = static_cast<double>(vid_ns) * 1e-6;
     s.av_offset_ms = vid_ns > 0 ? (s.total_audio_latency_ms - s.video_latency_ms) : s.av_delay_ms;
     s.av_auto_sync = av_auto_sync.load(std::memory_order_relaxed);
+    s.av_tally_shm_fresh = tally_lipsync_.shm_fresh();
+    s.av_video_profile_mode = tally_lipsync_.video_profile_mode();
+    s.av_stage_iem_delay_ms = 0.0f;
     return s;
 }
 

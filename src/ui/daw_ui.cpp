@@ -397,6 +397,7 @@ void DawUi::remove_strip(StripType type, uint32_t index) {
 void DawUi::tick() {
     lv_diag_ui_heartbeat();
     e_.flush_routing();
+    e_.poll_tally_arb_lipsync();
     st_ = e_.status();
     plan_ = e_.plan_copy();
     for (uint32_t t = 0; t < kMaxTracks; ++t) {
@@ -1795,8 +1796,8 @@ void DawUi::build_mastering_view(const Rect &r, bool modal_mode) {
         [this] { e_.av_auto_sync.store(false); e_.av_delay_ms.store(std::min(1000.0f, e_.av_delay_ms.load() + 5.0f)); e_.touch(); st_ = e_.status(); build(); }, nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
     add("mast.av.zero", "0 ms", Kind::Button, { fx0 + 180.0f, avy + 38.0f, 52.0f, 26.0f },
         [this] { e_.av_auto_sync.store(false); e_.av_delay_ms.store(0.0f); e_.touch(); st_ = e_.status(); build(); }, nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
-    add("mast.av.auto", "Auto Lip-Sync (SHM)", Kind::Toggle, { fx0 + 238.0f, avy + 38.0f, 148.0f, 26.0f },
-        [this] { e_.av_auto_sync.store(!e_.av_auto_sync.load()); e_.touch(); st_ = e_.status(); build(); },
+    add("mast.av.auto", "Авто A/V Lip-Sync", Kind::Toggle, { fx0 + 238.0f, avy + 38.0f, 148.0f, 26.0f },
+        [this] { e_.av_auto_sync.store(!e_.av_auto_sync.load()); e_.poll_tally_arb_lipsync(); e_.touch(); st_ = e_.status(); build(); },
         [this] { return e_.av_auto_sync.load(); }, P.green, 6.0f, ov);
 }
 
@@ -3067,11 +3068,15 @@ void DawUi::draw_mastering_view(Canvas &c, const Rect &r, bool modal_mode) {
     c.text({ rbot.x + 12.0f, rbot.y + 10.0f, rbot.w - 24.0f, 18.0f },
            "ChronoAnchor A/V Master Lip-Sync Delay & SHM Bridge", Font::Bold, P.text_primary);
     c.text({ rbot.x + 12.0f, rbot.y + 74.0f, rbot.w - 24.0f, 18.0f },
-           f1("A/V Delay: %.1f ms · ", st_.av_delay_ms) + f1("Total Audio: %.2f ms · ", st_.total_audio_latency_ms) +
+           f1("Broadcast Bus: %.1f ms · ", st_.av_delay_ms) + f1("Stage/IEM: %.1f ms · ", st_.av_stage_iem_delay_ms) +
            f1("Video: %.2f ms · ", st_.video_latency_ms) + f1("Δ %+.2f ms", st_.av_offset_ms),
            Font::Mono, std::fabs(st_.av_offset_ms) <= 1.0 ? P.green : P.amber);
+    const std::string prof_lbl = st_.av_tally_shm_fresh
+        ? (st_.av_video_profile_mode == LV_PROFILE_BROADCAST_HQ ? "Broadcast HQ" : "Stage ULL")
+        : "SHM Idle";
     c.text({ rbot.x + 12.0f, rbot.y + 98.0f, rbot.w - 24.0f, 18.0f },
-           "SHM: " + (st_.av_shm_open ? st_.av_shm_slot : "closed") + " · Cue Bus та Aux/IEM мають 0.00 ms A/V затримки",
+           "TallyArb: " + prof_lbl + " · ChronoAV: " + (st_.av_shm_open ? st_.av_shm_slot : "closed") +
+           " · Stage/FOH/IEM = 0.0 ms",
            Font::Small, P.text_muted);
 }
 
