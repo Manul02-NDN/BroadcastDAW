@@ -35,6 +35,7 @@
 
 #include "core/daw_core.hpp"
 #include "daw/daw_av_shm.h"
+#include "lanvid/afv_tally_controller.hpp"
 #include "lanvid/broadcast_bus_lipsync_delay.hpp"
 #include "dsp/channel_strip.hpp"
 #include "dsp/chain_fx.hpp"
@@ -262,6 +263,8 @@ struct EngineStatus {
     bool av_tally_shm_fresh = false;
     uint8_t av_video_profile_mode = LV_PROFILE_STAGE_ULL;
     float av_stage_iem_delay_ms = 0.0f;
+    /* ARCH-05A Audio-Follows-Video (AFV) Tally Controller telemetry */
+    lanvid::audio::AfvTallyStatus afv_tally{};
     /* v4.4 ChronoOS Stagebox Tandem (CSPL2 256-ch HMAC) & Engineer Tie-Line Talkback */
     io::StageTandemSnapshot tandem;
     std::string message;
@@ -339,6 +342,18 @@ public:
     bool poll_tally_arb_lipsync(uint64_t now_ns = 0u) noexcept;
     bool poll_tally_arb_lipsync_from(const LvTallyArbShm *shm, uint64_t now_ns) noexcept;
     lanvid::audio::LipSyncStatus lipsync_status() const noexcept;
+
+    /* ARCH-05A Audio-Follows-Video (AFV) via LanVidTallyArb_v1 with Instant Manual Override */
+    void set_afv_tally_master_enabled(bool on) noexcept;
+    bool afv_tally_master_enabled() const noexcept;
+    void set_afv_tally_group(uint32_t group, const lanvid::audio::AfvGroupConfig &cfg) noexcept;
+    lanvid::audio::AfvGroupConfig afv_tally_group(uint32_t group) const noexcept;
+    void notify_manual_fader_move(uint32_t group) noexcept;
+    bool is_afv_manual_override(uint32_t group) const noexcept;
+    bool poll_tally_arb_afv(uint64_t now_ns = 0ULL) noexcept;
+    bool poll_tally_arb_afv_from(const LvTallyArbShm *shm, uint64_t now_ns) noexcept;
+    lanvid::audio::AfvTallyStatus afv_tally_status() const noexcept;
+    lanvid::audio::AfvTallyController &afv_tally() noexcept { return afv_tally_; }
 
     /* transport */
     bool play();
@@ -469,6 +484,7 @@ private:
     AvStereoDelay av_dly_pgm_, av_dly_clean_;
     lanvid::audio::BroadcastBusLipSyncDelay tally_lipsync_;
     lanvid::audio::TallyArbDelayPoller tally_poller_;
+    lanvid::audio::AfvTallyController afv_tally_;
     std::atomic<uint32_t> av_eff_samples_{0u};
     std::atomic<int64_t> av_base_lat_ns_{0}, av_total_lat_ns_{0}, av_vid_lat_ns_{0};
     uint64_t av_sample_seq_ = 0u;

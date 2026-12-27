@@ -252,6 +252,7 @@ void DawUi::set_channel_effective_fader(uint32_t t, float eff_db) {
     const float off = channel_vca_offset(t);
     ch_base_fader_[t] = std::clamp(clamped - off, -60.0f, 12.0f);
     e_.track(t).p.fader_db.store(clamped, std::memory_order_relaxed);
+    e_.notify_manual_fader_move(t);
     e_.touch();
 }
 
@@ -398,6 +399,7 @@ void DawUi::tick() {
     lv_diag_ui_heartbeat();
     e_.flush_routing();
     e_.poll_tally_arb_lipsync();
+    e_.poll_tally_arb_afv();
     st_ = e_.status();
     plan_ = e_.plan_copy();
     for (uint32_t t = 0; t < kMaxTracks; ++t) {
@@ -1799,6 +1801,9 @@ void DawUi::build_mastering_view(const Rect &r, bool modal_mode) {
     add("mast.av.auto", "Авто A/V Lip-Sync", Kind::Toggle, { fx0 + 238.0f, avy + 38.0f, 148.0f, 26.0f },
         [this] { e_.av_auto_sync.store(!e_.av_auto_sync.load()); e_.poll_tally_arb_lipsync(); e_.touch(); st_ = e_.status(); build(); },
         [this] { return e_.av_auto_sync.load(); }, P.green, 6.0f, ov);
+    add("mast.afv.auto", "AFV Автомікш", Kind::Toggle, { fx0 + 12.0f, avy + 68.0f, 148.0f, 26.0f },
+        [this] { e_.set_afv_tally_master_enabled(!e_.afv_tally_master_enabled()); e_.poll_tally_arb_afv(); st_ = e_.status(); build(); },
+        [this] { return e_.afv_tally_master_enabled(); }, P.amber, 6.0f, ov);
 }
 
 /* ============================================================================
@@ -3061,20 +3066,24 @@ void DawUi::draw_mastering_view(Canvas &c, const Rect &r, bool modal_mode) {
            f1("Ceil %.1f dBTP · ", fp.ceiling_dbtp.load()) + f1("GR %.1f dB", mast_clean_mode_ ? st_.clean_limiter_gr_db : st_.pgm_limiter_gr_db),
            Font::Mono, P.amber);
 
-    /* Right Bottom Card: ChronoAnchor A/V Lip-Sync */
-    const Rect rbot{ r.x + 20.0f + lw, fy + 132.0f, rw, std::max(120.0f, fh - 132.0f) };
+    /* Right Bottom Card: ChronoAnchor A/V Lip-Sync & AFV Auto-Mix */
+    const Rect rbot{ r.x + 20.0f + lw, fy + 132.0f, rw, std::max(148.0f, fh - 132.0f) };
     c.fill_rounded(rbot, 10.0f, P.bg_inset);
     c.stroke_rounded(rbot, 10.0f, P.border, 1.0f);
     c.text({ rbot.x + 12.0f, rbot.y + 10.0f, rbot.w - 24.0f, 18.0f },
-           "ChronoAnchor A/V Master Lip-Sync Delay & SHM Bridge", Font::Bold, P.text_primary);
-    c.text({ rbot.x + 12.0f, rbot.y + 74.0f, rbot.w - 24.0f, 18.0f },
+           "ChronoAnchor A/V Master Lip-Sync Delay & AFV Auto-Mix", Font::Bold, P.text_primary);
+    c.text({ rbot.x + 168.0f, rbot.y + 72.0f, rbot.w - 180.0f, 18.0f },
+           std::string("AFV: ") + (st_.afv_tally.master_enabled ? "ON (TallyArb)" : "OFF") +
+           (st_.afv_tally.manual_override_mask != 0u ? " · Manual Override" : ""),
+           Font::Small, st_.afv_tally.master_enabled ? P.amber : P.text_muted);
+    c.text({ rbot.x + 12.0f, rbot.y + 100.0f, rbot.w - 24.0f, 18.0f },
            f1("Broadcast Bus: %.1f ms · ", st_.av_delay_ms) + f1("Stage/IEM: %.1f ms · ", st_.av_stage_iem_delay_ms) +
            f1("Video: %.2f ms · ", st_.video_latency_ms) + f1("Δ %+.2f ms", st_.av_offset_ms),
            Font::Mono, std::fabs(st_.av_offset_ms) <= 1.0 ? P.green : P.amber);
     const std::string prof_lbl = st_.av_tally_shm_fresh
         ? (st_.av_video_profile_mode == LV_PROFILE_BROADCAST_HQ ? "Broadcast HQ" : "Stage ULL")
         : "SHM Idle";
-    c.text({ rbot.x + 12.0f, rbot.y + 98.0f, rbot.w - 24.0f, 18.0f },
+    c.text({ rbot.x + 12.0f, rbot.y + 122.0f, rbot.w - 24.0f, 18.0f },
            "TallyArb: " + prof_lbl + " · ChronoAV: " + (st_.av_shm_open ? st_.av_shm_slot : "closed") +
            " · Stage/FOH/IEM = 0.0 ms",
            Font::Small, P.text_muted);
@@ -4013,6 +4022,7 @@ std::string DawUi::fingerprint(bool with_epochs) const {
         put_f32(fp.ceiling_dbtp.load());
     }
     put_u32(p2_solo_mode_);
+    put_b(e_.afv_tally_master_enabled());
     put_u32(p2_solo_clears_);
     put_b(p2_cr_dim_);
     put_b(p2_cr_bin_);

@@ -402,6 +402,45 @@ lanvid::audio::LipSyncStatus Engine::lipsync_status() const noexcept {
     return s;
 }
 
+void Engine::set_afv_tally_master_enabled(bool on) noexcept {
+    afv_tally_.set_master_enabled(on);
+    touch();
+}
+
+bool Engine::afv_tally_master_enabled() const noexcept {
+    return afv_tally_.master_enabled();
+}
+
+void Engine::set_afv_tally_group(uint32_t group, const lanvid::audio::AfvGroupConfig &cfg) noexcept {
+    afv_tally_.set_group_config(group, cfg);
+    touch();
+}
+
+lanvid::audio::AfvGroupConfig Engine::afv_tally_group(uint32_t group) const noexcept {
+    return afv_tally_.group_config(group);
+}
+
+void Engine::notify_manual_fader_move(uint32_t group) noexcept {
+    afv_tally_.notify_manual_fader_move(group);
+}
+
+bool Engine::is_afv_manual_override(uint32_t group) const noexcept {
+    return afv_tally_.is_manual_override(group);
+}
+
+bool Engine::poll_tally_arb_afv(uint64_t now_ns) noexcept {
+    const uint64_t t_ns = (now_ns != 0ULL) ? now_ns : static_cast<uint64_t>(std::max<int64_t>(0, mono_ns()));
+    return afv_tally_.poll_system_shm(t_ns);
+}
+
+bool Engine::poll_tally_arb_afv_from(const LvTallyArbShm *shm, uint64_t now_ns) noexcept {
+    return afv_tally_.poll_tally_arb_shm(shm, now_ns);
+}
+
+lanvid::audio::AfvTallyStatus Engine::afv_tally_status() const noexcept {
+    return afv_tally_.status();
+}
+
 void Engine::AvStereoDelay::init(uint32_t cap_pow2, uint32_t xfade_len) {
     mask = cap_pow2 - 1u;
     wp = 0u;
@@ -650,6 +689,7 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
     av_dly_pgm_.init(131072u, xfl);
     av_dly_clean_.init(131072u, xfl);
     tally_lipsync_.prepare_f32(c.sample_rate, 2u, 10u);
+    afv_tally_.prepare(c.sample_rate);
     av_eff_samples_.store(0u, std::memory_order_relaxed);
     av_base_lat_ns_.store(0, std::memory_order_relaxed);
     av_total_lat_ns_.store(0, std::memory_order_relaxed);
@@ -1765,7 +1805,9 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         const bool sends = r.pgm || r.clean || r.stem != 0u || r.aux_on != 0u || ro.pgm || ro.clean || ro.stem != 0u || ro.aux_on != 0u || pfl || afl;
         const float tand_db = tandem_.rt_comp_db(ti);
         const bool tand_unity = (tand_db == 0.0f && tandem_g_[ti] == 1.0f);
-        const bool unity = !cx && hs_clean_a && tand_unity && (imat == InputMatrix::Mono) && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
+        const bool afv_unity = (ti >= lanvid::audio::AfvTallyController::kMaxGroups) ||
+            (!afv_tally_.is_afv_active_for_group(ti) && afv_tally_.group_gain(ti) >= 0.999999f);
+        const bool unity = !cx && hs_clean_a && tand_unity && afv_unity && (imat == InputMatrix::Mono) && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
 
         if (unity) {
             cap_track(ti, s);
@@ -1948,7 +1990,12 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             }
             mute_g_[ti] = m1;
             const bool dca_mute = ch_dca_mute[ti] != 0u;
-            const float target = (mute || dca_mute) ? 0.0f : db_to_gain(std::min(t.p.fader_db.load(std::memory_order_relaxed) + ch_dca_db[ti], 12.0f));
+            const float afv_mult = (ti < lanvid::audio::AfvTallyController::kMaxGroups)
+                ? afv_tally_.advance_group_gain_rt(ti, n)
+                : 1.0f;
+            const float target = (mute || dca_mute)
+                ? 0.0f
+                : db_to_gain(std::min(t.p.fader_db.load(std::memory_order_relaxed) + ch_dca_db[ti], 12.0f)) * afv_mult;
             if (need_pre_aux && prem == x && (t.strip.fader_gain() != 1.0f || target != 1.0f)) {
                 prem = prem_.data();
                 std::memcpy(prem, x, n * sizeof(float));
@@ -2542,6 +2589,7 @@ EngineStatus Engine::status() const {
     s.av_offset_ms = vid_ns > 0 ? (s.total_audio_latency_ms - s.video_latency_ms) : s.av_delay_ms;
     s.av_auto_sync = av_auto_sync.load(std::memory_order_relaxed);
     s.av_tally_shm_fresh = tally_lipsync_.shm_fresh();
+    s.afv_tally = afv_tally_.status();
     s.av_video_profile_mode = tally_lipsync_.video_profile_mode();
     s.av_stage_iem_delay_ms = 0.0f;
     return s;
