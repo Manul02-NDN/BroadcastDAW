@@ -369,7 +369,7 @@ void apply_param_to_shell(ChronoFxClapInstance *inst, clap_id pid, double val) n
     } else if (pid == kClapParamWetMix) {
         inst->shell->set_wet_mix(static_cast<float>(std::clamp(val, 0.0, 1.0)));
     } else if (pid < inst->shell->num_params()) {
-        inst->shell->set_param(pid, static_cast<float>(val));
+        inst->shell->set_param_rt(pid, static_cast<float>(val));
     }
 }
 

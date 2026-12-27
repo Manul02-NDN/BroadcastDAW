@@ -100,6 +100,9 @@ public:
     /* Parameters & A/B/C/D Morphing + Undo/Redo */
     uint32_t num_params() const noexcept { return static_cast<uint32_t>(params_.size()); }
     void  set_param(uint32_t idx, float val);
+    void  set_param_rt(uint32_t idx, float val) noexcept {
+        if (idx < params_.size()) params_[idx] = val;
+    }
     float get_param(uint32_t idx) const noexcept;
     void  store_ab_slot(uint32_t slot0_3);
     void  recall_ab_slot(uint32_t slot0_3);
