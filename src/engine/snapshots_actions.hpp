@@ -18,7 +18,7 @@
 namespace daw::show {
 
 constexpr uint32_t kMaxSnapshots       = 128u;
-constexpr uint32_t kSnapChannels       = 64u;
+constexpr uint32_t kSnapChannels       = 256u;
 constexpr uint32_t kSnapEqBands        = 6u;
 constexpr uint32_t kSnapAuxSends       = 16u;
 constexpr uint32_t kMaxActionMacros    = 64u;

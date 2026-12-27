@@ -11,6 +11,8 @@
 #ifndef CHRONO_FABRIC_NODE_HPP
 #define CHRONO_FABRIC_NODE_HPP
 
+#include "lanvid/lv_diag_flight_recorder.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -49,23 +51,35 @@
 #include <unistd.h>
 #else
 #include <arpa/inet.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <fstream>
 #include <netinet/in.h>
+#include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sound/asound.h>
+#endif
 #endif
 
 namespace chrono::fabric2 {
 
-constexpr uint16_t kCfab2CtrlPort  = 50218u;
-constexpr uint16_t kCfab2TrunkPort = 50219u;
-constexpr const char *kCfab2Mcast  = "239.255.50.200";
-constexpr size_t   kHmac64Bytes    = 8u;
-constexpr size_t   kAudioHdrBytes  = 24u;
-constexpr uint32_t kMaxTrunkFrames = 256u;
+constexpr uint16_t kCfab2CtrlPort    = 50218u;
+constexpr uint16_t kCfab2TrunkPort   = 50219u;
+constexpr const char *kCfab2Mcast    = "239.255.50.200";
+constexpr size_t   kHmac64Bytes      = 8u;
+constexpr size_t   kAudioHdrBytes    = 24u;
+constexpr size_t   kTileSubhdrBytes  = 4u;
+constexpr size_t   kTileHdrBytes     = kAudioHdrBytes + kTileSubhdrBytes; /* 28 B */
+constexpr uint16_t kFlagHmac64       = 0x0001u;
+constexpr uint16_t kFlagTilePcm24    = 0x0002u;
+constexpr uint32_t kMaxTileChannels  = 8u;
+constexpr uint32_t kMaxTrunkFrames   = 256u;
+constexpr size_t   kMaxTilePktBytes  = kTileHdrBytes + kMaxTileChannels * 48u * 3u + kHmac64Bytes; /* 1188 B */
 
 /* Compact Self-Contained FIPS 180-4 SHA-256 & HMAC-SHA256-64 (0 external deps, 0 heap allocs) */
 namespace detail {
@@ -305,6 +319,8 @@ inline bool verify_cfab2_audio(const uint8_t *buf, size_t len, const uint8_t key
                                const float **samples_out, uint16_t &frames_out) noexcept {
     if (!buf || len < kAudioHdrBytes + kHmac64Bytes) return false;
     if (buf[0] != 'C' || buf[1] != 'F' || buf[2] != 'B' || buf[3] != '2') return false;
+    const uint16_t flags = detail::load_le16(buf + 18);
+    if ((flags & kFlagTilePcm24) != 0u) return false;
     const uint16_t frames = detail::load_le16(buf + 16);
     if (frames == 0u || frames > kMaxTrunkFrames) return false;
     const size_t body_len = static_cast<size_t>(frames) * sizeof(float);
@@ -319,6 +335,110 @@ inline bool verify_cfab2_audio(const uint8_t *buf, size_t len, const uint8_t key
     seq_out    = detail::load_le64(buf + 8);
     frames_out = frames;
     if (samples_out) *samples_out = reinterpret_cast<const float *>(buf + kAudioHdrBytes);
+    return true;
+}
+
+/*
+ * Pack/Verify CFAB2 8-Channel Planar PCM24 Tile Frame (FLAG_TILE_PCM24 = 0x0002u):
+ *   [0..3]   "CFB2"
+ *   [4..7]   dst_ch[0..3] (4 x uint8_t, 0..255)
+ *   [8..15]  seq (uint64_t LE)
+ *   [16..17] frames (uint16_t LE)
+ *   [18..19] flags = 0x0001u | 0x0002u | ((tile_count & 0x0Fu) << 8)
+ *   [20..23] sample_rate (uint32_t LE, 48000u)
+ *   [24..27] dst_ch[4..7] (4 x uint8_t, zero-padded if tile_count < 8)
+ *   [28..28+tile_count*frames*3) planar signed 24-bit LE PCM
+ *   trailing 8 B HMAC-SHA256-64
+ *   Exact size at 8 ch x 48 frames = 1188 bytes.
+ */
+inline size_t pack_cfab2_tile_pcm24(uint8_t *out, size_t cap, uint64_t seq,
+                                    const uint8_t *dst_chs, const float *const *planar_ptrs,
+                                    uint8_t tile_count, uint16_t frames,
+                                    const uint8_t key32[32],
+                                    uint32_t sample_rate = 48000u) noexcept {
+    if (!out || !dst_chs || !planar_ptrs || tile_count == 0u || tile_count > kMaxTileChannels ||
+        frames == 0u || frames > kMaxTrunkFrames) {
+        return 0u;
+    }
+    const size_t pcm_bytes = static_cast<size_t>(tile_count) * static_cast<size_t>(frames) * 3u;
+    const size_t total = kTileHdrBytes + pcm_bytes + kHmac64Bytes;
+    if (cap < total || (kTileHdrBytes + pcm_bytes) > 2048u) return 0u;
+
+    out[0] = 'C'; out[1] = 'F'; out[2] = 'B'; out[3] = '2';
+    for (uint8_t i = 0u; i < 4u; ++i) {
+        out[4u + i] = (i < tile_count) ? dst_chs[i] : 0u;
+    }
+    detail::store_le64(out + 8, seq);
+    detail::store_le16(out + 16, frames);
+    const uint16_t flags = static_cast<uint16_t>(kFlagHmac64 | kFlagTilePcm24 | ((static_cast<uint16_t>(tile_count) & 0x0Fu) << 8));
+    detail::store_le16(out + 18, flags);
+    detail::store_le32(out + 20, sample_rate);
+    for (uint8_t i = 0u; i < 4u; ++i) {
+        const uint8_t idx = static_cast<uint8_t>(4u + i);
+        out[24u + i] = (idx < tile_count) ? dst_chs[idx] : 0u;
+    }
+
+    uint8_t *dst = out + kTileHdrBytes;
+    for (uint8_t c = 0u; c < tile_count; ++c) {
+        const float *src = planar_ptrs[c];
+        for (uint16_t f = 0u; f < frames; ++f) {
+            const float clamped = src ? std::clamp(src[f], -1.0f, 1.0f) : 0.0f;
+            const int32_t q = static_cast<int32_t>(std::lrintf(clamped * 8388607.0f));
+            const int32_t s24 = std::clamp<int32_t>(q, -8388608, 8388607);
+            const uint32_t u = static_cast<uint32_t>(s24);
+            *dst++ = static_cast<uint8_t>(u & 0xFFu);
+            *dst++ = static_cast<uint8_t>((u >> 8) & 0xFFu);
+            *dst++ = static_cast<uint8_t>((u >> 16) & 0xFFu);
+        }
+    }
+    detail::hmac_sha256_64(key32, out, kTileHdrBytes + pcm_bytes, out + kTileHdrBytes + pcm_bytes);
+    return total;
+}
+
+inline bool verify_cfab2_tile_pcm24(const uint8_t *buf, size_t len, const uint8_t key32[32],
+                                    uint64_t &seq_out, uint8_t dst_chs_out[kMaxTileChannels],
+                                    uint8_t &tile_count_out, uint16_t &frames_out,
+                                    float *const *planar_out, uint32_t out_stride = 0u) noexcept {
+    if (!buf || len < kTileHdrBytes + kHmac64Bytes) return false;
+    if (buf[0] != 'C' || buf[1] != 'F' || buf[2] != 'B' || buf[3] != '2') return false;
+    const uint16_t flags = detail::load_le16(buf + 18);
+    if ((flags & kFlagTilePcm24) == 0u) return false;
+    const uint8_t tc = static_cast<uint8_t>((flags >> 8) & 0x0Fu);
+    const uint16_t frames = detail::load_le16(buf + 16);
+    if (tc == 0u || tc > kMaxTileChannels || frames == 0u || frames > kMaxTrunkFrames) return false;
+    const size_t pcm_bytes = static_cast<size_t>(tc) * static_cast<size_t>(frames) * 3u;
+    if (len < kTileHdrBytes + pcm_bytes + kHmac64Bytes || (kTileHdrBytes + pcm_bytes) > 2048u) return false;
+
+    uint8_t calc[kHmac64Bytes]{};
+    detail::hmac_sha256_64(key32, buf, kTileHdrBytes + pcm_bytes, calc);
+    uint8_t diff = 0u;
+    for (size_t i = 0u; i < kHmac64Bytes; ++i) diff |= static_cast<uint8_t>(calc[i] ^ buf[kTileHdrBytes + pcm_bytes + i]);
+    if (diff != 0u) return false;
+
+    seq_out = detail::load_le64(buf + 8);
+    tile_count_out = tc;
+    frames_out = frames;
+    if (dst_chs_out) {
+        for (uint8_t i = 0u; i < 4u; ++i) dst_chs_out[i] = buf[4u + i];
+        for (uint8_t i = 0u; i < 4u; ++i) dst_chs_out[4u + i] = buf[24u + i];
+    }
+    if (planar_out) {
+        const uint8_t *src = buf + kTileHdrBytes;
+        constexpr float kInv24 = 1.0f / 8388607.0f;
+        for (uint8_t c = 0u; c < tc; ++c) {
+            float *dst = planar_out[c];
+            for (uint16_t f = 0u; f < frames; ++f) {
+                const uint32_t u = static_cast<uint32_t>(src[0]) |
+                                   (static_cast<uint32_t>(src[1]) << 8) |
+                                   (static_cast<uint32_t>(src[2]) << 16);
+                src += 3;
+                const int32_t s24 = (u & 0x800000u) ? static_cast<int32_t>(u | 0xFF000000u) : static_cast<int32_t>(u);
+                if (dst && (out_stride == 0u || f < out_stride)) {
+                    dst[f] = static_cast<float>(s24) * kInv24;
+                }
+            }
+        }
+    }
     return true;
 }
 
@@ -424,7 +544,9 @@ public:
                     if (SUCCEEDED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&ac))) && ac) {
                         WAVEFORMATEX *wfx = nullptr;
                         if (SUCCEEDED(ac->GetMixFormat(&wfx)) && wfx) {
-                            if (wfx->nChannels > 0u && wfx->nChannels <= 64u) ch = wfx->nChannels;
+                            if (wfx->nChannels > 0u) {
+                                ch = (wfx->nChannels <= 256u) ? wfx->nChannels : 256u;
+                            }
                             CoTaskMemFree(wfx);
                         }
                         ac->Release();
@@ -466,7 +588,7 @@ public:
                     const auto *abl = reinterpret_cast<const AudioBufferList *>(raw.data());
                     uint32_t total = 0u;
                     for (UInt32 b = 0u; b < abl->mNumberBuffers; ++b) total += abl->mBuffers[b].mNumberChannels;
-                    return static_cast<uint16_t>(std::min<uint32_t>(total, 64u));
+                    return static_cast<uint16_t>(std::min<uint32_t>(total, 256u));
                 };
                 bool has_primary_out = false;
                 for (AudioDeviceID did : dev_ids) {
@@ -491,27 +613,55 @@ public:
             }
         }
 #elif defined(__linux__)
-        /* Native Linux ALSA /proc/asound/cards (0 external dependencies) + POSIX SHM /chrono_iem_input256_v2 */
+        /* Sovereign zero-LGPL ALSA kernel ioctl probe (/dev/snd/pcmC*D*p / c, <= 256 ch) + POSIX SHM */
         if (::access("/dev/shm/chrono_iem_input256_v2", F_OK) == 0 && id < 24u) {
             const uint8_t shm_id = id++;
             out.push_back({ shm_id, 0u, 256u, 256u, true, false, "ChronoIEM 256-ch POSIX SHM", "posix-shm" });
         }
-        std::ifstream cf("/proc/asound/cards");
-        std::string line;
+        auto query_alsa_max_ch = [](const char *dev_path) -> uint16_t {
+            const int fd = ::open(dev_path, O_RDONLY | O_NONBLOCK);
+            if (fd < 0) return 0u;
+            struct snd_pcm_hw_params hw{};
+            hw.rmask = ~0u;
+            for (int k = 0; k < SNDRV_PCM_HW_PARAM_LAST_MASK - SNDRV_PCM_HW_PARAM_FIRST_MASK + 1; ++k) {
+                std::memset(&hw.masks[k], 0xFF, sizeof(hw.masks[k]));
+            }
+            for (int k = 0; k < SNDRV_PCM_HW_PARAM_LAST_INTERVAL - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL + 1; ++k) {
+                hw.intervals[k].min = 0u;
+                hw.intervals[k].max = ~0u;
+            }
+            uint16_t max_ch = 2u;
+            if (::ioctl(fd, SNDRV_PCM_IOCTL_HW_REFINE, &hw) == 0) {
+                const unsigned idx = static_cast<unsigned>(SNDRV_PCM_HW_PARAM_CHANNELS - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL);
+                const unsigned mx = hw.intervals[idx].max;
+                if (mx > 0u) max_ch = static_cast<uint16_t>(std::min<unsigned>(mx, 256u));
+            }
+            ::close(fd);
+            return max_ch;
+        };
+        DIR *dir = ::opendir("/dev/snd");
         bool has_primary_out = false;
-        while (std::getline(cf, line) && id < 24u) {
-            const size_t lb = line.find('[');
-            const size_t rb = line.find(']');
-            const size_t dash = line.find(" - ");
-            if (lb == std::string::npos || rb == std::string::npos || rb <= lb) continue;
-            std::string name = (dash != std::string::npos && dash + 3u < line.size())
-                ? line.substr(dash + 3u) : line.substr(lb + 1u, rb - lb - 1u);
-            while (!name.empty() && (name.back() == ' ' || name.back() == '\r')) name.pop_back();
-            if (name.empty() || name.find("Loopback") != std::string::npos) continue;
-            const bool is_prim = !has_primary_out;
-            has_primary_out = true;
-            const uint8_t cur_id = id++;
-            out.push_back({ cur_id, 7u, 2u, 2u, true, is_prim, name, "alsa" });
+        if (dir != nullptr) {
+            struct dirent *ent = nullptr;
+            while ((ent = ::readdir(dir)) != nullptr && id < 24u) {
+                if (std::strncmp(ent->d_name, "pcmC", 4u) != 0) continue;
+                const size_t nlen = std::strlen(ent->d_name);
+                if (nlen < 6u) continue;
+                const char dir_ch = ent->d_name[nlen - 1u];
+                if (dir_ch != 'p' && dir_ch != 'c') continue;
+                char full[128]{};
+                std::snprintf(full, sizeof(full), "/dev/snd/%s", ent->d_name);
+                const uint16_t ch = query_alsa_max_ch(full);
+                if (ch == 0u) continue;
+                const bool is_prim = (dir_ch == 'p' && !has_primary_out);
+                if (is_prim) has_primary_out = true;
+                const uint8_t cur_id = id++;
+                out.push_back({ cur_id, 7u,
+                                (dir_ch == 'c') ? ch : uint16_t(0u),
+                                (dir_ch == 'p') ? ch : uint16_t(0u),
+                                true, is_prim, std::string("ALSA ") + ent->d_name, "alsa" });
+            }
+            ::closedir(dir);
         }
 #endif
         return out;
@@ -572,6 +722,7 @@ public:
                 const size_t n = pack_cfab2_audio(out_pkt_buf, out_cap, seq, r.src_ch, r.dst_ch, samples, frames, key32_);
                 if (n > 0u) {
                     tx_pkts_.fetch_add(1u, std::memory_order_relaxed);
+                    LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_PKTS_TX);
                     return n;
                 }
             }
@@ -579,20 +730,134 @@ public:
         return 0u;
     }
 
-    /* Hard-RT Zero-Allocation RX: verifies HMAC-SHA256-64 and runs preallocated PolyphaseAsrcRt */
+    /*
+     * Hard-RT Zero-Allocation Batched Tile TX (FLAG_TILE_PCM24 = 0x0002u, <= 1188 B @ 8ch x 48f):
+     * Batches active non-silent routes per peer IP/port into 1..8-ch PCM24 tiles (rt_alloc == 0,
+     * Silent-Skip 0 pkt/s preserved). Invokes emit_fn(pkt, len, dst_ip_be, dst_port) per tile.
+     */
+    template <typename EmitFn>
+    uint32_t tx_audio_block_rt(const float *const *src_planar, uint16_t src_ch_count,
+                               uint16_t frames, EmitFn &&emit_fn) noexcept {
+        if (!src_planar || frames == 0u || frames > kMaxTrunkFrames ||
+            active_crosspoints_.load(std::memory_order_acquire) == 0u) {
+            return 0u; /* Silent-Skip! */
+        }
+        uint8_t visited[256]{};
+        uint8_t pkt_buf[2048]{};
+        uint32_t pkts_sent = 0u;
+
+        for (size_t i = 0u; i < routes_.size(); ++i) {
+            if (visited[i] || !routes_[i].active) continue;
+            const uint32_t peer_ip = routes_[i].dst_ip_be;
+            const uint16_t peer_port = routes_[i].dst_port;
+
+            uint8_t tile_dst[kMaxTileChannels]{};
+            const float *tile_ptrs[kMaxTileChannels]{};
+            uint8_t tc = 0u;
+
+            for (size_t j = i; j < routes_.size(); ++j) {
+                if (visited[j] || !routes_[j].active) continue;
+                if (routes_[j].dst_ip_be != peer_ip || routes_[j].dst_port != peer_port) continue;
+                visited[j] = 1u;
+                const uint16_t sc = routes_[j].src_ch;
+                if (sc >= src_ch_count || !src_planar[sc]) continue;
+                /* Silent-Skip check on channel energy */
+                float peak = 0.0f;
+                const float *sp = src_planar[sc];
+                for (uint16_t f = 0u; f < frames; ++f) {
+                    const float a = std::fabs(sp[f]);
+                    if (a > peak) peak = a;
+                }
+                if (peak < 1e-7f) continue;
+
+                tile_dst[tc] = static_cast<uint8_t>(routes_[j].dst_ch & 0xFFu);
+                tile_ptrs[tc] = sp;
+                ++tc;
+
+                if (tc == kMaxTileChannels) {
+                    const uint64_t seq = tx_seq_.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                    const size_t n = pack_cfab2_tile_pcm24(pkt_buf, sizeof(pkt_buf), seq,
+                                                           tile_dst, tile_ptrs, tc, frames, key32_);
+                    if (n > 0u) {
+                        tx_pkts_.fetch_add(1u, std::memory_order_relaxed);
+                        LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_PKTS_TX);
+                        emit_fn(pkt_buf, n, peer_ip, peer_port);
+                        ++pkts_sent;
+                    }
+                    tc = 0u;
+                }
+            }
+            if (tc > 0u) {
+                const uint64_t seq = tx_seq_.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                const size_t n = pack_cfab2_tile_pcm24(pkt_buf, sizeof(pkt_buf), seq,
+                                                       tile_dst, tile_ptrs, tc, frames, key32_);
+                if (n > 0u) {
+                    tx_pkts_.fetch_add(1u, std::memory_order_relaxed);
+                    LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_PKTS_TX);
+                    emit_fn(pkt_buf, n, peer_ip, peer_port);
+                    ++pkts_sent;
+                }
+            }
+        }
+        return pkts_sent;
+    }
+
+    /* Hard-RT Zero-Allocation RX: accepts BOTH legacy single-ch float32 AND FLAG_TILE_PCM24 */
     uint32_t rx_audio_block_rt(const uint8_t *pkt, size_t pkt_len, float *out_samples, uint32_t out_cap,
                                uint16_t *dst_ch_out = nullptr) noexcept {
+        if (!pkt || pkt_len < kAudioHdrBytes + kHmac64Bytes) {
+            auth_rej_.fetch_add(1u, std::memory_order_relaxed);
+            LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_DROPS);
+            return 0u;
+        }
+        const uint16_t flags = detail::load_le16(pkt + 18);
+        if ((flags & kFlagTilePcm24) != 0u) {
+            uint64_t seq = 0u;
+            uint8_t dsts[kMaxTileChannels]{};
+            uint8_t tc = 0u;
+            uint16_t frms = 0u;
+            float tile_pcm[kMaxTileChannels][kMaxTrunkFrames]{};
+            float *ptrs[kMaxTileChannels]{};
+            for (uint8_t c = 0u; c < kMaxTileChannels; ++c) ptrs[c] = tile_pcm[c];
+            if (!verify_cfab2_tile_pcm24(pkt, pkt_len, key32_, seq, dsts, tc, frms, ptrs, kMaxTrunkFrames)) {
+                auth_rej_.fetch_add(1u, std::memory_order_relaxed);
+                LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_DROPS);
+                return 0u;
+            }
+            rx_pkts_.fetch_add(1u, std::memory_order_relaxed);
+            LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_PKTS_RX);
+            if (dst_ch_out) *dst_ch_out = dsts[0];
+            return rx_asrc_.process_rt(tile_pcm[0], frms, out_samples, out_cap);
+        }
         uint64_t seq = 0u;
         uint16_t sch = 0u, dch = 0u, frms = 0u;
         if (!verify_cfab2_audio(pkt, pkt_len, key32_, seq, sch, dch, nullptr, frms)) {
             auth_rej_.fetch_add(1u, std::memory_order_relaxed);
+            LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_DROPS);
             return 0u;
         }
         float aligned_pcm[kMaxTrunkFrames]{};
         std::memcpy(aligned_pcm, pkt + kAudioHdrBytes, static_cast<size_t>(frms) * sizeof(float));
         rx_pkts_.fetch_add(1u, std::memory_order_relaxed);
+        LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_PKTS_RX);
         if (dst_ch_out) *dst_ch_out = dch;
         return rx_asrc_.process_rt(aligned_pcm, frms, out_samples, out_cap);
+    }
+
+    /* Multi-channel Zero-Allocation RX helper for FLAG_TILE_PCM24 packets */
+    uint8_t rx_audio_tile_rt(const uint8_t *pkt, size_t pkt_len,
+                             float *const *planar_out, uint32_t out_stride,
+                             uint8_t dst_chs_out[kMaxTileChannels], uint16_t &frames_out) noexcept {
+        uint64_t seq = 0u;
+        uint8_t tc = 0u;
+        if (!verify_cfab2_tile_pcm24(pkt, pkt_len, key32_, seq, dst_chs_out, tc, frames_out, planar_out, out_stride)) {
+            auth_rej_.fetch_add(1u, std::memory_order_relaxed);
+            LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_DROPS);
+            return 0u;
+        }
+        rx_pkts_.fetch_add(1u, std::memory_order_relaxed);
+        LV_DIAG_COUNTER_INC(LV_DIAG_CTR_CFAB_PKTS_RX);
+        return tc;
     }
 
     /* Background non-RT CFAB2 Discovery & Inventory Beacon Agent */
@@ -754,7 +1019,7 @@ private:
     }
 
     uint8_t                             key32_[32]{};
-    std::array<TrunkRouteTarget, 32>    routes_{};
+    std::array<TrunkRouteTarget, 256>   routes_{};
     std::atomic<uint32_t>               active_crosspoints_{0u};
     std::atomic<uint64_t>               tx_seq_{0u};
     std::atomic<uint64_t>               tx_pkts_{0u};

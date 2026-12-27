@@ -22,7 +22,7 @@
 namespace daw::cluster {
 
 constexpr uint32_t kBdwsMagic        = 0x31574442u; /* "BDW1" */
-constexpr uint32_t kMaxClusterChans  = 64u;
+constexpr uint32_t kMaxClusterChans  = 256u;
 constexpr uint32_t kMaxRemoteOps     = 8u;
 
 enum class OperatingMode : uint8_t {

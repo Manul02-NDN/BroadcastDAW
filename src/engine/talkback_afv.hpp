@@ -21,7 +21,7 @@ constexpr uint32_t kTalkbackGroups = 4u;
 constexpr uint32_t kTbAuxCount     = 16u;
 constexpr uint32_t kTbMmCount      = 16u;
 constexpr uint32_t kTbMatrixCount  = 8u;
-constexpr uint32_t kAfvMaxChannels = 64u;
+constexpr uint32_t kAfvMaxChannels = 256u;
 constexpr int64_t  kAfvTimeoutNs   = 2000000000LL; /* 2.0 s Tally timeout -> Fallback Open */
 
 /* ===================== 1. 4-Group Talkback, Talk Direct & Extend on Talkback ===================== */

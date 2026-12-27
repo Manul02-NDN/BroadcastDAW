@@ -519,6 +519,7 @@ private:
     bool     iem_talk_all_     = false;
     uint16_t iem_talk_mask_    = 0u;
     uint32_t iem_chirp_clicks_ = 0u;
+    uint32_t diag_export_clicks_ = 0u;
     Rect     iem_qr_rect_{};
     chrono::iem::QrMatrix iem_qr_matrix_{};
     std::string iem_qr_uri_;

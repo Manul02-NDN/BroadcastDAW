@@ -227,13 +227,18 @@ void DawMatrixView::draw(Canvas &c) {
     c.fill({ vx, vy, vw, vh }, { c_blue.r, c_blue.g, c_blue.b, 0.14f });
     c.stroke({ vx, vy, vw, vh }, c_blue, 1.5f);
 
+    /* O(V_r * V_c) Frustum Culling Bounds: strictly zero full-axis scans per frame */
+    const size_t c0 = static_cast<size_t>(std::max(0, static_cast<int>(std::floor(scroll_x_ / cp))));
+    const size_t c1 = std::min(cols_.size(), static_cast<size_t>(std::max(0, static_cast<int>(std::ceil((scroll_x_ + grid_rect_.w) / cp)) + 1)));
+    const size_t r0 = static_cast<size_t>(std::max(0, static_cast<int>(std::floor(scroll_y_ / cp))));
+    const size_t r1 = std::min(rows_.size(), static_cast<size_t>(std::max(0, static_cast<int>(std::ceil((scroll_y_ + grid_rect_.h) / cp)) + 1)));
+
     /* 3. Top Sticky Axis (Group Headers + 45° Angled Column Labels + Output LEDs) */
     c.fill_rounded(top_axis_rect_, 6.0f, bg_card);
     c.stroke_rounded(top_axis_rect_, 6.0f, brd, 1.0f);
     c.push_clip(top_axis_rect_);
-    for (size_t ci = 0; ci < cols_.size(); ++ci) {
+    for (size_t ci = c0; ci < c1; ++ci) {
         const float cx = grid_rect_.x + static_cast<float>(ci) * cp - scroll_x_;
-        if (cx + cp < top_axis_rect_.x || cx > top_axis_rect_.x + top_axis_rect_.w) continue;
         const auto &col = cols_[ci];
         if (static_cast<int>(ci) == hover_col_) {
             c.fill({ cx, top_axis_rect_.y, cp, top_axis_rect_.h }, c_cross);
@@ -243,8 +248,11 @@ void DawMatrixView::draw(Canvas &c) {
         /* 45-degree angled destination channel label */
         c.text_angled(cx + cp * 0.5f, top_axis_rect_.y + top_axis_rect_.h - 14.0f, -45.0f,
                       col.label, Font::Small, (static_cast<int>(ci) == hover_col_) ? txt : txt_sec);
-        /* Output LED dot at base of column */
-        const bool has_sig = m_.count_routes_between(0u, m_.src_count(), col.ch_index, col.ch_span) > 0u;
+        /* Output LED dot at base of column (O(1) precomputed count) */
+        bool has_sig = false;
+        for (uint32_t d = col.ch_index; d < col.ch_index + col.ch_span; ++d) {
+            if (m_.dst_active_count(d) > 0u) { has_sig = true; break; }
+        }
         c.fill({ cx + 4.0f, top_axis_rect_.y + top_axis_rect_.h - 6.0f, cp - 8.0f, 3.0f }, has_sig ? c_green : bg_inset);
     }
     c.pop_clip();
@@ -253,9 +261,8 @@ void DawMatrixView::draw(Canvas &c) {
     c.fill_rounded(left_axis_rect_, 6.0f, bg_card);
     c.stroke_rounded(left_axis_rect_, 6.0f, brd, 1.0f);
     c.push_clip(left_axis_rect_);
-    for (size_t ri = 0; ri < rows_.size(); ++ri) {
+    for (size_t ri = r0; ri < r1; ++ri) {
         const float ry = grid_rect_.y + static_cast<float>(ri) * cp - scroll_y_;
-        if (ry + cp < left_axis_rect_.y || ry > left_axis_rect_.y + left_axis_rect_.h) continue;
         const auto &row = rows_[ri];
         if (static_cast<int>(ri) == hover_row_) {
             c.fill({ left_axis_rect_.x, ry, left_axis_rect_.w, cp }, c_cross);
@@ -269,8 +276,11 @@ void DawMatrixView::draw(Canvas &c) {
             c.text({ left_axis_rect_.x + left_axis_rect_.w - 46.0f, ry + 2.0f, 16.0f, cp - 4.0f }, "M", Font::Small, txt, Align::Center);
             c.fill_rounded({ left_axis_rect_.x + left_axis_rect_.w - 28.0f, ry + 3.0f, 16.0f, cp - 6.0f }, 3.0f, meta.pfl_solo ? c_blue : bg_inset);
             c.text({ left_axis_rect_.x + left_axis_rect_.w - 28.0f, ry + 2.0f, 16.0f, cp - 4.0f }, "S", Font::Small, txt, Align::Center);
-            /* Live segmented input LED bar */
-            const bool active_in = m_.count_routes_between(row.ch_index, row.ch_span, 0u, m_.dst_count()) > 0u;
+            /* Live segmented input LED bar (O(1) precomputed count) */
+            bool active_in = false;
+            for (uint32_t s = row.ch_index; s < row.ch_index + row.ch_span; ++s) {
+                if (m_.src_active_count(s) > 0u) { active_in = true; break; }
+            }
             c.fill({ left_axis_rect_.x + left_axis_rect_.w - 8.0f, ry + 3.0f, 4.0f, cp - 6.0f }, active_in ? c_green : bg_inset);
         }
     }
@@ -291,28 +301,27 @@ void DawMatrixView::draw(Canvas &c) {
         c.fill({ cx, grid_rect_.y, cp, grid_rect_.h }, c_cross);
     }
 
-    /* Draw ALL visible vertical grid lines unconditionally (never tied to ri == 0!) */
-    for (size_t ci = 0; ci < cols_.size(); ++ci) {
+    /* Draw ONLY visible vertical grid lines [c0, c1) */
+    for (size_t ci = c0; ci < c1; ++ci) {
         const float cx = grid_rect_.x + static_cast<float>(ci) * cp - scroll_x_;
-        if (cx + cp < grid_rect_.x || cx > grid_rect_.x + grid_rect_.w) continue;
         c.line(cx, grid_rect_.y, cx, grid_rect_.y + grid_rect_.h, (ci % 8 == 0) ? brd_8 : brd, 1.0f);
     }
 
-    for (size_t ri = 0; ri < rows_.size(); ++ri) {
+    for (size_t ri = r0; ri < r1; ++ri) {
         const float ry = grid_rect_.y + static_cast<float>(ri) * cp - scroll_y_;
-        if (ry + cp < grid_rect_.y || ry > grid_rect_.y + grid_rect_.h) continue;
         c.line(grid_rect_.x, ry, grid_rect_.x + grid_rect_.w, ry, (ri % 8 == 0) ? brd_8 : brd, 1.0f);
 
-        for (size_t ci = 0; ci < cols_.size(); ++ci) {
+        for (size_t ci = c0; ci < c1; ++ci) {
             const float cx = grid_rect_.x + static_cast<float>(ci) * cp - scroll_x_;
-            if (cx + cp < grid_rect_.x || cx > grid_rect_.x + grid_rect_.w) continue;
 
             const auto &row = rows_[ri];
             const auto &col = cols_[ci];
             const Rect cell{ cx + 2.0f, ry + 2.0f, cp - 4.0f, cp - 4.0f };
 
             if (row.is_group_summary || col.is_group_summary) {
-                const uint32_t cnt = m_.count_routes_between(row.ch_index, row.ch_span, col.ch_index, col.ch_span);
+                const uint32_t cnt = (row.is_group_summary && col.is_group_summary)
+                    ? m_.group_pair_count(row.group_idx, col.group_idx)
+                    : m_.count_routes_between(row.ch_index, row.ch_span, col.ch_index, col.ch_span);
                 if (cnt > 0u) {
                     c.fill_rounded(cell, 4.0f, c_blue);
                     c.text(cell, std::to_string(cnt), Font::Small, { 1, 1, 1, 1 }, Align::Center);

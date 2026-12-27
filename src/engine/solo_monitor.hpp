@@ -18,7 +18,7 @@
 
 namespace daw::monitor {
 
-constexpr uint32_t kMaxSoloChannels = 64u;
+constexpr uint32_t kMaxSoloChannels = 256u;
 constexpr uint32_t kMaxSpeakers     = 12u; /* up to 7.1.4 */
 
 /* ===================== 1. 6-Mode Broadcast Solo & Backstop PFL ===================== */

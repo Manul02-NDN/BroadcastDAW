@@ -4,6 +4,7 @@
  * Copyright (c) 2026 BroadcastDAW / ChronoOS Contributors. Licensed under the MIT License.
  */
 #include "engine/daw_patch_matrix.hpp"
+#include "lanvid/lv_diag_flight_recorder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -81,7 +82,71 @@ void DawPatchMatrix::reset_defaults() {
     set_route(33u, 43u, true, 0.0f);
 
     for (uint32_t s = 0u; s < 4u; ++s) scenes_[s] = routes_;
+    rebuild_route_index();
     publish_rt_snapshot();
+}
+
+void DawPatchMatrix::configure_groups(std::vector<MatrixGroup> src_groups,
+                                      std::vector<MatrixGroup> dst_groups,
+                                      std::vector<MatrixChannelMeta> src_ch,
+                                      std::vector<MatrixChannelMeta> dst_ch) {
+    src_groups_ = std::move(src_groups);
+    dst_groups_ = std::move(dst_groups);
+    src_ch_     = std::move(src_ch);
+    dst_ch_     = std::move(dst_ch);
+    routes_.clear();
+    for (uint32_t s = 0u; s < 4u; ++s) scenes_[s].clear();
+    rebuild_route_index();
+    publish_rt_snapshot();
+}
+
+void DawPatchMatrix::rebuild_route_index() {
+    src_active_cnt_.assign(src_ch_.size(), 0u);
+    dst_active_cnt_.assign(dst_ch_.size(), 0u);
+    src_to_group_.assign(src_ch_.size(), -1);
+    dst_to_group_.assign(dst_ch_.size(), -1);
+    for (size_t gi = 0u; gi < src_groups_.size(); ++gi) {
+        const auto &g = src_groups_[gi];
+        const size_t end = std::min<size_t>(src_ch_.size(), static_cast<size_t>(g.start_ch) + g.count);
+        for (size_t c = g.start_ch; c < end; ++c) src_to_group_[c] = static_cast<int32_t>(gi);
+    }
+    for (size_t gi = 0u; gi < dst_groups_.size(); ++gi) {
+        const auto &g = dst_groups_[gi];
+        const size_t end = std::min<size_t>(dst_ch_.size(), static_cast<size_t>(g.start_ch) + g.count);
+        for (size_t c = g.start_ch; c < end; ++c) dst_to_group_[c] = static_cast<int32_t>(gi);
+    }
+    const size_t ng_s = src_groups_.size();
+    const size_t ng_d = dst_groups_.size();
+    group_pair_cnt_.assign(ng_s * ng_d, 0u);
+
+    uint32_t cap = 64u;
+    const size_t need = routes_.size() * 2u + 16u;
+    while (cap < need && cap < (1u << 24)) cap <<= 1u;
+    route_hash_.assign(cap, RouteHashSlot{});
+    route_hash_mask_ = cap - 1u;
+
+    for (size_t i = 0u; i < routes_.size(); ++i) {
+        const auto &r = routes_[i];
+        if (!r.active) continue;
+        if (r.src_ch < src_active_cnt_.size()) ++src_active_cnt_[r.src_ch];
+        if (r.dst_ch < dst_active_cnt_.size()) ++dst_active_cnt_[r.dst_ch];
+        if (r.src_ch < src_to_group_.size() && r.dst_ch < dst_to_group_.size()) {
+            const int32_t gs = src_to_group_[r.src_ch];
+            const int32_t gd = dst_to_group_[r.dst_ch];
+            if (gs >= 0 && gd >= 0 && ng_d > 0u) {
+                ++group_pair_cnt_[static_cast<size_t>(gs) * ng_d + static_cast<size_t>(gd)];
+            }
+        }
+        const uint64_t key = (static_cast<uint64_t>(r.src_ch) << 32) | static_cast<uint64_t>(r.dst_ch);
+        uint32_t slot = static_cast<uint32_t>((key * 11400714819323198485ull) >> 32) & route_hash_mask_;
+        while (route_hash_[slot].idx_plus1 != 0u) {
+            if (route_hash_[slot].key == key) break;
+            slot = (slot + 1u) & route_hash_mask_;
+        }
+        route_hash_[slot].key = key;
+        route_hash_[slot].idx_plus1 = static_cast<uint32_t>(i + 1u);
+    }
+    ++revision_;
 }
 
 void DawPatchMatrix::rename_src(uint32_t ch, const std::string &name) {
@@ -129,13 +194,38 @@ bool DawPatchMatrix::would_create_loop(uint32_t src_ch, uint32_t dst_ch) const n
 }
 
 const PatchPoint *DawPatchMatrix::find_route(uint32_t src_ch, uint32_t dst_ch) const noexcept {
-    for (const auto &r : routes_) {
-        if (r.active && r.src_ch == src_ch && r.dst_ch == dst_ch) return &r;
+    if (route_hash_.empty()) return nullptr;
+    const uint64_t key = (static_cast<uint64_t>(src_ch) << 32) | static_cast<uint64_t>(dst_ch);
+    uint32_t slot = static_cast<uint32_t>((key * 11400714819323198485ull) >> 32) & route_hash_mask_;
+    for (;;) {
+        const auto &e = route_hash_[slot];
+        if (e.idx_plus1 == 0u) return nullptr;
+        if (e.key == key) {
+            const size_t idx = static_cast<size_t>(e.idx_plus1 - 1u);
+            if (idx < routes_.size() && routes_[idx].active) return &routes_[idx];
+            return nullptr;
+        }
+        slot = (slot + 1u) & route_hash_mask_;
     }
-    return nullptr;
 }
 
 uint32_t DawPatchMatrix::count_routes_between(uint32_t src0, uint32_t src_n, uint32_t dst0, uint32_t dst_n) const noexcept {
+    if (src_n == 0u || dst_n == 0u) return 0u;
+    if (dst0 == 0u && dst_n >= dst_ch_.size()) {
+        uint32_t sum = 0u;
+        const size_t end = std::min<size_t>(src_active_cnt_.size(), static_cast<size_t>(src0) + src_n);
+        for (size_t s = src0; s < end; ++s) sum += src_active_cnt_[s];
+        return sum;
+    }
+    if (src0 == 0u && src_n >= src_ch_.size()) {
+        uint32_t sum = 0u;
+        const size_t end = std::min<size_t>(dst_active_cnt_.size(), static_cast<size_t>(dst0) + dst_n);
+        for (size_t d = dst0; d < end; ++d) sum += dst_active_cnt_[d];
+        return sum;
+    }
+    if (src_n == 1u && dst_n == 1u) {
+        return find_route(src0, dst0) != nullptr ? 1u : 0u;
+    }
     uint32_t cnt = 0u;
     for (const auto &r : routes_) {
         if (r.active && r.src_ch >= src0 && r.src_ch < src0 + src_n &&
@@ -150,24 +240,29 @@ bool DawPatchMatrix::set_route(uint32_t src_ch, uint32_t dst_ch, bool enable, fl
                                bool phase_invert, bool muted) {
     if (src_ch >= src_ch_.size() || dst_ch >= dst_ch_.size()) return false;
     if (on_air() && (dst_ch == 40u || dst_ch == 41u)) return false; /* Protect live OBS/Main broadcast tap */
-    if (enable && would_create_loop(src_ch, dst_ch)) return false;
+    if (enable && would_create_loop(src_ch, dst_ch)) {
+        LV_DIAG_RECORD(0u, LV_DIAG_DOM_MATRIX, LV_DIAG_EVT_LOOP_GUARD, src_ch, dst_ch);
+        LV_DIAG_COUNTER_INC(LV_DIAG_CTR_LOOP_GUARD_TRIPS);
+        return false;
+    }
 
-    for (auto it = routes_.begin(); it != routes_.end(); ++it) {
-        if (it->src_ch == src_ch && it->dst_ch == dst_ch) {
-            if (!enable) {
-                routes_.erase(it);
-            } else {
-                it->gain_db      = std::clamp(gain_db, -60.0f, 12.0f);
-                it->phase_invert = phase_invert;
-                it->muted        = muted;
-                it->active       = true;
-            }
-            publish_rt_snapshot();
-            return true;
+    if (const auto *existing = find_route(src_ch, dst_ch)) {
+        const size_t idx = static_cast<size_t>(existing - routes_.data());
+        if (!enable) {
+            routes_.erase(routes_.begin() + static_cast<std::ptrdiff_t>(idx));
+        } else {
+            routes_[idx].gain_db      = std::clamp(gain_db, -60.0f, 12.0f);
+            routes_[idx].phase_invert = phase_invert;
+            routes_[idx].muted        = muted;
+            routes_[idx].active       = true;
         }
+        rebuild_route_index();
+        publish_rt_snapshot();
+        return true;
     }
     if (enable) {
         routes_.push_back(PatchPoint{ src_ch, dst_ch, std::clamp(gain_db, -60.0f, 12.0f), muted, phase_invert, true });
+        rebuild_route_index();
         publish_rt_snapshot();
     }
     return true;
@@ -233,6 +328,7 @@ void DawPatchMatrix::paint_diagonal(uint32_t src0, uint32_t dst0, uint32_t count
 void DawPatchMatrix::clear_routes() {
     if (on_air()) return;
     routes_.clear();
+    rebuild_route_index();
     publish_rt_snapshot();
 }
 
@@ -247,6 +343,7 @@ bool DawPatchMatrix::recall_scene(uint32_t slot0_3) {
     if (slot0_3 >= 4u || on_air()) return false;
     routes_ = scenes_[slot0_3];
     active_scene_ = slot0_3;
+    rebuild_route_index();
     publish_rt_snapshot();
     return true;
 }
@@ -265,6 +362,7 @@ void DawPatchMatrix::publish_rt_snapshot() {
         dst.push_back(RtRoute{ r.src_ch, r.dst_ch, glin, is_unity });
     }
     active_rt_slot_.store(next, std::memory_order_release);
+    LV_DIAG_COUNTER_INC(LV_DIAG_CTR_MATRIX_SWAPS);
 }
 
 void DawPatchMatrix::process_matrix_rt(const float *const *src_ptrs, uint32_t num_src,
@@ -326,6 +424,7 @@ bool DawPatchMatrix::deserialize_json(const std::string &json) {
         if (pt.src_ch < src_ch_.size() && pt.dst_ch < dst_ch_.size()) routes_.push_back(pt);
         pos += 5;
     }
+    rebuild_route_index();
     publish_rt_snapshot();
     return true;
 }

@@ -559,7 +559,7 @@ private:
     /* v4.5.0 Phase 1 Broadcast Console Graph, FixedFxArena & Internal Signal Generator */
     graph::BroadcastBusGraph       bus_graph_;
     dsp::FixedFxArena              fx_arena_;
-    dsp::ChainFxRack               ch_chain_fx_[64];
+    std::unique_ptr<dsp::ChainFxRack[]> ch_chain_fx_{ std::make_unique<dsp::ChainFxRack[]>(256u) };
     graph::InternalSignalGenerator sig_gen_;
 
     /* v4.6.0 Phase 2 Solo / Control Room / Studio Monitor, 4-Group Talkback & Native AFV */
@@ -589,7 +589,7 @@ private:
 public:
     graph::BroadcastBusGraph       &bus_graph() noexcept { return bus_graph_; }
     dsp::FixedFxArena              &fx_arena() noexcept { return fx_arena_; }
-    dsp::ChainFxRack               &chain_fx(uint32_t ch) noexcept { return ch_chain_fx_[ch % 64u]; }
+    dsp::ChainFxRack               &chain_fx(uint32_t ch) noexcept { return ch_chain_fx_[ch % 256u]; }
     graph::InternalSignalGenerator &signal_gen() noexcept { return sig_gen_; }
     monitor::SoloMonitorEngine     &solo_monitor() noexcept { return solo_mon_; }
     const monitor::SoloMonitorEngine &solo_monitor() const noexcept { return solo_mon_; }
@@ -612,7 +612,7 @@ public:
     chrono::iem::ChronoIemServer   &iem_server() noexcept { return iem_srv_; }
     const chrono::iem::ChronoIemServer &iem_server() const noexcept { return iem_srv_; }
     show::ShowContext               show_context() noexcept {
-        return { &bus_graph_, &fx_arena_, ch_chain_fx_, &solo_mon_, &tb_matrix_, &afv_engine_, &cue_player_, &snapshots_, &actions_ };
+        return { &bus_graph_, &fx_arena_, ch_chain_fx_.get(), &solo_mon_, &tb_matrix_, &afv_engine_, &cue_player_, &snapshots_, &actions_ };
     }
 };
 

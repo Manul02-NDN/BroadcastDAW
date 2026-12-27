@@ -2,6 +2,7 @@
 
 #include "disk/poly_wav.hpp"
 #include "disk/wav.hpp"
+#include "lanvid/lv_diag_flight_recorder.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1414,6 +1415,8 @@ void Engine::clock_main() {
         const int64_t now = mono_ns();
         if (now - due > static_cast<int64_t>(period)) {
             late_blocks_.fetch_add(1u, std::memory_order_relaxed);
+            LV_DIAG_RECORD(0u, LV_DIAG_DOM_AUDIO_RT, LV_DIAG_EVT_XRUN, now - due, static_cast<int64_t>(period));
+            LV_DIAG_COUNTER_INC(LV_DIAG_CTR_AUDIO_XRUNS);
             if (now - due > static_cast<int64_t>(period * 8.0)) { k = static_cast<uint64_t>(static_cast<double>(now - t0) / period); }
         }
         process(nullptr, 0u, nullptr, 0u, c.block, due);

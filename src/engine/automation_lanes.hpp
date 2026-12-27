@@ -97,7 +97,7 @@ private:
     uint32_t sr_ = 48000u;
     float    auto_glide_ms_ = 80.0f;
     uint32_t next_lane_id_  = 1u;
-    std::array<AutoMode, 64u> track_modes_{};
+    std::array<AutoMode, 256u> track_modes_{};
 
     std::vector<AutomationLane> lanes_;
     std::vector<AutomationLane> rt_slots_[2]{};

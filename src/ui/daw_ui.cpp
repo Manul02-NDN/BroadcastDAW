@@ -9,6 +9,7 @@
 #include "engine/daw_patch_matrix.hpp"
 #include "ui/daw_matrix_view.hpp"
 #include "ui/cfx_ui_shell.hpp"
+#include "lanvid/lv_diag_flight_recorder.h"
 
 #include <algorithm>
 #include <cmath>
@@ -393,6 +394,7 @@ void DawUi::remove_strip(StripType type, uint32_t index) {
 }
 
 void DawUi::tick() {
+    lv_diag_ui_heartbeat();
     e_.flush_routing();
     st_ = e_.status();
     plan_ = e_.plan_copy();
@@ -1939,6 +1941,31 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
         { x2 + 276.0f, y0 + 262.0f, 110.0f, 26.0f },
         [this] { e_.set_stage_talkback(!e_.stage_talkback()); st_ = e_.status(); build(); },
         [this] { return e_.stage_talkback(); }, P.cyan, 6.0f, ov);
+
+    /* Sovereign Flight Recorder Diagnostics (Policy Toggle + .lvdiag Export) */
+    const bool diag_on = (lv_diag_is_enabled_fast() != 0);
+    add("diag.policy", diag_on ? "Діагностика: ON" : "Діагностика: OFF", Kind::Toggle,
+        { x2 + 12.0f, y0 + 296.0f, 134.0f, 26.0f },
+        [this] {
+            const int next = (lv_diag_is_enabled_fast() != 0) ? 0 : 1;
+            (void)lv_diag_set_policy_enabled(next);
+            ++view_epoch_;
+            say(next ? "Діагностика (Flight Recorder): ON" : "Діагностика (Flight Recorder): OFF");
+            build();
+        },
+        [] { return lv_diag_is_enabled_fast() != 0; }, P.green, 6.0f, ov);
+    add("diag.export", "Експортувати діагностику (.lvdiag)", Kind::Button,
+        { x2 + 152.0f, y0 + 296.0f, 234.0f, 26.0f },
+        [this] {
+            ++diag_export_clicks_;
+            ++view_epoch_;
+            const std::string base_dir = e_.config().rec_dir.empty() ? std::string(".") : e_.config().rec_dir;
+            const std::string out_path = base_dir + "/BroadcastDAW_diagnostics.lvdiag";
+            const int ok = lv_diag_export_report(out_path.c_str(), "{\"app\":\"BroadcastDAW\"}");
+            say(ok ? "Діагностику збережено (.lvdiag)" : "Помилка експорту діагностики");
+            build();
+        },
+        nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
 }
 
 /* ============================================================================
@@ -4002,6 +4029,8 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(nle_action_clicks_);
     put_u32(detach_clicks_);
     put_u32(afv_cam_);
+    put_u32(static_cast<uint32_t>(lv_diag_is_enabled_fast()));
+    put_u32(diag_export_clicks_);
     if (matrix_view_) put_u64(matrix_view_->state_fingerprint());
     if (with_epochs) {
         put_u64(view_epoch_);

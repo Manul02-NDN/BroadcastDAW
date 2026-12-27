@@ -132,7 +132,7 @@ struct GraphTopology {
     std::array<dsp::BusFormat, kSubBusses>  sub_formats{};
 
     /* Per-channel routing (up to 64 active console channels in Phase 1 graph) */
-    static constexpr uint32_t kGraphCh = 64u;
+    static constexpr uint32_t kGraphCh = 256u;
     struct ChanAssign {
         uint8_t  main_mask  = 0x01u; /* bitmask of Mains 0..7 */
         uint16_t sub_mask   = 0u;    /* bitmask of Subs 0..15 */

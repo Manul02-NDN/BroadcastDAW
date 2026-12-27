@@ -63,6 +63,7 @@ public:
     }
 
     void layout(const Rect &bounds);
+    void refresh_axes() { rebuild_axes(); }
     void draw(Canvas &c);
 
     bool pointer_down(float x, float y, int click_count = 1, bool shift = false, bool right_btn = false);

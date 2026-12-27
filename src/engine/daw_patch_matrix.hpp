@@ -17,7 +17,7 @@
 
 namespace daw::matrix {
 
-constexpr uint32_t kDawMatrixMaxCh = 64u;
+constexpr uint32_t kDawMatrixMaxCh = 256u;
 
 struct MatrixGroup {
     std::string name;
@@ -48,6 +48,11 @@ public:
     DawPatchMatrix();
 
     void reset_defaults();
+    void configure_groups(std::vector<MatrixGroup> src_groups,
+                          std::vector<MatrixGroup> dst_groups,
+                          std::vector<MatrixChannelMeta> src_ch,
+                          std::vector<MatrixChannelMeta> dst_ch);
+    uint64_t revision() const noexcept { return revision_; }
     void set_on_air(bool on) noexcept { on_air_.store(on, std::memory_order_release); }
     bool on_air() const noexcept { return on_air_.load(std::memory_order_acquire); }
     void set_loop_guard(bool on) noexcept { loop_guard_ = on; }
@@ -87,6 +92,17 @@ public:
 
     const PatchPoint *find_route(uint32_t src_ch, uint32_t dst_ch) const noexcept;
     uint32_t count_routes_between(uint32_t src0, uint32_t src_n, uint32_t dst0, uint32_t dst_n) const noexcept;
+    uint32_t src_active_count(uint32_t src_ch) const noexcept {
+        return src_ch < src_active_cnt_.size() ? src_active_cnt_[src_ch] : 0u;
+    }
+    uint32_t dst_active_count(uint32_t dst_ch) const noexcept {
+        return dst_ch < dst_active_cnt_.size() ? dst_active_cnt_[dst_ch] : 0u;
+    }
+    uint32_t group_pair_count(uint32_t src_group, uint32_t dst_group) const noexcept {
+        const size_t ng_d = dst_groups_.size();
+        const size_t idx = static_cast<size_t>(src_group) * ng_d + static_cast<size_t>(dst_group);
+        return (ng_d > 0u && idx < group_pair_cnt_.size()) ? group_pair_cnt_[idx] : 0u;
+    }
     const std::vector<PatchPoint> &routes() const noexcept { return routes_; }
 
     /* Quick Scenes A/B/C/D */
@@ -108,10 +124,12 @@ public:
 
 private:
     bool would_create_loop(uint32_t src_ch, uint32_t dst_ch) const noexcept;
+    void rebuild_route_index();
 
     std::atomic<bool> on_air_{false};
     bool     loop_guard_   = true;
     uint32_t active_scene_ = 0u;
+    uint64_t revision_     = 0u;
 
     std::vector<MatrixGroup>       src_groups_;
     std::vector<MatrixGroup>       dst_groups_;
@@ -119,6 +137,19 @@ private:
     std::vector<MatrixChannelMeta> dst_ch_;
     std::vector<PatchPoint>        routes_;
     std::array<std::vector<PatchPoint>, 4u> scenes_{};
+
+    /* O(1) flat open-addressed route lookup & precomputed axis/group counts */
+    struct RouteHashSlot {
+        uint64_t key = 0ull;
+        uint32_t idx_plus1 = 0u;
+    };
+    std::vector<RouteHashSlot> route_hash_;
+    uint32_t                   route_hash_mask_ = 0u;
+    std::vector<uint32_t>      src_active_cnt_;
+    std::vector<uint32_t>      dst_active_cnt_;
+    std::vector<uint32_t>      group_pair_cnt_;
+    std::vector<int32_t>       src_to_group_;
+    std::vector<int32_t>       dst_to_group_;
 
     /* Lock-Free RCU double-buffered RT route table */
     struct RtRoute {
