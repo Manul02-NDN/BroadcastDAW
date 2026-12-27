@@ -10,6 +10,7 @@
 #include "ui/daw_matrix_view.hpp"
 #include "ui/cfx_ui_shell.hpp"
 #include "lanvid/lv_diag_flight_recorder.h"
+#include "common/daw_studio_bundle.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1963,6 +1964,26 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
             const std::string out_path = base_dir + "/BroadcastDAW_diagnostics.lvdiag";
             const int ok = lv_diag_export_report(out_path.c_str(), "{\"app\":\"BroadcastDAW\"}");
             say(ok ? "Діагностику збережено (.lvdiag)" : "Помилка експорту діагностики");
+            build();
+        },
+        nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
+    add("diag.studio_bundle", "Зібрати діагностику студії (studio_bundle.lvdiag)", Kind::Button,
+        { x2 + 12.0f, y0 + 328.0f, 374.0f, 26.0f },
+        [this] {
+            ++diag_bundle_clicks_;
+            ++view_epoch_;
+            const std::string base_dir = e_.config().rec_dir.empty() ? std::string(".") : e_.config().rec_dir;
+            const std::string out_path = base_dir + "/studio_bundle.lvdiag";
+            std::vector<daw::diag::StudioPeer> peers;
+            if (!tandem_ip_text_.empty()) {
+                peers.push_back({ "chronoos_stagebox", "ChronoOS Stagebox", tandem_ip_text_, 8080u, true });
+            }
+            if (!peer_text_.empty()) {
+                peers.push_back({ "cfab_peer", "CrossLink Peer", peer_text_, 8080u, true });
+                peers.push_back({ "lvsp_peer", "LVSP Peer", peer_text_, 5029u, false });
+            }
+            const auto res = daw::diag::collect_studio_bundle(out_path, peers, 80);
+            say(res.ok ? "studio_bundle.lvdiag збережено" : "Помилка збору studio_bundle.lvdiag");
             build();
         },
         nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
@@ -4031,6 +4052,7 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(afv_cam_);
     put_u32(static_cast<uint32_t>(lv_diag_is_enabled_fast()));
     put_u32(diag_export_clicks_);
+    put_u32(diag_bundle_clicks_);
     if (matrix_view_) put_u64(matrix_view_->state_fingerprint());
     if (with_epochs) {
         put_u64(view_epoch_);
