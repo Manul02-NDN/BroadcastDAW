@@ -37,6 +37,15 @@ endif()
 add_test(NAME test_phase_d_clap_bridge_50 COMMAND test_phase_d_clap_bridge_50)
 set_tests_properties(test_phase_d_clap_bridge_50 PROPERTIES ENVIRONMENT "CHRONOFX_CLAP_PATH=$<TARGET_FILE:ChronoFX_clap>;CHRONOFX_PATH=${CMAKE_BINARY_DIR}/PlugIns_CFX" RUN_SERIAL TRUE TIMEOUT 180)
 
+add_executable(test_diag_flight_recorder_zero_rt_overhead test_diag_flight_recorder_zero_rt_overhead.cpp)
+target_include_directories(test_diag_flight_recorder_zero_rt_overhead PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_options(test_diag_flight_recorder_zero_rt_overhead PRIVATE ${DAW_WARN})
+if(NOT WIN32)
+    target_link_libraries(test_diag_flight_recorder_zero_rt_overhead PRIVATE pthread)
+endif()
+add_test(NAME test_diag_flight_recorder_zero_rt_overhead COMMAND test_diag_flight_recorder_zero_rt_overhead)
+set_tests_properties(test_diag_flight_recorder_zero_rt_overhead PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance
