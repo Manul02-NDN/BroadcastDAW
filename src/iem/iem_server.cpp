@@ -11,8 +11,10 @@
 #include <cstdio>
 #include <cstring>
 
-#if defined(__AVX2__)
-#include <immintrin.h>
+#include "dsp/daw_cpu_simd.hpp"
+#include "dsp/daw_simd_avx2.hpp"
+#if defined(_MSC_VER)
+#include <intrin.h>
 #endif
 
 #if defined(_WIN32)
@@ -430,42 +432,13 @@ void ChronoIemServer::process_matrix_and_dsp_rt(const float *const *in_channels,
             if (ch_solo_[b][c]) { bus_has_solo = true; break; }
         }
 
-#if defined(__AVX2__)
-        /* Fast YMM register-blocked AVX2 FMA path for 48/24/16-sample blocks when steady! */
+#if defined(DAW_HAVE_RUNTIME_AVX2)
+        /* Fast YMM register-blocked AVX2 FMA path (runtime CPUID+XGETBV gated) for 48/24/16-sample blocks when steady! */
         const bool any_ramp = (ramp_mask_[b][0] | ramp_mask_[b][1] | ramp_mask_[b][2] | ramp_mask_[b][3]) != 0u;
-        if (!any_ramp && !bus_has_solo && (frames == 48u || frames == 24u || frames == 16u)) {
-            const uint32_t vecs = frames >> 3; /* 6, 3, or 2 YMM vectors */
-            __m256 acc_l[6], acc_r[6];
-            for (uint32_t v = 0u; v < vecs; ++v) {
-                acc_l[v] = _mm256_setzero_ps();
-                acc_r[v] = _mm256_setzero_ps();
-            }
-            for (uint32_t w = 0u; w < 4u; ++w) {
-                uint64_t mask = active_mask_[b][w];
-                while (mask != 0u) {
-#if defined(_MSC_VER)
-                    unsigned long bit = 0;
-                    _BitScanForward64(&bit, mask);
-#else
-                    const unsigned long bit = static_cast<unsigned long>(__builtin_ctzll(mask));
-#endif
-                    mask &= (mask - 1u);
-                    const uint32_t c = (w << 6) + static_cast<uint32_t>(bit);
-                    if (c >= nch || !in_channels[c]) continue;
-                    const float *src = in_channels[c];
-                    const __m256 vgl = _mm256_set1_ps(cur_gain_l_[b][c]);
-                    const __m256 vgr = _mm256_set1_ps(cur_gain_r_[b][c]);
-                    for (uint32_t v = 0u; v < vecs; ++v) {
-                        const __m256 vs = _mm256_loadu_ps(src + (v << 3));
-                        acc_l[v] = _mm256_fmadd_ps(vs, vgl, acc_l[v]);
-                        acc_r[v] = _mm256_fmadd_ps(vs, vgr, acc_r[v]);
-                    }
-                }
-            }
-            for (uint32_t v = 0u; v < vecs; ++v) {
-                _mm256_storeu_ps(ol + (v << 3), acc_l[v]);
-                _mm256_storeu_ps(or_ + (v << 3), acc_r[v]);
-            }
+        if (!any_ramp && !bus_has_solo && (frames == 48u || frames == 24u || frames == 16u) && daw::simd::cpu_has_avx2_fma()) {
+            daw::simd::iem_mix_steady_avx2(
+                in_channels, nch, active_mask_[b].data(),
+                cur_gain_l_[b].data(), cur_gain_r_[b].data(), ol, or_, frames);
             const bool bus_tb = tb_on && ((tb_mask & (1u << b)) != 0u);
             bus_dsp_[b].process_rt(ol, or_, frames, talkback_mono, bus_tb);
             continue;
@@ -499,17 +472,12 @@ void ChronoIemServer::process_matrix_and_dsp_rt(const float *const *in_channels,
                     cur_gain_r_[b][c] = tr;
                     ramp_mask_[b][w] &= ~(uint64_t(1) << bit);
                     if (tl != 0.0f || tr != 0.0f) {
-                        uint32_t i = 0u;
-#if defined(__AVX2__)
-                        const __m256 vgl = _mm256_set1_ps(tl);
-                        const __m256 vgr = _mm256_set1_ps(tr);
-                        for (; i + 8u <= frames; i += 8u) {
-                            const __m256 vs = _mm256_loadu_ps(src + i);
-                            _mm256_storeu_ps(ol + i, _mm256_fmadd_ps(vs, vgl, _mm256_loadu_ps(ol + i)));
-                            _mm256_storeu_ps(or_ + i, _mm256_fmadd_ps(vs, vgr, _mm256_loadu_ps(or_ + i)));
-                        }
+#if defined(DAW_HAVE_RUNTIME_AVX2)
+                        if (daw::simd::cpu_has_avx2_fma()) {
+                            daw::simd::iem_mix_add_ch_avx2(src, tl, tr, ol, or_, frames);
+                        } else
 #endif
-                        for (; i < frames; ++i) {
+                        for (uint32_t i = 0u; i < frames; ++i) {
                             const float s = src[i];
                             ol[i] += s * tl;
                             or_[i] += s * tr;

@@ -21,7 +21,7 @@ endif()
 
 if(MSVC)
     # C4324: alignas(64) padding of the SHM / ring structures is intended (cache-line separation)
-    set(DAW_WARN /W4 /WX /permissive- /utf-8 /arch:AVX2 /wd4324)
+    set(DAW_WARN /W4 /WX /permissive- /utf-8 /wd4324)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN)
     # Match macOS/Linux 8 MiB main-thread stack size across all executables and tests
     add_link_options(/STACK:8388608)
@@ -70,6 +70,19 @@ add_library(daw_engine STATIC
     src/ui/daw_ui.cpp
     src/iem/iem_server.cpp
 )
+set(_DAW_IS_X86_64 FALSE)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64" OR CMAKE_OSX_ARCHITECTURES MATCHES "x86_64" OR (MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "ARM64"))
+    set(_DAW_IS_X86_64 TRUE)
+endif()
+if(_DAW_IS_X86_64)
+    target_sources(daw_engine PRIVATE src/dsp/daw_simd_avx2.cpp)
+    target_compile_definitions(daw_engine PUBLIC DAW_HAVE_RUNTIME_AVX2=1)
+    if(MSVC)
+        set_source_files_properties(src/dsp/daw_simd_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+    else()
+        set_source_files_properties(src/dsp/daw_simd_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+    endif()
+endif()
 if(APPLE)
     target_sources(daw_engine PRIVATE src/io/audio_device_mac.cpp)
     target_link_libraries(daw_engine PUBLIC "-framework CoreAudio" "-framework CoreFoundation")

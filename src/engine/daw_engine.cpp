@@ -11,10 +11,11 @@
 #include <ctime>
 #include <filesystem>
 
+#include "dsp/daw_cpu_simd.hpp"
+#include "dsp/daw_simd_avx2.hpp"
+
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
-#elif defined(__AVX2__)
-#include <immintrin.h>
 #endif
 
 #if defined(_WIN32)
@@ -1556,30 +1557,38 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             if (w != nullptr) {
                 for (uint32_t i = 0; i < n; ++i) d[i] = src[i] * g * w[i];
             } else {
-                uint32_t i = 0u;
 #if defined(__ARM_NEON)
+                uint32_t i = 0u;
                 const float32x4_t vg = vdupq_n_f32(g);
                 for (; i + 4u <= n; i += 4u) vst1q_f32(d + i, vmulq_f32(vld1q_f32(src + i), vg));
-#elif defined(__AVX2__)
-                const __m256 vg = _mm256_set1_ps(g);
-                for (; i + 8u <= n; i += 8u) _mm256_storeu_ps(d + i, _mm256_mul_ps(_mm256_loadu_ps(src + i), vg));
-#endif
                 for (; i < n; ++i) d[i] = src[i] * g;
+#else
+#if defined(DAW_HAVE_RUNTIME_AVX2)
+                if (daw::simd::cpu_has_avx2_fma()) {
+                    daw::simd::gain_copy_avx2(d, src, g, n);
+                } else
+#endif
+                for (uint32_t i = 0u; i < n; ++i) d[i] = src[i] * g;
+#endif
             }
             used[b] = 1u;
         } else {
             if (w != nullptr) {
                 for (uint32_t i = 0; i < n; ++i) d[i] += src[i] * g * w[i];
             } else {
-                uint32_t i = 0u;
 #if defined(__ARM_NEON)
+                uint32_t i = 0u;
                 const float32x4_t vg = vdupq_n_f32(g);
                 for (; i + 4u <= n; i += 4u) vst1q_f32(d + i, vmlaq_f32(vld1q_f32(d + i), vld1q_f32(src + i), vg));
-#elif defined(__AVX2__)
-                const __m256 vg = _mm256_set1_ps(g);
-                for (; i + 8u <= n; i += 8u) _mm256_storeu_ps(d + i, _mm256_add_ps(_mm256_loadu_ps(d + i), _mm256_mul_ps(_mm256_loadu_ps(src + i), vg)));
-#endif
                 for (; i < n; ++i) d[i] += src[i] * g;
+#else
+#if defined(DAW_HAVE_RUNTIME_AVX2)
+                if (daw::simd::cpu_has_avx2_fma()) {
+                    daw::simd::gain_mac_avx2(d, src, g, n);
+                } else
+#endif
+                for (uint32_t i = 0u; i < n; ++i) d[i] += src[i] * g;
+#endif
             }
         }
     };
@@ -1797,20 +1806,17 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             }
             pk_f = vmaxvq_f32(vpk);
             e_f = vaddvq_f32(ven);
-#elif defined(__AVX2__)
-            const __m256 vscale = _mm256_set1_ps(kS24Inv);
-            const __m256 vmask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
-            __m256 vpk = _mm256_setzero_ps(), ven = _mm256_setzero_ps();
-            for (; i + 8u <= n; i += 8u) {
-                const __m256 vf = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(s + i))), vscale);
-                _mm256_storeu_ps(x + i, vf);
-                vpk = _mm256_max_ps(vpk, _mm256_and_ps(vf, vmask));
-                ven = _mm256_add_ps(ven, _mm256_mul_ps(vf, vf));
+            for (; i < n; ++i) {
+                const float vf = s24_to_f(s[i]);
+                x[i] = vf;
+                pk_f = std::max(pk_f, std::fabs(vf));
+                e_f += vf * vf;
             }
-            alignas(32) float tpk[8], ten[8];
-            _mm256_store_ps(tpk, vpk);
-            _mm256_store_ps(ten, ven);
-            for (int k = 0; k < 8; ++k) { pk_f = std::max(pk_f, tpk[k]); e_f += ten[k]; }
+#else
+#if defined(DAW_HAVE_RUNTIME_AVX2)
+            if (daw::simd::cpu_has_avx2_fma()) {
+                daw::simd::int24_to_f32_peak_energy_avx2(s, x, n, kS24Inv, pk_f, e_f);
+            } else
 #endif
             for (; i < n; ++i) {
                 const float vf = s24_to_f(s[i]);
@@ -1818,6 +1824,7 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
                 pk_f = std::max(pk_f, std::fabs(vf));
                 e_f += vf * vf;
             }
+#endif
             t.meter.publish(pk_f, std::sqrt(e_f / static_cast<float>(n)), pk_f >= static_cast<float>(kS24Max) * kS24Inv);
             ch_mode_[ti] = 1u;
             continue;

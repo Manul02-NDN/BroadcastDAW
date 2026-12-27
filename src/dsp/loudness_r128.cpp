@@ -4,10 +4,11 @@
 #include <cmath>
 #include <cstring>
 
+#include "daw_cpu_simd.hpp"
+#include "daw_simd_avx2.hpp"
+
 #if defined(__ARM_NEON)
 #include <arm_neon.h>
-#elif defined(__AVX2__)
-#include <immintrin.h>
 #endif
 
 namespace daw::dsp {
@@ -133,21 +134,12 @@ float TruePeakDetector4x::process_sample(float x) {
         const float y = std::fabs(vaddvq_f32(acc));
         if (y > pk) pk = y;
     }
-#elif defined(__AVX2__)
-    const __m256 v0 = _mm256_loadu_ps(v + 0);
-    const __m256 v1 = _mm256_loadu_ps(v + 8);
-    for (uint32_t p = 1u; p < 4u; ++p) {
-        const float *h = T.h[p];
-        __m256 acc = _mm256_add_ps(_mm256_mul_ps(v0, _mm256_load_ps(h + 0)),
-                                   _mm256_mul_ps(v1, _mm256_load_ps(h + 8)));
-        const __m128 hi = _mm256_extractf128_ps(acc, 1);
-        __m128 s = _mm_add_ps(_mm256_castps256_ps128(acc), hi);
-        s = _mm_add_ps(s, _mm_movehl_ps(s, s));
-        s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
-        const float y = std::fabs(_mm_cvtss_f32(s));
-        if (y > pk) pk = y;
-    }
 #else
+#if defined(DAW_HAVE_RUNTIME_AVX2)
+    if (daw::simd::cpu_has_avx2_fma()) {
+        return daw::simd::r128_true_peak_4x_avx2(v, T.h, pk);
+    }
+#endif
     for (uint32_t p = 1u; p < 4u; ++p) {
         const float *h = T.h[p];
         float s = 0.0f;
