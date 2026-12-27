@@ -754,7 +754,7 @@ void DawUi::build_topbar() {
                 if (!e_.set_vsc_all(want)) say("VSC заблоковано в ON AIR");
                 else { st_ = e_.status(); plan_ = e_.plan_copy(); build(); }
             },
-            [this] { return true; }, st_.vsc_channels > 0u ? P.blue : P.green, 7.0f);
+            [] { return true; }, st_.vsc_channels > 0u ? P.blue : P.green, 7.0f);
         rx -= 5.0f;
     }
 
