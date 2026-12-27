@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <sstream>
@@ -43,6 +44,7 @@
 #include <CoreAudio/CoreAudio.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -54,6 +56,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <fstream>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
@@ -70,7 +73,13 @@ namespace chrono::fabric2 {
 
 constexpr uint16_t kCfab2CtrlPort    = 50218u;
 constexpr uint16_t kCfab2TrunkPort   = 50219u;
+constexpr uint16_t kCfab2HttpPort    = 8080u;
 constexpr const char *kCfab2Mcast    = "239.255.50.200";
+constexpr uint8_t  kCfabMsgDiscover  = 3u;
+constexpr uint8_t  kCfabMsgBeacon    = 4u;
+constexpr uint8_t  kCfabMsgBeaconAlt = 5u;
+constexpr uint8_t  kCfabMsgInventory = 6u;
+constexpr uint8_t  kCfabMsgInvAck    = 7u;
 constexpr size_t   kHmac64Bytes      = 8u;
 constexpr size_t   kAudioHdrBytes    = 24u;
 constexpr size_t   kTileSubhdrBytes  = 4u;
@@ -860,12 +869,68 @@ public:
         return tc;
     }
 
+    static bool parse_server_endpoint(const std::string &spec, std::string &host_out,
+                                      uint16_t &port_out, uint16_t default_port = kCfab2CtrlPort) {
+        host_out.clear();
+        port_out = default_port;
+        if (spec.empty()) return false;
+        const size_t colon = spec.rfind(':');
+        if (colon != std::string::npos && spec.find(':') == colon) {
+            host_out = spec.substr(0u, colon);
+            const std::string pstr = spec.substr(colon + 1u);
+            if (!pstr.empty()) {
+                const long p = std::strtol(pstr.c_str(), nullptr, 10);
+                if (p > 0 && p <= 65535) port_out = static_cast<uint16_t>(p);
+            }
+        } else {
+            host_out = spec;
+        }
+        return !host_out.empty();
+    }
+
+    static std::string resolve_ipv4_host(const std::string &host) {
+        if (host.empty()) return "";
+        struct in_addr ina{};
+        if (::inet_pton(AF_INET, host.c_str(), &ina) == 1) return host;
+        struct addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_DGRAM;
+        struct addrinfo *res = nullptr;
+        std::string resolved;
+        if (::getaddrinfo(host.c_str(), nullptr, &hints, &res) == 0 && res != nullptr) {
+            const auto *sin = reinterpret_cast<const struct sockaddr_in *>(res->ai_addr);
+            char ipbuf[INET_ADDRSTRLEN]{};
+            if (::inet_ntop(AF_INET, &sin->sin_addr, ipbuf, sizeof(ipbuf)) != nullptr) {
+                resolved = ipbuf;
+            }
+            ::freeaddrinfo(res);
+        }
+        return resolved;
+    }
+
     /* Background non-RT CFAB2 Discovery & Inventory Beacon Agent */
-    bool start_agent(const std::string &node_name = "", const std::string &server_hint = "") {
+    bool start_agent(const std::string &node_name = "", const std::string &server_hint = "",
+                     uint16_t ctrl_port = kCfab2CtrlPort, bool bind_ctrl_port = true,
+                     bool loopback_discover = false) {
         if (running_.exchange(true)) return true;
         stop_req_.store(false, std::memory_order_release);
-        node_id_ = node_name.empty() ? detect_hostname() : node_name;
-        server_ip_ = server_hint;
+        connected_.store(false, std::memory_order_release);
+        inventory_sent_.store(0u, std::memory_order_release);
+        registered_devices_.store(0u, std::memory_order_release);
+        std::string parsed_host;
+        uint16_t parsed_port = ctrl_port;
+        if (!server_hint.empty()) {
+            parse_server_endpoint(server_hint, parsed_host, parsed_port, ctrl_port);
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            node_id_ = node_name.empty() ? detect_hostname() : node_name;
+            server_ip_ = parsed_host;
+        }
+        server_hint_fixed_ = !parsed_host.empty();
+        ctrl_port_.store(parsed_port, std::memory_order_release);
+        bind_ctrl_port_ = bind_ctrl_port;
+        loopback_discover_ = loopback_discover;
         worker_ = std::thread([this]() { agent_loop(); });
         return true;
     }
@@ -875,13 +940,21 @@ public:
         stop_req_.store(true, std::memory_order_release);
         if (worker_.joinable()) worker_.join();
         running_.store(false, std::memory_order_release);
+        connected_.store(false, std::memory_order_release);
     }
 
     std::string server_ip() const { std::lock_guard<std::mutex> lk(m_); return server_ip_; }
     std::string node_id() const { std::lock_guard<std::mutex> lk(m_); return node_id_; }
+    bool is_connected() const noexcept { return connected_.load(std::memory_order_acquire); }
+    uint64_t inventory_sent_count() const noexcept { return inventory_sent_.load(std::memory_order_acquire); }
+    uint32_t registered_device_count() const noexcept { return registered_devices_.load(std::memory_order_acquire); }
+    uint16_t ctrl_port() const noexcept { return ctrl_port_.load(std::memory_order_acquire); }
+    uint16_t http_port() const noexcept { return http_port_.load(std::memory_order_acquire); }
+    void set_http_port(uint16_t port) noexcept { if (port > 0u) http_port_.store(port, std::memory_order_release); }
 
 private:
     void agent_loop() {
+        const uint16_t cport = ctrl_port_.load(std::memory_order_acquire);
 #if defined(_WIN32)
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         WSADATA wsa{};
@@ -892,6 +965,18 @@ private:
         int sock = ::socket(AF_INET, SOCK_DGRAM, 0);
         const bool ok = (sock >= 0);
 #endif
+        auto join_mcast = [&]() {
+            if (!ok || loopback_discover_) return;
+            struct ip_mreq mr{};
+            ::inet_pton(AF_INET, kCfab2Mcast, &mr.imr_multiaddr);
+            mr.imr_interface.s_addr = htonl(INADDR_ANY);
+#if defined(_WIN32)
+            (void)setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char *>(&mr), sizeof(mr));
+#else
+            (void)::setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr));
+#endif
+        };
+
         if (ok) {
             int reuse = 1, bcast = 1;
             int dscp_ef = 0xB8; /* DSCP EF 46 (Expedited Forwarding for RT audio control/trunk) */
@@ -914,32 +999,110 @@ private:
             (void)::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &rcv_tv, sizeof(rcv_tv));
             (void)::setsockopt(sock, IPPROTO_IP, IP_TOS, &dscp_ef, sizeof(dscp_ef));
 #endif
-            struct sockaddr_in ba{};
-            ba.sin_family = AF_INET;
-            ba.sin_addr.s_addr = htonl(INADDR_ANY);
-            ba.sin_port = htons(kCfab2CtrlPort);
-            if (::bind(sock, reinterpret_cast<struct sockaddr *>(&ba), sizeof(ba)) == 0) {
-                struct ip_mreq mr{};
-                ::inet_pton(AF_INET, kCfab2Mcast, &mr.imr_multiaddr);
-                mr.imr_interface.s_addr = htonl(INADDR_ANY);
-#if defined(_WIN32)
-                (void)setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, reinterpret_cast<const char *>(&mr), sizeof(mr));
-#else
-                (void)::setsockopt(sock, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mr, sizeof(mr));
-#endif
+            if (bind_ctrl_port_) {
+                struct sockaddr_in ba{};
+                ba.sin_family = AF_INET;
+                ba.sin_addr.s_addr = htonl(INADDR_ANY);
+                ba.sin_port = htons(cport);
+                if (::bind(sock, reinterpret_cast<struct sockaddr *>(&ba), sizeof(ba)) == 0) {
+                    join_mcast();
+                }
             }
         }
+
         auto devs = enumerate_local_devices();
+        registered_devices_.store(static_cast<uint32_t>(devs.size()), std::memory_order_release);
         uint64_t seq = 1u;
-        auto last_push = std::chrono::steady_clock::now() - std::chrono::seconds(5);
+
+        auto send_raw = [&](const uint8_t *data, size_t len, const char *ip_str) -> bool {
+            if (!ok || !data || len == 0u || !ip_str || ip_str[0] == '\0') return false;
+            struct sockaddr_in dst{};
+            dst.sin_family = AF_INET;
+            dst.sin_port = htons(cport);
+            if (::inet_pton(AF_INET, ip_str, &dst.sin_addr) != 1) return false;
+#if defined(_WIN32)
+            return sendto(sock, reinterpret_cast<const char *>(data), int(len), 0,
+                          reinterpret_cast<struct sockaddr *>(&dst), sizeof(dst)) > 0;
+#else
+            return ::sendto(sock, data, len, 0,
+                            reinterpret_cast<struct sockaddr *>(&dst), sizeof(dst)) > 0;
+#endif
+        };
+
+        auto send_discover = [&]() {
+            uint8_t probe[24]{};
+            probe[0] = 'C'; probe[1] = 'F'; probe[2] = 'A'; probe[3] = 'B';
+            probe[4] = 1u;
+            probe[5] = kCfabMsgDiscover;
+            detail::store_le16(probe + 6, 0x0002u);
+            detail::store_le64(probe + 8, seq++);
+            if (loopback_discover_) {
+                (void)send_raw(probe, sizeof(probe), "127.0.0.1");
+            } else {
+                (void)send_raw(probe, sizeof(probe), kCfab2Mcast);
+                (void)send_raw(probe, sizeof(probe), "255.255.255.255");
+            }
+        };
+
+        auto send_inventory = [&](const std::string &sip, const std::string &nid) -> bool {
+            const std::string resolved = resolve_ipv4_host(sip);
+            if (resolved.empty()) return false;
+            const std::string lip = loopback_discover_ ? "127.0.0.1" : detect_lan_ip(resolved);
+            const std::string js = build_inventory_json(nid, lip, devs);
+            if (js.size() > 3800u) return false;
+            std::vector<uint8_t> pkt(24u + js.size());
+            pkt[0] = 'C'; pkt[1] = 'F'; pkt[2] = 'A'; pkt[3] = 'B';
+            pkt[4] = 1u; pkt[5] = kCfabMsgInventory;
+            detail::store_le16(pkt.data() + 6, 0x0002u);
+            detail::store_le64(pkt.data() + 8, seq++);
+            detail::store_le32(pkt.data() + 16, 0u);
+            detail::store_le16(pkt.data() + 20, static_cast<uint16_t>(js.size()));
+            detail::store_le16(pkt.data() + 22, static_cast<uint16_t>(devs.size()));
+            std::memcpy(pkt.data() + 24, js.data(), js.size());
+            if (send_raw(pkt.data(), pkt.size(), resolved.c_str())) {
+                inventory_sent_.fetch_add(1u, std::memory_order_release);
+                return true;
+            }
+            return false;
+        };
+
+        const auto init_now = std::chrono::steady_clock::now();
+        auto last_push      = init_now - std::chrono::seconds(5);
+        auto last_discover  = init_now - std::chrono::seconds(5);
+        auto last_net_check = init_now;
+        auto last_server_rx = init_now;
+        bool need_immediate_push = server_hint_fixed_;
+        std::string last_lan_ip = loopback_discover_ ? "127.0.0.1" : detect_lan_ip("");
+
         while (!stop_req_.load(std::memory_order_acquire)) {
+            const auto now = std::chrono::steady_clock::now();
+            std::string sip, nid;
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                sip = server_ip_;
+                nid = node_id_;
+            }
+
+            if (ok && sip.empty() && (now - last_discover) >= std::chrono::milliseconds(250)) {
+                send_discover();
+                last_discover = now;
+            }
+
+            if (ok && !sip.empty() && (need_immediate_push || (now - last_push) >= std::chrono::seconds(2))) {
+                if (send_inventory(sip, nid) && server_hint_fixed_) {
+                    connected_.store(true, std::memory_order_release);
+                }
+                last_push = now;
+                need_immediate_push = false;
+            }
+
             if (ok) {
                 fd_set rfds;
                 FD_ZERO(&rfds);
                 FD_SET(sock, &rfds);
                 struct timeval tv{};
                 tv.tv_sec = 0;
-                tv.tv_usec = 200000;
+                tv.tv_usec = 50000; /* 50 ms snappy discovery & shutdown */
 #if defined(_WIN32)
                 const int sr = select(0, &rfds, nullptr, nullptr, &tv);
 #else
@@ -957,54 +1120,56 @@ private:
                                                  reinterpret_cast<struct sockaddr *>(&src), &slen);
 #endif
                     if (n >= 24 && buf[0] == 'C' && buf[1] == 'F' && buf[2] == 'A' && buf[3] == 'B' &&
-                        (buf[5] == 4u || buf[5] == 5u)) {
-                        char sip[INET_ADDRSTRLEN]{};
-                        ::inet_ntop(AF_INET, &src.sin_addr, sip, sizeof(sip));
-                        if (sip[0] != '\0') {
-                            std::lock_guard<std::mutex> lk(m_);
-                            server_ip_ = sip;
+                        (buf[5] == kCfabMsgBeacon || buf[5] == kCfabMsgBeaconAlt || buf[5] == kCfabMsgInvAck)) {
+                        char src_ip[INET_ADDRSTRLEN]{};
+                        ::inet_ntop(AF_INET, &src.sin_addr, src_ip, sizeof(src_ip));
+                        if (src_ip[0] != '\0') {
+                            bool newly_discovered = false;
+                            {
+                                std::lock_guard<std::mutex> lk(m_);
+                                if (!server_hint_fixed_ && server_ip_ != src_ip) {
+                                    server_ip_ = src_ip;
+                                    newly_discovered = true;
+                                }
+                                sip = server_ip_;
+                                nid = node_id_;
+                            }
+                            last_server_rx = std::chrono::steady_clock::now();
+                            connected_.store(true, std::memory_order_release);
+                            if (newly_discovered || inventory_sent_.load(std::memory_order_acquire) == 0u) {
+                                (void)send_inventory(sip, nid);
+                                last_push = last_server_rx;
+                                need_immediate_push = false;
+                            }
                         }
                     }
                 }
             } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
-            const auto now = std::chrono::steady_clock::now();
-            if (ok && (now - last_push) >= std::chrono::seconds(2)) {
-                std::string sip, nid;
-                {
-                    std::lock_guard<std::mutex> lk(m_);
-                    sip = server_ip_;
-                    nid = node_id_;
+
+            /* Periodic network change detection & reconnect */
+            const auto check_now = std::chrono::steady_clock::now();
+            if (!loopback_discover_ && (check_now - last_net_check) >= std::chrono::seconds(1)) {
+                last_net_check = check_now;
+                const std::string cur_ip = detect_lan_ip(sip);
+                if (!last_lan_ip.empty() && cur_ip != last_lan_ip) {
+                    last_lan_ip = cur_ip;
+                    join_mcast();
+                    devs = enumerate_local_devices();
+                    registered_devices_.store(static_cast<uint32_t>(devs.size()), std::memory_order_release);
+                    need_immediate_push = true;
+                    if (!server_hint_fixed_) send_discover();
                 }
-                if (!sip.empty()) {
-                    const std::string lip = detect_lan_ip(sip);
-                    const std::string js = build_inventory_json(nid, lip, devs);
-                    if (js.size() <= 3800u) {
-                        std::vector<uint8_t> pkt(24u + js.size());
-                        pkt[0] = 'C'; pkt[1] = 'F'; pkt[2] = 'A'; pkt[3] = 'B';
-                        pkt[4] = 1u; pkt[5] = 6u; /* NODE_INVENTORY */
-                        detail::store_le16(pkt.data() + 6, 0x0002u);
-                        detail::store_le64(pkt.data() + 8, seq++);
-                        detail::store_le32(pkt.data() + 16, 0u);
-                        detail::store_le16(pkt.data() + 20, static_cast<uint16_t>(js.size()));
-                        detail::store_le16(pkt.data() + 22, static_cast<uint16_t>(devs.size()));
-                        std::memcpy(pkt.data() + 24, js.data(), js.size());
-                        struct sockaddr_in dst{};
-                        dst.sin_family = AF_INET;
-                        dst.sin_port = htons(kCfab2CtrlPort);
-                        if (::inet_pton(AF_INET, sip.c_str(), &dst.sin_addr) == 1) {
-#if defined(_WIN32)
-                            (void)sendto(sock, reinterpret_cast<const char *>(pkt.data()), int(pkt.size()), 0,
-                                         reinterpret_cast<struct sockaddr *>(&dst), sizeof(dst));
-#else
-                            (void)::sendto(sock, pkt.data(), pkt.size(), 0,
-                                           reinterpret_cast<struct sockaddr *>(&dst), sizeof(dst));
-#endif
-                        }
+                if (!server_hint_fixed_ && connected_.load(std::memory_order_acquire) &&
+                    (check_now - last_server_rx) >= std::chrono::seconds(6)) {
+                    connected_.store(false, std::memory_order_release);
+                    {
+                        std::lock_guard<std::mutex> lk(m_);
+                        server_ip_.clear();
                     }
+                    last_discover = check_now - std::chrono::seconds(5);
                 }
-                last_push = now;
             }
         }
         if (ok) {
@@ -1029,6 +1194,14 @@ private:
 
     std::atomic<bool>                   running_{false};
     std::atomic<bool>                   stop_req_{false};
+    std::atomic<bool>                   connected_{false};
+    std::atomic<uint64_t>               inventory_sent_{0u};
+    std::atomic<uint32_t>               registered_devices_{0u};
+    std::atomic<uint16_t>               ctrl_port_{kCfab2CtrlPort};
+    std::atomic<uint16_t>               http_port_{kCfab2HttpPort};
+    bool                                server_hint_fixed_ = false;
+    bool                                bind_ctrl_port_ = true;
+    bool                                loopback_discover_ = false;
     std::thread                         worker_;
     mutable std::mutex                  m_;
     std::string                         node_id_;
