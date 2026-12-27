@@ -37,6 +37,10 @@
 #include "daw/daw_av_shm.h"
 #include "lanvid/afv_tally_controller.hpp"
 #include "lanvid/broadcast_bus_lipsync_delay.hpp"
+#include "lanvid/cartwall64.hpp"
+#include "lanvid/mcu_surface.hpp"
+#include "lanvid/osc_surface.hpp"
+#include "lanvid/hid_surface.hpp"
 #include "dsp/channel_strip.hpp"
 #include "dsp/chain_fx.hpp"
 #include "dsp/loudness_r128.hpp"
@@ -612,7 +616,29 @@ private:
     /* v6.4.0 Integrated Sovereign ChronoIEM v2.3.0 (CMON2 < 5 ms Wi-Fi Stage IEM) */
     chrono::iem::ChronoIemServer   iem_srv_{48000u, 24u};
 
+    /* ARCH-06 Broadcast Cartwall-64, Smooth Scene Morphing & Tactile Surfaces (MCU / OSC / HID) */
+    lanvid::audio::Cartwall64      cartwall_;
+    lanvid::audio::SceneMorpher    scene_morph_;
+    std::array<float, kMaxTracks>  morph_fader_buf_{};
+    std::array<float, kMaxTracks>  morph_pan_buf_{};
+    lanvid::surface::McuSurface    mcu_surface_;
+    lanvid::surface::OscSurface    osc_surface_;
+    lanvid::surface::HidSurface    hid_surface_;
+
 public:
+    lanvid::audio::Cartwall64         &cartwall() noexcept { return cartwall_; }
+    const lanvid::audio::Cartwall64   &cartwall() const noexcept { return cartwall_; }
+    lanvid::audio::SceneMorpher       &scene_morpher() noexcept { return scene_morph_; }
+    const lanvid::audio::SceneMorpher &scene_morpher() const noexcept { return scene_morph_; }
+    lanvid::surface::McuSurface       &mcu_surface() noexcept { return mcu_surface_; }
+    const lanvid::surface::McuSurface &mcu_surface() const noexcept { return mcu_surface_; }
+    lanvid::surface::OscSurface       &osc_surface() noexcept { return osc_surface_; }
+    const lanvid::surface::OscSurface &osc_surface() const noexcept { return osc_surface_; }
+    lanvid::surface::HidSurface       &hid_surface() noexcept { return hid_surface_; }
+    const lanvid::surface::HidSurface &hid_surface() const noexcept { return hid_surface_; }
+    void capture_scene(uint32_t scene_idx) noexcept;
+    bool start_scene_morph(uint32_t scene_idx, float duration_sec,
+                           lanvid::audio::MorphCurve curve = lanvid::audio::MorphCurve::Cosine) noexcept;
     graph::BroadcastBusGraph       &bus_graph() noexcept { return bus_graph_; }
     dsp::FixedFxArena              &fx_arena() noexcept { return fx_arena_; }
     dsp::ChainFxRack               &chain_fx(uint32_t ch) noexcept { return ch_chain_fx_[ch % 256u]; }

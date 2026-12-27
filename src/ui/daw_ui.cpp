@@ -1883,6 +1883,43 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
     add("files.clear", "Очистити", Kind::Button, { x1 + 252.0f, y0 + 152.0f, 84.0f, 26.0f },
         [this] { e_.clear_clips(); st_ = e_.status(); build(); }, nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
 
+    /* ARCH-06: Broadcast Cartwall-64, Smart Ducking (-12 dB), Scene Morph & Tactile Surfaces (UA / EN) */
+    add("cart.pad.0", tr("Пад 1: One-Shot", "Pad 1: One-Shot"), Kind::Button, { x1 + 12.0f, y0 + 298.0f, 118.0f, 26.0f },
+        [this] { e_.cartwall().trigger_pad(0u); ++cart_triggers_; ++view_epoch_; build(); },
+        [this] { return e_.cartwall().is_pad_playing(0u); }, P.green, 6.0f, ov);
+    add("cart.pad.1", tr("Пад 2: Loop", "Pad 2: Loop"), Kind::Button, { x1 + 136.0f, y0 + 298.0f, 96.0f, 26.0f },
+        [this] { e_.cartwall().trigger_pad(1u); ++cart_triggers_; ++view_epoch_; build(); },
+        [this] { return e_.cartwall().is_pad_playing(1u); }, P.blue, 6.0f, ov);
+    add("cart.pad.49", tr("Stinger #50", "Stinger #50"), Kind::Danger, { x1 + 238.0f, y0 + 298.0f, 96.0f, 26.0f },
+        [this] { e_.cartwall().trigger_pad(lanvid::audio::kCartwallStingerIdx); ++cart_triggers_; ++view_epoch_; build(); },
+        [this] { return e_.cartwall().stinger_active(); }, P.red, 6.0f, ov);
+    add("cart.stop", tr("Стоп Пади", "Stop Pads"), Kind::Button, { x1 + 340.0f, y0 + 298.0f, 84.0f, 26.0f },
+        [this] { e_.cartwall().stop_all(); ++cart_triggers_; ++view_epoch_; build(); },
+        nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
+
+    add("cart.duck", tr("Duck -12 dB", "Duck -12 dB"), Kind::Toggle, { x1 + 12.0f, y0 + 330.0f, 102.0f, 26.0f },
+        [this] { e_.cartwall().set_smart_ducking(!e_.cartwall().smart_ducking_enabled(), -12.0f); ++view_epoch_; build(); },
+        [this] { return e_.cartwall().smart_ducking_enabled(); }, P.amber, 6.0f, ov);
+    add("scene.morph.0", tr("Сцена 1 (1.5s)", "Scene 1 (1.5s)"), Kind::Button, { x1 + 120.0f, y0 + 330.0f, 106.0f, 26.0f },
+        [this] { (void)e_.start_scene_morph(0u, 1.5f); ++scene_morph_clicks_; ++view_epoch_; build(); },
+        [this] { return e_.scene_morpher().is_active() && e_.scene_morpher().target_scene() == 0u; }, P.cyan, 6.0f, ov);
+    add("scene.morph.1", tr("Сцена 2 (1.5s)", "Scene 2 (1.5s)"), Kind::Button, { x1 + 232.0f, y0 + 330.0f, 106.0f, 26.0f },
+        [this] { (void)e_.start_scene_morph(1u, 1.5f); ++scene_morph_clicks_; ++view_epoch_; build(); },
+        [this] { return e_.scene_morpher().is_active() && e_.scene_morpher().target_scene() == 1u; }, P.cyan, 6.0f, ov);
+    add("ui.lang", lang_en_ ? "Мова: EN" : "Мова: UA", Kind::Toggle, { x1 + 344.0f, y0 + 330.0f, 80.0f, 26.0f },
+        [this] { lang_en_ = !lang_en_; ++view_epoch_; build(); },
+        [this] { return lang_en_; }, P.blue, 6.0f, ov);
+
+    add("surf.mcu", tr("MCU MIDI", "MCU MIDI"), Kind::Toggle, { x1 + 12.0f, y0 + 362.0f, 118.0f, 26.0f },
+        [this] { surf_mcu_on_ = !surf_mcu_on_; ++view_epoch_; build(); },
+        [this] { return surf_mcu_on_; }, P.green, 6.0f, ov);
+    add("surf.osc", tr("OSC :9000", "OSC :9000"), Kind::Toggle, { x1 + 136.0f, y0 + 362.0f, 118.0f, 26.0f },
+        [this] { surf_osc_on_ = !surf_osc_on_; ++view_epoch_; build(); },
+        [this] { return surf_osc_on_; }, P.green, 6.0f, ov);
+    add("surf.hid", tr("HID Панель", "HID Panel"), Kind::Toggle, { x1 + 260.0f, y0 + 362.0f, 118.0f, 26.0f },
+        [this] { surf_hid_on_ = !surf_hid_on_; ++view_epoch_; build(); },
+        [this] { return surf_hid_on_; }, P.green, 6.0f, ov);
+
     /* Right Card: CrossLink_DAW_Direct, Clock & Patching */
     add("clock.pure", "Pure Clock", Kind::Segment, { x2 + 12.0f, y0 + 36.0f, 92.0f, 26.0f },
         [this] { session_.clock = ClockMode::PureEngine; restart(); }, [this] { return session_.clock == ClockMode::PureEngine; }, P.blue, 6.0f, ov);
@@ -3115,6 +3152,11 @@ void DawUi::draw_system_view(Canvas &c, const Rect &r, bool modal_mode) {
            "DISK REC TIME: " + hms(st_.rec.disk_rem_sec) +
            (st_.rec.disk_low_safe_stop ? " · [DISK_LOW_SAFE_STOP]" : " · Guard 512 MiB OK"),
            Font::Mono, st_.rec.disk_low_safe_stop ? P.red : P.green);
+    c.line(c1.x + 12.0f, c1.y + 268.0f, c1.x + c1.w - 12.0f, c1.y + 268.0f, P.border_subtle, 1.0f);
+    c.text({ c1.x + 12.0f, c1.y + 274.0f, c1.w - 24.0f, 18.0f },
+           tr("Cartwall-64, Сцени (Morph) та Контролери (MCU / OSC / HID)",
+              "Cartwall-64, Scene Morphing & Control Surfaces (MCU / OSC / HID)"),
+           Font::Bold, P.text_primary);
 
     c.fill_rounded(c2, 10.0f, P.bg_inset);
     c.stroke_rounded(c2, 10.0f, P.border, 1.0f);
@@ -4068,6 +4110,13 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(static_cast<uint32_t>(lv_diag_is_enabled_fast()));
     put_u32(diag_export_clicks_);
     put_u32(diag_bundle_clicks_);
+    put_b(lang_en_);
+    put_b(surf_mcu_on_);
+    put_b(surf_osc_on_);
+    put_b(surf_hid_on_);
+    put_u32(cart_triggers_);
+    put_u32(scene_morph_clicks_);
+    put_b(e_.cartwall().smart_ducking_enabled());
     if (matrix_view_) put_u64(matrix_view_->state_fingerprint());
     if (with_epochs) {
         put_u64(view_epoch_);

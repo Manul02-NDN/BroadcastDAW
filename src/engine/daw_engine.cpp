@@ -690,6 +690,19 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
     av_dly_clean_.init(131072u, xfl);
     tally_lipsync_.prepare_f32(c.sample_rate, 2u, 10u);
     afv_tally_.prepare(c.sample_rate);
+    if (!cartwall_.initialized()) {
+        cartwall_.init(c.sample_rate, 4096u);
+        cartwall_.preload_tone_pad(0u, 880.0f, 0.25f, 2048u, lanvid::audio::PadMode::OneShot, 0x22C55EFFu, "Jingle 1");
+        cartwall_.preload_tone_pad(1u, 660.0f, 0.20f, 4096u, lanvid::audio::PadMode::Loop,    0x3B82F6FFu, "Bed Loop");
+        cartwall_.preload_tone_pad(2u, 523.25f, 0.20f, 2048u, lanvid::audio::PadMode::Hold,   0xF59E0BFFu, "Hold FX");
+        cartwall_.preload_tone_pad(lanvid::audio::kCartwallStingerIdx, 1046.5f, 0.35f, 4096u,
+                                   lanvid::audio::PadMode::Stinger50, 0xEF4444FFu, "Stinger #50");
+        capture_scene(0u);
+        std::array<float, kMaxTracks> s1_f{};
+        std::array<float, kMaxTracks> s1_p{};
+        for (uint32_t i = 0u; i < kMaxTracks; ++i) { s1_f[i] = -6.0f; s1_p[i] = (i % 2u == 0u) ? -0.25f : 0.25f; }
+        scene_morph_.store_scene(1u, s1_f.data(), s1_p.data(), kMaxTracks);
+    }
     av_eff_samples_.store(0u, std::memory_order_relaxed);
     av_base_lat_ns_.store(0, std::memory_order_relaxed);
     av_total_lat_ns_.store(0, std::memory_order_relaxed);
@@ -1512,6 +1525,16 @@ void Engine::process(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *co
 }
 
 void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *const *hw_out, uint32_t hw_out_ch, uint32_t n, int64_t t_ns) {
+    /* Smooth Mixer Scene Morphing (0.05..10.0 s, rt_alloc == 0) */
+    if (scene_morph_.is_active()) {
+        if (scene_morph_.advance_block(n, rt_rate_, morph_fader_buf_.data(), morph_pan_buf_.data(), kMaxTracks)) {
+            for (uint32_t ti = 0u; ti < kMaxTracks; ++ti) {
+                tracks_[ti]->p.fader_db.store(morph_fader_buf_[ti], std::memory_order_relaxed);
+                tracks_[ti]->p.pan.store(morph_pan_buf_[ti], std::memory_order_relaxed);
+            }
+        }
+    }
+
     const uint8_t st = run_state_.load(std::memory_order_acquire);
     const bool rolling = st != static_cast<uint8_t>(TransportState::Stopped);
     const bool recording = st == static_cast<uint8_t>(TransportState::Recording);
@@ -2359,6 +2382,9 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             const float req_ms = std::clamp(av_delay_ms.load(std::memory_order_relaxed), 0.0f, 1000.0f);
             want_av_samps = static_cast<uint32_t>(std::llround(static_cast<double>(req_ms) * 0.001 * static_cast<double>(rt_rate_)));
         }
+        /* Broadcast Cartwall-64 & Smart Ducking (-12 dB smooth attack/release; bit-exact bypass when idle) */
+        cartwall_.process_block(out_of(kBusPgm, 0), out_of(kBusPgm, 1), n, rt_rate_);
+
         const bool cold_snap = (rt_blocks_.load(std::memory_order_relaxed) == 0u);
         av_dly_pgm_.process(out_of(kBusPgm, 0), out_of(kBusPgm, 1), n, want_av_samps, cold_snap);
         av_dly_clean_.process(out_of(kBusClean, 0), out_of(kBusClean, 1), n, want_av_samps, cold_snap);
@@ -2663,6 +2689,28 @@ std::string Engine::stage_track_name(uint32_t ch) const {
     const io::StageTandemSnapshot ts = tandem_.snapshot();
     if (ts.ch_names[ch][0] != '\0') return std::string(ts.ch_names[ch]);
     return std::string();
+}
+
+void Engine::capture_scene(uint32_t scene_idx) noexcept {
+    std::array<float, kMaxTracks> f{};
+    std::array<float, kMaxTracks> p{};
+    for (uint32_t ti = 0u; ti < kMaxTracks; ++ti) {
+        f[ti] = tracks_[ti]->p.fader_db.load(std::memory_order_relaxed);
+        p[ti] = tracks_[ti]->p.pan.load(std::memory_order_relaxed);
+    }
+    (void)scene_morph_.store_scene(scene_idx, f.data(), p.data(), kMaxTracks);
+}
+
+bool Engine::start_scene_morph(uint32_t scene_idx, float duration_sec, lanvid::audio::MorphCurve curve) noexcept {
+    std::array<float, kMaxTracks> f{};
+    std::array<float, kMaxTracks> p{};
+    for (uint32_t ti = 0u; ti < kMaxTracks; ++ti) {
+        f[ti] = tracks_[ti]->p.fader_db.load(std::memory_order_relaxed);
+        p[ti] = tracks_[ti]->p.pan.load(std::memory_order_relaxed);
+    }
+    const bool ok = scene_morph_.start_morph(scene_idx, duration_sec, curve, f.data(), p.data(), kMaxTracks);
+    if (ok) touch();
+    return ok;
 }
 
 } /* namespace daw */

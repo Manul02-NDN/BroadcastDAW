@@ -521,6 +521,15 @@ private:
     uint32_t iem_chirp_clicks_ = 0u;
     uint32_t diag_export_clicks_ = 0u;
     uint32_t diag_bundle_clicks_ = 0u;
+
+    /* ARCH-06 Cartwall-64, Scene Morphing & Tactile Control Surfaces (MCU / OSC / HID) UI state */
+    bool     lang_en_            = false; /* UA default, EN toggle */
+    bool     surf_mcu_on_        = true;
+    bool     surf_osc_on_        = true;
+    bool     surf_hid_on_        = true;
+    uint32_t cart_triggers_      = 0u;
+    uint32_t scene_morph_clicks_ = 0u;
+    const char *tr(const char *ua, const char *en) const noexcept { return lang_en_ ? en : ua; }
     Rect     iem_qr_rect_{};
     chrono::iem::QrMatrix iem_qr_matrix_{};
     std::string iem_qr_uri_;
