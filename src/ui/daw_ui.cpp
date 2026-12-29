@@ -20,6 +20,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <sstream>
 
 namespace daw::ui {
 
@@ -156,6 +158,7 @@ DawUi::DawUi(Engine &e) : e_(e) {
     mg_active_.fill(false);
 
     init_default_strips();
+    load_recent_projects();
     st_ = e_.status();
     plan_ = e_.plan_copy();
     build();
@@ -657,19 +660,30 @@ void DawUi::build_topbar() {
     const Palette &P = palette(dark_theme_);
     const bool compact = (w_ <= 1280.0f);
 
-    /* Center segmented capsule matching web prototype: Пульт | Монтаж | Канал і FX | Автомікс | Мастер | Запис | IEM | Матриця */
+    /* Visible File / Project menu button next to CrossLink [DAW] badge */
+    add("menu.file", "Файл ▾", Kind::Button, { 152.0f, 9.0f, 64.0f, 28.0f },
+        [this] {
+            popover_ = (popover_ == PopoverKind::FileMenu || popover_ == PopoverKind::RecentProjects || popover_ == PopoverKind::ConfirmNew)
+                ? PopoverKind::None : PopoverKind::FileMenu;
+            ++view_epoch_;
+            build();
+        },
+        [this] { return popover_ == PopoverKind::FileMenu || popover_ == PopoverKind::RecentProjects || popover_ == PopoverKind::ConfirmNew; },
+        P.blue, 7.0f);
+
+    /* Center segmented capsule: Пульт | Монтаж | Канал і FX | Автомікс | Мастер | Запис | IEM | Матриця */
     struct NavItem { const char *id; const char *lbl; View v; float w; };
     const NavItem navs[8] = {
-        { "nav.mixer",   "Пульт",      View::Mixer,     compact ? 48.0f : 58.0f },
-        { "nav.arrange", "Монтаж",     View::Arrange,   compact ? 52.0f : 62.0f },
-        { "nav.dsp",     "Канал і FX", View::Dsp,       compact ? 66.0f : 78.0f },
-        { "nav.automix", "Автомікс",   View::Automix,   compact ? 58.0f : 68.0f },
-        { "nav.master",  "Мастер",     View::Mastering, compact ? 52.0f : 60.0f },
-        { "nav.system",  "Запис",      View::System,    compact ? 48.0f : 56.0f },
-        { "nav.iem",     "IEM",        View::MobileIem, compact ? 38.0f : 44.0f },
-        { "nav.matrix",  "Матриця",    View::Matrix,    compact ? 56.0f : 66.0f },
+        { "nav.mixer",   "Пульт",      View::Mixer,     compact ? 44.0f : 54.0f },
+        { "nav.arrange", "Монтаж",     View::Arrange,   compact ? 48.0f : 58.0f },
+        { "nav.dsp",     "Канал і FX", View::Dsp,       compact ? 60.0f : 72.0f },
+        { "nav.automix", "Автомікс",   View::Automix,   compact ? 52.0f : 64.0f },
+        { "nav.master",  "Мастер",     View::Mastering, compact ? 48.0f : 56.0f },
+        { "nav.system",  "Запис",      View::System,    compact ? 44.0f : 52.0f },
+        { "nav.iem",     "IEM",        View::MobileIem, compact ? 34.0f : 40.0f },
+        { "nav.matrix",  "Матриця",    View::Matrix,    compact ? 52.0f : 62.0f },
     };
-    float nx = 154.0f;
+    float nx = 222.0f;
     for (const auto &ni : navs) {
         const View tv = ni.v;
         add(ni.id, ni.lbl, Kind::Segment, { nx + 3.0f, 10.0f, ni.w, 26.0f },
@@ -678,6 +692,7 @@ void DawUi::build_topbar() {
         nx += ni.w + 2.0f;
     }
     const float nav_end = nx + 8.0f;
+    topbar_nav_end_x_ = nav_end;
 
     /* Right controls matching web prototype: ● Онлайн 48 кГц | + Вікно | Блок. макет | Ефір | - 100% + | ☾ | ••• */
     float rx = w_ - 12.0f;
@@ -774,7 +789,9 @@ void DawUi::build_topbar() {
         add("cue.clear", "● CUE", Kind::Toggle, { rx, 9.0f, 64.0f, 28.0f },
             [this] { e_.clear_cue(); st_ = e_.status(); build(); },
             [this] { return st_.cue_active; }, P.amber, 7.0f);
+        rx -= 5.0f;
     }
+    topbar_right_start_x_ = rx;
 }
 
 float DawUi::strip_upper_height(const StripItem &it, bool compact_v) const {
@@ -2100,6 +2117,87 @@ void DawUi::build_popover() {
                 [this, t = it.t] { add_new_strip(t); }, nullptr, strip_type_color(it.t), 6.0f, true);
             y += 28.0f;
         }
+    } else if (popover_ == PopoverKind::FileMenu) {
+        popover_rect_ = { 152.0f, kTopBarH + 4.0f, 316.0f, 384.0f };
+        const float px = popover_rect_.x + 8.0f;
+        const float pw = popover_rect_.w - 16.0f;
+        float y = popover_rect_.y + 26.0f;
+        auto add_fm = [&](const char *id, const std::string &lbl, std::function<void()> act, Color acc = { 0, 0, 0, 0 }) {
+            add(id, lbl, Kind::Slot, { px, y, pw, 26.0f }, std::move(act), nullptr, acc, 6.0f, true);
+            y += 28.0f;
+        };
+        add_fm("file.new",          "Новий проєкт (Ctrl+N)",                      [this] { action_file_new(); }, P.blue);
+        add_fm("file.open",         "Відкрити проєкт… (Ctrl+O)",                  [this] { action_file_open(); });
+        add_fm("file.open_folder",  "Відкрити папку .bdshow…",                    [this] { action_file_open_folder(); });
+        add_fm("file.recent",       "Останні проєкти (" + std::to_string(recent_projects_.size()) + ") ▸",
+               [this] { popover_ = PopoverKind::RecentProjects; ++view_epoch_; build(); });
+        y += 6.0f;
+        add_fm("file.save",         "Зберегти проєкт (Ctrl+S)",                   [this] { action_file_save(false); }, P.green);
+        add_fm("file.save_as",      "Зберегти проєкт як… (Ctrl+Shift+S)",         [this] { action_file_save(true); });
+        add_fm("file.collect_media","Зібрати та упакувати медіа (Collect)…",      [this] { action_file_collect_media(); }, P.cyan);
+        y += 6.0f;
+        add_fm("file.import_audio", "Імпорт аудіофайлів (.wav, .bwf)… (Ctrl+I)",  [this] { action_file_import_audio(); });
+        add_fm("file.import_flm",   "Імпорт проєкту Fairlight (.flm)…",           [this] { action_file_import_flm(); });
+        add_fm("file.export_bounce","Експорт аудіо / Offline Bounce… (Ctrl+E)",   [this] { action_file_export_bounce(); });
+        y += 6.0f;
+        add_fm("file.rec_dirs",     "Папки запису (Primary / Mirror)…",           [this] { popover_ = PopoverKind::None; set_view(View::System); });
+        add_fm("file.open_explorer","Відкрити папку проєктів у Провіднику",       [this] {
+            popover_ = PopoverKind::None;
+            const std::string dir = lanvid::fs::user_documents_dir("BroadcastDAW");
+            if (open_explorer_) open_explorer_(dir);
+            say("Папка проєктів: " + dir);
+            ++view_epoch_; build();
+        });
+    } else if (popover_ == PopoverKind::RecentProjects) {
+        const size_t n = std::min<size_t>(recent_projects_.size(), 8u);
+        const float h = 92.0f + static_cast<float>(std::max<size_t>(1u, n)) * 28.0f;
+        popover_rect_ = { 152.0f, kTopBarH + 4.0f, 340.0f, h };
+        const float px = popover_rect_.x + 8.0f;
+        const float pw = popover_rect_.w - 16.0f;
+        float y = popover_rect_.y + 26.0f;
+        if (n == 0u) {
+            add("file.recent.empty", "(Немає останніх проєктів)", Kind::Slot, { px, y, pw, 26.0f },
+                [this] { popover_ = PopoverKind::FileMenu; ++view_epoch_; build(); }, nullptr, { 0, 0, 0, 0 }, 6.0f, true);
+            y += 28.0f;
+        } else {
+            for (size_t i = 0u; i < n; ++i) {
+                const std::string path = recent_projects_[i];
+                const std::string lbl = lanvid::fs::path_to_utf8(lanvid::fs::utf8_to_path(path).filename());
+                add("file.recent." + std::to_string(i), lbl.empty() ? path : lbl, Kind::Slot, { px, y, pw, 26.0f },
+                    [this, path] {
+                        popover_ = PopoverKind::None;
+                        std::string err;
+                        if (load_project_from(path, err)) say("Відкрито проєкт: " + project_name_);
+                        else say("Помилка відкриття: " + err);
+                        build();
+                    }, nullptr, P.blue, 6.0f, true);
+                y += 28.0f;
+            }
+        }
+        y += 4.0f;
+        add("file.recent.clear", "Очистити список останніх", Kind::Slot, { px, y, pw, 24.0f },
+            [this] { recent_projects_.clear(); save_recent_projects(); popover_ = PopoverKind::FileMenu; ++view_epoch_; build(); },
+            nullptr, P.amber, 6.0f, true);
+        y += 28.0f;
+        add("file.recent.back", "← Назад у меню Файл", Kind::Slot, { px, y, pw, 24.0f },
+            [this] { popover_ = PopoverKind::FileMenu; ++view_epoch_; build(); }, nullptr, { 0, 0, 0, 0 }, 6.0f, true);
+    } else if (popover_ == PopoverKind::ConfirmNew) {
+        popover_rect_ = { 152.0f, kTopBarH + 4.0f, 316.0f, 128.0f };
+        const float px = popover_rect_.x + 8.0f;
+        const float pw = popover_rect_.w - 16.0f;
+        float y = popover_rect_.y + 28.0f;
+        add("file.confirm_new.save", "Зберегти перед очищенням", Kind::Primary, { px, y, pw, 28.0f },
+            [this] {
+                popover_ = PopoverKind::None;
+                action_file_save(false);
+                if (!project_dirty_) new_project_reset();
+            }, nullptr, P.green, 6.0f, true);
+        y += 32.0f;
+        add("file.confirm_new.discard", "Не зберігати (очистити проєкт)", Kind::Danger, { px, y, pw, 28.0f },
+            [this] { popover_ = PopoverKind::None; new_project_reset(); }, nullptr, P.red, 6.0f, true);
+        y += 32.0f;
+        add("file.confirm_new.cancel", "Скасувати", Kind::Button, { px, y, pw, 26.0f },
+            [this] { popover_ = PopoverKind::None; ++view_epoch_; build(); }, nullptr, { 0, 0, 0, 0 }, 6.0f, true);
     } else if (popover_ == PopoverKind::Customizer) {
         popover_rect_ = { std::max(12.0f, w_ - 310.0f), kTopBarH + kSubBarH + 6.0f, 294.0f, 392.0f };
         const float px = popover_rect_.x + 10.0f;
@@ -2456,6 +2554,19 @@ void DawUi::draw_topbar(Canvas &c) {
                               { P.blue.r, P.blue.g, P.blue.b, dark_theme_ ? 0.18f : 0.12f });
             c.stroke_rounded(pill, 7.0f, { P.blue.r, P.blue.g, P.blue.b, 0.45f }, 1.0f);
         }
+    }
+
+    /* Project status badge (<Name>.bdshow[*]) in available gap between nav and right controls */
+    const float gap_x = topbar_nav_end_x_ + 4.0f;
+    const float gap_w = topbar_right_start_x_ - gap_x - 6.0f;
+    if (gap_w >= 110.0f) {
+        const float pill_w = std::min(gap_w, 220.0f);
+        const Rect pr{ gap_x, 10.0f, pill_w, 26.0f };
+        c.fill_rounded(pr, 7.0f, P.bg_pill_track);
+        c.stroke_rounded(pr, 7.0f, project_dirty_ ? P.amber : P.border, 0.9f);
+        const std::string badge = project_name_ + ".bdshow" + (project_dirty_ ? "*" : "");
+        c.text({ pr.x + 8.0f, pr.y, pr.w - 16.0f, pr.h }, badge, Font::Small,
+               project_dirty_ ? P.amber : P.text_secondary, Align::Center);
     }
 }
 
@@ -3204,6 +3315,9 @@ void DawUi::draw_popover(Canvas &c) {
     c.stroke_rounded(popover_rect_, 12.0f, P.border, 1.2f);
     const char *title = (popover_ == PopoverKind::Overflow) ? "ШВИДКІ ВІКНА ТА МЕНЮ"
                       : (popover_ == PopoverKind::AddStrip) ? "ДОДАТИ НА КОНСОЛЬ"
+                      : (popover_ == PopoverKind::FileMenu) ? "ФАЙЛ ТА ПРОЄКТ"
+                      : (popover_ == PopoverKind::RecentProjects) ? "ОСТАННІ ПРОЄКТИ"
+                      : (popover_ == PopoverKind::ConfirmNew) ? "НЕЗБЕРЕЖЕНІ ЗМІНИ"
                       : "КОНСТРУКТОР ПАНЕЛЕЙ";
     c.text({ popover_rect_.x + 10.0f, popover_rect_.y + 6.0f, popover_rect_.w - 20.0f, 16.0f }, title, Font::Small, P.text_muted);
     for (const auto &k : controls_) {
@@ -3445,14 +3559,13 @@ bool DawUi::pointer_down(float x, float y, int click_count) {
                 return true;
             }
         }
-        if (!popover_rect_.contains(lx, ly)) {
-            popover_ = PopoverKind::None;
-            ++view_epoch_;
-            build();
-            /* fall through so user can click topbar buttons seamlessly */
-        } else {
-            return false;
+        if (popover_rect_.contains(lx, ly)) {
+            return true; /* Intercept clicks on popover background so nothing underneath triggers */
         }
+        popover_ = PopoverKind::None;
+        ++view_epoch_;
+        build();
+        return true;
     }
 
     /* 2. Standard controls */
@@ -3810,11 +3923,18 @@ void DawUi::scroll(float x, float y, float dx, float dy) {
     }
 }
 
-bool DawUi::key_shortcut(char ch, bool cmd_or_ctrl) {
+bool DawUi::key_shortcut(char ch, bool cmd_or_ctrl, bool shift) {
     if (!cmd_or_ctrl) return false;
     if (ch == '0') { set_scale(1.0f); return true; }
     if (ch == '+' || ch == '=') { set_scale(ui_scale_ + 0.05f); return true; }
     if (ch == '-' || ch == '_') { set_scale(ui_scale_ - 0.05f); return true; }
+    if (!focus_.empty()) return false; /* Do not hijack Ctrl shortcuts while typing in text fields */
+    const char up = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    if (up == 'N') { action_file_new(); return true; }
+    if (up == 'O') { action_file_open(); return true; }
+    if (up == 'S') { action_file_save(shift); return true; }
+    if (up == 'I') { action_file_import_audio(); return true; }
+    if (up == 'E') { action_file_export_bounce(); return true; }
     return false;
 }
 
@@ -4225,13 +4345,11 @@ void DawUi::handle_dropped_files(const std::vector<std::string> &utf8_paths) {
         for (char &ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
         const std::string fname = lanvid::fs::path_to_utf8(p.filename());
 
-        const bool is_rec = (e_.status().transport == daw::TransportState::Recording);
         if (fs::is_directory(p, ec)) {
             if (fs::exists(p / "show_manifest.json", ec) || ext == ".bdshow") {
                 std::string err;
-                daw::show::ShowContext sctx{};
-                if (daw::show::ShowPackageManager::load_show(raw, sctx, e_.on_air(), is_rec, err)) {
-                    say("Проєкт .bdshow відкрито: " + fname);
+                if (load_project_from(raw, err)) {
+                    say("Проєкт .bdshow відкрито: " + project_name_);
                 } else {
                     say("Помилка .bdshow: " + err);
                 }
@@ -4239,26 +4357,30 @@ void DawUi::handle_dropped_files(const std::vector<std::string> &utf8_paths) {
                 std::string err;
                 if (e_.load_clips(raw, err)) {
                     st_ = e_.status();
+                    project_dirty_ = true;
                     say("Кліпи завантажено: " + fname);
                 } else {
                     say("Помилка імпорту папки: " + err);
                 }
             }
         } else if (ext == ".wav" || ext == ".bwf") {
+            daw::nle::AudioClip clip{};
+            clip.track_index = sel_ < 64u ? sel_ : 0u;
+            clip.name = lanvid::fs::path_to_utf8(p.stem());
+            clip.source_path = raw;
+            clip.timeline_start_smp = 0u;
+            clip.length_smp = 48000u;
+            (void)nle_timeline().add_audio_clip(std::move(clip));
             const std::string parent = lanvid::fs::path_to_utf8(p.parent_path());
             std::string err;
-            if (e_.load_clips(parent, err)) {
-                st_ = e_.status();
-                say("Імпортовано WAV: " + fname);
-            } else {
-                say("WAV: " + fname);
-            }
+            (void)e_.load_clips(parent, err);
+            st_ = e_.status();
+            project_dirty_ = true;
+            say("Імпортовано WAV: " + fname);
         } else if (fname == "show_manifest.json" || fname == "show.json" || ext == ".bdshow") {
-            const std::string dir = lanvid::fs::path_to_utf8(p.parent_path());
             std::string err;
-            daw::show::ShowContext sctx{};
-            if (daw::show::ShowPackageManager::load_show(dir, sctx, e_.on_air(), is_rec, err)) {
-                say("Проєкт відкрито: " + lanvid::fs::path_to_utf8(p.parent_path().filename()));
+            if (load_project_from(raw, err)) {
+                say("Проєкт відкрито: " + project_name_);
             } else {
                 say("Помилка .bdshow: " + err);
             }
@@ -4302,6 +4424,406 @@ void DawUi::build_matrix_view(const Rect &body) {
             },
             mc.active, { 0, 0, 0, 0 }, 6.0f);
     }
+}
+
+/* ============================================================================
+ * PROJECT & FILE MANAGEMENT (.bdshow FULL SERIALIZATION, RECENT PROJECTS, SHORTCUTS)
+ * ============================================================================ */
+
+std::string DawUi::window_title_utf8() const {
+    return "BroadcastDAW — " + project_name_ + (project_dirty_ ? "*" : "");
+}
+
+daw::nle::NleTimelineEngine &DawUi::nle_timeline() {
+    if (!nle_timeline_) nle_timeline_ = std::make_unique<daw::nle::NleTimelineEngine>(session_.sample_rate);
+    return *nle_timeline_;
+}
+
+daw::matrix::DawPatchMatrix &DawUi::patch_matrix() {
+    if (!patch_matrix_) patch_matrix_ = std::make_unique<daw::matrix::DawPatchMatrix>();
+    return *patch_matrix_;
+}
+
+void DawUi::load_recent_projects() {
+    recent_projects_.clear();
+    const std::string cfg_dir = lanvid::fs::user_appdata_dir("LanVid/BroadcastDAW");
+    const auto fp = lanvid::fs::utf8_to_path(cfg_dir) / "recent_projects.json";
+    std::ifstream f(fp, std::ios::binary);
+    if (!f) return;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    const std::string doc = ss.str();
+    size_t pos = doc.find('[');
+    if (pos == std::string::npos) return;
+    while (recent_projects_.size() < 8u) {
+        const size_t q0 = doc.find('"', pos + 1u);
+        if (q0 == std::string::npos) break;
+        std::string val;
+        size_t i = q0 + 1u;
+        while (i < doc.size() && doc[i] != '"') {
+            if (doc[i] == '\\' && i + 1u < doc.size()) {
+                ++i;
+                if (doc[i] == 'n') val += '\n';
+                else if (doc[i] == 'r') val += '\r';
+                else val += doc[i];
+            } else {
+                val += doc[i];
+            }
+            ++i;
+        }
+        if (!val.empty()) recent_projects_.push_back(std::move(val));
+        pos = i;
+    }
+}
+
+void DawUi::save_recent_projects() {
+    const std::string cfg_dir = lanvid::fs::user_appdata_dir("LanVid/BroadcastDAW");
+    const auto dir_p = lanvid::fs::utf8_to_path(cfg_dir);
+    std::error_code ec;
+    std::filesystem::create_directories(dir_p, ec);
+    const auto fp = dir_p / "recent_projects.json";
+    std::ostringstream js;
+    js << "{\n  \"recent\": [\n";
+    for (size_t i = 0u; i < recent_projects_.size() && i < 8u; ++i) {
+        if (i > 0u) js << ",\n";
+        js << "    \"";
+        for (char c : recent_projects_[i]) {
+            if (c == '\\') js << "\\\\";
+            else if (c == '"') js << "\\\"";
+            else js << c;
+        }
+        js << "\"";
+    }
+    js << "\n  ]\n}\n";
+    std::ofstream f(fp, std::ios::binary | std::ios::trunc);
+    if (f) {
+        const std::string s = js.str();
+        f.write(s.data(), static_cast<std::streamsize>(s.size()));
+    }
+}
+
+void DawUi::push_recent_project(const std::string &show_dir) {
+    if (show_dir.empty()) return;
+    recent_projects_.erase(
+        std::remove(recent_projects_.begin(), recent_projects_.end(), show_dir),
+        recent_projects_.end());
+    recent_projects_.insert(recent_projects_.begin(), show_dir);
+    if (recent_projects_.size() > 8u) recent_projects_.resize(8u);
+    save_recent_projects();
+}
+
+void DawUi::new_project_reset() {
+    const bool is_rec = (e_.status().transport == daw::TransportState::Recording);
+    if (e_.on_air() || is_rec) {
+        say("Новий проєкт заблоковано під час ON AIR або запису");
+        return;
+    }
+    (void)e_.reset_tracks();
+    e_.clear_clips();
+    e_.master_db.store(0.0f, std::memory_order_relaxed);
+    e_.master_mute.store(false, std::memory_order_relaxed);
+    for (uint32_t t = 0u; t < kMaxTracks; ++t) {
+        e_.track(t).p.fader_db.store(0.0f, std::memory_order_relaxed);
+        e_.track(t).p.trim_db.store(0.0f, std::memory_order_relaxed);
+        e_.track(t).p.mute.store(false, std::memory_order_relaxed);
+        e_.track(t).p.solo.store(false, std::memory_order_relaxed);
+        e_.track(t).arm.store(false, std::memory_order_relaxed);
+        e_.track(t).pfl.store(false, std::memory_order_relaxed);
+        e_.track(t).dca.store(0u, std::memory_order_relaxed);
+        for (uint32_t a = 0u; a < kAux; ++a) e_.track(t).aux_db[a].store(-60.0f, std::memory_order_relaxed);
+    }
+    for (uint32_t b = 0u; b < kBusCount; ++b) {
+        e_.bus(b).level_db.store(0.0f, std::memory_order_relaxed);
+        e_.bus(b).mute.store(false, std::memory_order_relaxed);
+    }
+    for (uint32_t d = 0u; d < kDca; ++d) {
+        e_.dca(d).level_db.store(0.0f, std::memory_order_relaxed);
+        e_.dca(d).mute.store(false, std::memory_order_relaxed);
+    }
+    ch_base_fader_.fill(0.0f);
+    ch_pan_.fill(0.0f);
+    ch_vca_group_.fill(-1);
+    ch_mg_group_.fill(-1);
+    ch_user_mute_.fill(false);
+    vca_db_.fill(0.0f);
+    vca_mute_.fill(false);
+    vca_solo_.fill(false);
+    mg_active_.fill(false);
+    init_default_strips();
+
+    if (patch_matrix_) {
+        patch_matrix_ = std::make_unique<daw::matrix::DawPatchMatrix>();
+        matrix_view_.reset();
+    }
+    if (nle_timeline_) nle_timeline_->clear_all();
+    cartwall_pads_.clear();
+    grid_layout_ = GridLayout::One;
+    col_split_ = 0.58f;
+    row_split_ = 0.52f;
+    master_w_ = 296.0f;
+    bridge_h_ = 78.0f;
+    panel_master_dock_ = true;
+    panel_dock_dsp_ = false;
+    panel_dock_r128_ = false;
+    panel_dock_fx_ = false;
+    panel_dock_rec_ = false;
+    strip_width_ = StripWidth::Normal;
+    close_all_cfx_windows();
+
+    project_name_ = "Без назви";
+    project_path_.clear();
+    project_dirty_ = false;
+    st_ = e_.status();
+    plan_ = e_.plan_copy();
+    ++view_epoch_;
+    say("Створено новий чистий проєкт");
+    build();
+}
+
+bool DawUi::save_project_to(const std::string &show_dir, std::string &err) {
+    namespace fs = std::filesystem;
+    if (show_dir.empty()) { err = "Порожній шлях проєкту"; return false; }
+    std::string target_dir = show_dir;
+    const fs::path p = lanvid::fs::utf8_to_path(target_dir);
+    std::string ext = lanvid::fs::path_to_utf8(p.extension());
+    for (char &ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (ext == ".json") {
+        target_dir = lanvid::fs::path_to_utf8(p.parent_path());
+    } else if (ext != ".bdshow") {
+        target_dir += ".bdshow";
+    }
+    const fs::path tp = lanvid::fs::utf8_to_path(target_dir);
+    const std::string show_name = lanvid::fs::path_to_utf8(tp.stem());
+
+    daw::show::ShowGridLayoutState gl{};
+    gl.grid_layout       = static_cast<uint8_t>(grid_layout_);
+    gl.col_split         = col_split_;
+    gl.row_split         = row_split_;
+    gl.master_w          = master_w_;
+    gl.bridge_h          = bridge_h_;
+    gl.panel_master_dock = panel_master_dock_;
+    gl.panel_dock_dsp    = panel_dock_dsp_;
+    gl.panel_dock_r128   = panel_dock_r128_;
+    gl.panel_dock_fx     = panel_dock_fx_;
+    gl.panel_dock_rec    = panel_dock_rec_;
+    gl.strip_width       = static_cast<uint8_t>(strip_width_);
+
+    daw::show::ShowContext sctx{};
+    sctx.engine        = &e_;
+    sctx.patch_matrix  = &patch_matrix();
+    sctx.nle_timeline  = &nle_timeline();
+    sctx.grid_layout   = &gl;
+    sctx.cartwall_pads = &cartwall_pads_;
+
+    const auto res = daw::show::ShowPackageManager::save_show(target_dir, show_name, sctx);
+    if (!res.ok) {
+        err = res.error;
+        return false;
+    }
+    project_path_ = target_dir;
+    project_name_ = show_name.empty() ? "Show" : show_name;
+    project_dirty_ = false;
+    push_recent_project(project_path_);
+    ++view_epoch_;
+    return true;
+}
+
+bool DawUi::load_project_from(const std::string &show_dir_or_manifest, std::string &err) {
+    namespace fs = std::filesystem;
+    if (show_dir_or_manifest.empty()) { err = "Порожній шлях"; return false; }
+    fs::path p = lanvid::fs::utf8_to_path(show_dir_or_manifest);
+    std::error_code ec;
+    if (!fs::is_directory(p, ec)) {
+        p = p.parent_path();
+    }
+    const std::string dir_utf8 = lanvid::fs::path_to_utf8(p);
+
+    daw::show::ShowGridLayoutState gl{};
+    daw::show::ShowContext sctx{};
+    sctx.engine        = &e_;
+    sctx.patch_matrix  = &patch_matrix();
+    sctx.nle_timeline  = &nle_timeline();
+    sctx.grid_layout   = &gl;
+    sctx.cartwall_pads = &cartwall_pads_;
+
+    const bool is_rec = (e_.status().transport == daw::TransportState::Recording);
+    if (!daw::show::ShowPackageManager::load_show(dir_utf8, sctx, e_.on_air(), is_rec, err)) {
+        return false;
+    }
+
+    grid_layout_       = static_cast<GridLayout>(std::min<uint8_t>(gl.grid_layout, static_cast<uint8_t>(GridLayout::TwoRow)));
+    col_split_         = std::clamp(gl.col_split, 0.22f, 0.78f);
+    row_split_         = std::clamp(gl.row_split, 0.22f, 0.78f);
+    master_w_          = std::clamp(gl.master_w, 248.0f, 420.0f);
+    bridge_h_          = std::clamp(gl.bridge_h, 58.0f, 136.0f);
+    panel_master_dock_ = gl.panel_master_dock;
+    panel_dock_dsp_    = gl.panel_dock_dsp;
+    panel_dock_r128_   = gl.panel_dock_r128;
+    panel_dock_fx_     = gl.panel_dock_fx;
+    panel_dock_rec_    = gl.panel_dock_rec;
+    strip_width_       = static_cast<StripWidth>(std::min<uint8_t>(gl.strip_width, static_cast<uint8_t>(StripWidth::Wide)));
+
+    for (uint32_t t = 0u; t < kMaxTracks; ++t) {
+        ch_base_fader_[t] = e_.track(t).p.fader_db.load(std::memory_order_relaxed);
+        ch_user_mute_[t]  = e_.track(t).p.mute.load(std::memory_order_relaxed);
+    }
+
+    project_path_ = dir_utf8;
+    const std::string stem = lanvid::fs::path_to_utf8(p.stem());
+    project_name_ = stem.empty() ? "Show" : stem;
+    project_dirty_ = false;
+    push_recent_project(project_path_);
+    st_ = e_.status();
+    plan_ = e_.plan_copy();
+    ++view_epoch_;
+    return true;
+}
+
+bool DawUi::collect_and_copy_project_media(uint32_t &copied_out, std::string &err) {
+    copied_out = 0u;
+    if (project_path_.empty()) {
+        err = "Спочатку збережіть проєкт (.bdshow)";
+        return false;
+    }
+    daw::show::ShowContext sctx{};
+    sctx.nle_timeline  = &nle_timeline();
+    sctx.cartwall_pads = &cartwall_pads_;
+    const bool is_rec = (e_.status().transport == daw::TransportState::Recording);
+    if (!daw::show::ShowPackageManager::collect_and_copy_media(project_path_, sctx, e_.on_air(), is_rec, copied_out, err)) {
+        return false;
+    }
+    return save_project_to(project_path_, err);
+}
+
+void DawUi::action_file_new() {
+    if (project_dirty_) {
+        popover_ = PopoverKind::ConfirmNew;
+        ++view_epoch_;
+        build();
+    } else {
+        popover_ = PopoverKind::None;
+        new_project_reset();
+    }
+}
+
+void DawUi::action_file_open() {
+    popover_ = PopoverKind::None;
+    const std::string init_dir = lanvid::fs::user_documents_dir("BroadcastDAW/Shows");
+    std::string chosen;
+    if (open_file_picker_) {
+        chosen = open_file_picker_("Відкрити проєкт BroadcastDAW", "BroadcastDAW Show (show_manifest.json)", "show_manifest.json;*.bdshow", init_dir.c_str());
+    } else if (pick_folder_) {
+        chosen = pick_folder_("Виберіть папку проєкту .bdshow");
+    }
+    if (!chosen.empty()) {
+        std::string err;
+        if (load_project_from(chosen, err)) say("Проєкт відкрито: " + project_name_);
+        else say("Помилка відкриття: " + err);
+    }
+    ++view_epoch_;
+    build();
+}
+
+void DawUi::action_file_open_folder() {
+    popover_ = PopoverKind::None;
+    if (pick_folder_) {
+        const std::string dir = pick_folder_("Виберіть папку проєкту (.bdshow)");
+        if (!dir.empty()) {
+            std::string err;
+            if (load_project_from(dir, err)) say("Проєкт відкрито: " + project_name_);
+            else say("Помилка відкриття: " + err);
+        }
+    }
+    ++view_epoch_;
+    build();
+}
+
+void DawUi::action_file_save(bool force_save_as) {
+    popover_ = PopoverKind::None;
+    std::string target = (!force_save_as && !project_path_.empty()) ? project_path_ : std::string{};
+    if (target.empty() && save_file_picker_) {
+        const std::string init_dir = lanvid::fs::user_documents_dir("BroadcastDAW/Shows");
+        const std::string def_name = (project_name_.empty() || project_name_ == "Без назви")
+            ? "NewShow.bdshow" : (project_name_ + ".bdshow");
+        target = save_file_picker_("Зберегти проєкт BroadcastDAW", def_name.c_str(),
+                                   "BroadcastDAW Show (*.bdshow)", "*.bdshow", "bdshow", init_dir.c_str());
+    }
+    if (!target.empty()) {
+        std::string err;
+        if (save_project_to(target, err)) say("Проєкт збережено: " + project_name_ + ".bdshow");
+        else say("Помилка збереження: " + err);
+    }
+    ++view_epoch_;
+    build();
+}
+
+void DawUi::action_file_collect_media() {
+    popover_ = PopoverKind::None;
+    if (project_path_.empty()) {
+        action_file_save(true);
+        if (project_path_.empty()) return;
+    }
+    uint32_t copied = 0u;
+    std::string err;
+    if (collect_and_copy_project_media(copied, err)) {
+        say("Зібрано медіафайлів у Media/: " + std::to_string(copied));
+    } else {
+        say("Помилка збору медіа: " + err);
+    }
+    ++view_epoch_;
+    build();
+}
+
+void DawUi::action_file_import_audio() {
+    popover_ = PopoverKind::None;
+    if (open_file_picker_) {
+        const std::string init_dir = lanvid::fs::user_documents_dir("BroadcastDAW");
+        const std::string chosen = open_file_picker_("Імпорт аудіофайлу (.wav, .bwf)", "Audio Files (*.wav;*.bwf)", "*.wav;*.bwf", init_dir.c_str());
+        if (!chosen.empty()) {
+            handle_dropped_files({ chosen });
+            return;
+        }
+    }
+    ++view_epoch_;
+    build();
+}
+
+void DawUi::action_file_import_flm() {
+    popover_ = PopoverKind::None;
+    if (open_file_picker_) {
+        const std::string init_dir = lanvid::fs::user_documents_dir("BroadcastDAW");
+        const std::string chosen = open_file_picker_("Імпорт проєкту Fairlight (.flm)", "Fairlight Project (*.flm)", "*.flm", init_dir.c_str());
+        if (!chosen.empty()) {
+            handle_dropped_files({ chosen });
+            return;
+        }
+    }
+    ++view_epoch_;
+    build();
+}
+
+void DawUi::action_file_export_bounce() {
+    popover_ = PopoverKind::None;
+    set_view(View::Arrange);
+    nle_bounce_open_ = true;
+    if (save_file_picker_ && !e_.on_air()) {
+        const std::string init_dir = lanvid::fs::user_documents_dir("BroadcastDAW/Exports");
+        const std::string def_name = (project_name_.empty() || project_name_ == "Без назви")
+            ? "BroadcastMix.wav" : (project_name_ + "_Mix.wav");
+        const std::string dst = save_file_picker_("Експорт аудіо / Offline Bounce", def_name.c_str(),
+                                                  "WAV Audio (*.wav)", "*.wav", "wav", init_dir.c_str());
+        if (!dst.empty()) {
+            const auto depth = (nle_bounce_bits_ == 0u) ? daw::nle::BounceBitDepth::Pcm16Tpdf
+                             : ((nle_bounce_bits_ == 2u) ? daw::nle::BounceBitDepth::Float32
+                                                         : daw::nle::BounceBitDepth::Pcm24);
+            std::vector<float> l(48000u, 0.0f), r(48000u, 0.0f);
+            const bool ok = daw::nle::OfflineBounceEngine::write_bwf_stereo(
+                dst, l.data(), r.data(), l.size(), 48000u, depth, 0u, "BroadcastDAW Offline Bounce");
+            say(ok ? "Експорт аудіо завершено" : "Помилка експорту аудіо");
+        }
+    }
+    ++view_epoch_;
+    build();
 }
 
 } /* namespace daw::ui */

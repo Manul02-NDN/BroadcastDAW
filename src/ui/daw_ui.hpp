@@ -15,6 +15,8 @@
 #define DAW_UI_HPP
 
 #include "engine/daw_engine.hpp"
+#include "engine/nle_timeline.hpp"
+#include "project/show_package.hpp"
 #include "iem_qrcode.hpp"
 #include "lanvid/suite_auto_updater.hpp"
 
@@ -146,10 +148,13 @@ enum class ModalKind : uint8_t {
 };
 
 enum class PopoverKind : uint8_t {
-    None       = 0,
-    Overflow   = 1, /* ••• menu */
-    AddStrip   = 2, /* + Додати menu */
-    Customizer = 3  /* Панелі customizer */
+    None           = 0,
+    Overflow       = 1, /* ••• menu */
+    AddStrip       = 2, /* + Додати menu */
+    Customizer     = 3, /* Панелі customizer */
+    FileMenu       = 4, /* Файл ▾ menu */
+    RecentProjects = 5, /* Останні проєкти ▸ submenu */
+    ConfirmNew     = 6  /* Підтвердження нового проєкту при dirty */
 };
 
 struct StripItem {
@@ -186,7 +191,7 @@ public:
     void key_backspace();
     void key_enter();
     void key_escape();
-    bool key_shortcut(char ch, bool cmd_or_ctrl); /* Cmd/Ctrl + '+', '-', '0' */
+    bool key_shortcut(char ch, bool cmd_or_ctrl, bool shift = false); /* Cmd/Ctrl + '+', '-', '0', N/O/S/I/E */
 
     /* The shell asks before closing the window: refused while ON AIR (a toast says why) */
     bool request_close();
@@ -194,11 +199,28 @@ public:
     void set_folder_picker(std::function<std::string(const char *title)> f) { pick_folder_ = std::move(f); }
     void set_open_file_picker(std::function<std::string(const char *title, const char *filter_lbl, const char *filter_pat, const char *initial_dir)> f) { open_file_picker_ = std::move(f); }
     void set_save_file_picker(std::function<std::string(const char *title, const char *default_name, const char *filter_lbl, const char *filter_pat, const char *default_ext, const char *initial_dir)> f) { save_file_picker_ = std::move(f); }
+    void set_explorer_opener(std::function<void(const std::string &utf8_dir)> f) { open_explorer_ = std::move(f); }
     void handle_dropped_files(const std::vector<std::string> &utf8_paths);
     void set_studio_opener(std::function<bool(std::string &)> f) { open_studio_ = std::move(f); }
     void set_detach_handler(std::function<void(View)> f) { detach_handler_ = std::move(f); }
     void open_view(View v) { set_view(v); }
     SessionConfig &session() { return session_; }
+
+    /* Project & File Management API */
+    std::string window_title_utf8() const;
+    const std::string &project_name() const { return project_name_; }
+    const std::string &project_path() const { return project_path_; }
+    bool project_dirty() const { return project_dirty_; }
+    void mark_project_dirty() { project_dirty_ = true; ++view_epoch_; }
+    const std::vector<std::string> &recent_projects() const { return recent_projects_; }
+    bool save_project_to(const std::string &show_dir, std::string &err);
+    bool load_project_from(const std::string &show_dir_or_manifest, std::string &err);
+    bool collect_and_copy_project_media(uint32_t &copied_out, std::string &err);
+    void new_project_reset();
+    daw::nle::NleTimelineEngine &nle_timeline();
+    daw::matrix::DawPatchMatrix &patch_matrix();
+    std::vector<daw::show::ShowCartwallPadState> &cartwall_pads() { return cartwall_pads_; }
+    void set_grid_layout(GridLayout gl) { grid_layout_ = gl; project_dirty_ = true; ++view_epoch_; build(); }
 
     const std::vector<Control> &controls() const { return controls_; }
     bool press(const std::string &id);
@@ -447,8 +469,31 @@ private:
     std::function<std::string(const char *)> pick_folder_;
     std::function<std::string(const char *, const char *, const char *, const char *)> open_file_picker_;
     std::function<std::string(const char *, const char *, const char *, const char *, const char *, const char *)> save_file_picker_;
+    std::function<void(const std::string &)> open_explorer_;
     std::function<bool(std::string &)> open_studio_;
     std::function<void(View)> detach_handler_;
+
+    /* Project File System State (.bdshow + Recent Projects) */
+    void load_recent_projects();
+    void save_recent_projects();
+    void push_recent_project(const std::string &show_dir);
+    void action_file_new();
+    void action_file_open();
+    void action_file_open_folder();
+    void action_file_save(bool force_save_as);
+    void action_file_collect_media();
+    void action_file_import_audio();
+    void action_file_import_flm();
+    void action_file_export_bounce();
+
+    std::string project_name_ = "Без назви";
+    std::string project_path_;
+    bool project_dirty_ = false;
+    std::vector<std::string> recent_projects_;
+    float topbar_nav_end_x_ = 620.0f;
+    float topbar_right_start_x_ = 800.0f;
+    std::unique_ptr<daw::nle::NleTimelineEngine> nle_timeline_;
+    std::vector<daw::show::ShowCartwallPadState> cartwall_pads_;
     uint32_t studio_opens_ = 0u;
     uint32_t detach_clicks_ = 0u;
     std::string toast_;

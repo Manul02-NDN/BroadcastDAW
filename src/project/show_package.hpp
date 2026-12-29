@@ -16,6 +16,8 @@
 #include "dsp/chain_fx.hpp"
 #include "engine/bus_graph.hpp"
 #include "engine/cue_player.hpp"
+#include "engine/daw_patch_matrix.hpp"
+#include "engine/nle_timeline.hpp"
 #include "engine/snapshots_actions.hpp"
 #include "engine/solo_monitor.hpp"
 #include "engine/talkback_afv.hpp"
@@ -23,6 +25,8 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+
+namespace daw { class Engine; }
 
 namespace daw::show {
 
@@ -36,16 +40,46 @@ enum class FactoryTemplate : uint8_t {
 
 const char *factory_template_name(FactoryTemplate t) noexcept;
 
+struct ShowGridLayoutState {
+    uint8_t grid_layout       = 0u;    /* GridLayout enum */
+    float   col_split         = 0.58f;
+    float   row_split         = 0.52f;
+    float   master_w          = 296.0f;
+    float   bridge_h          = 78.0f;
+    bool    panel_master_dock = true;
+    bool    panel_dock_dsp    = false;
+    bool    panel_dock_r128   = false;
+    bool    panel_dock_fx     = false;
+    bool    panel_dock_rec    = false;
+    uint8_t strip_width       = 1u;    /* StripWidth enum */
+};
+
+struct ShowCartwallPadState {
+    uint32_t    pad_index   = 0u;
+    std::string name;
+    std::string source_path;
+    float       gain_db     = 0.0f;
+    bool        loop        = false;
+};
+
 struct ShowContext {
-    graph::BroadcastBusGraph   *bus_graph   = nullptr;
-    dsp::FixedFxArena          *fx_arena    = nullptr;
-    dsp::ChainFxRack           *ch_chain_fx = nullptr; /* array[64] */
-    monitor::SoloMonitorEngine *solo_mon    = nullptr;
-    monitor::TalkbackMatrix    *talkback    = nullptr;
-    monitor::AfvEngine         *afv         = nullptr;
-    CuePlayer                  *cue_player  = nullptr;
-    SnapshotManager            *snapshots   = nullptr;
-    ActionGpioEngine           *actions     = nullptr;
+    graph::BroadcastBusGraph          *bus_graph      = nullptr;
+    dsp::FixedFxArena                 *fx_arena       = nullptr;
+    dsp::ChainFxRack                  *ch_chain_fx    = nullptr; /* array[64] */
+    monitor::SoloMonitorEngine        *solo_mon       = nullptr;
+    monitor::TalkbackMatrix           *talkback       = nullptr;
+    monitor::AfvEngine                *afv            = nullptr;
+    CuePlayer                         *cue_player     = nullptr;
+    SnapshotManager                   *snapshots      = nullptr;
+    ActionGpioEngine                  *actions        = nullptr;
+    /* Full-state v2 extensions (all optional, nullptr-safe) */
+    matrix::DawPatchMatrix            *patch_matrix   = nullptr;
+    nle::NleTimelineEngine            *nle_timeline   = nullptr;
+    ShowGridLayoutState               *grid_layout    = nullptr;
+    std::vector<ShowCartwallPadState> *cartwall_pads  = nullptr;
+    std::vector<std::string>          *channel_names  = nullptr; /* up to 256 */
+    std::vector<uint32_t>             *channel_colors = nullptr; /* up to 256 */
+    Engine                            *engine         = nullptr; /* live Engine tracks/routing */
 };
 
 struct ShowSaveResult {
@@ -64,13 +98,18 @@ public:
     static bool import_cue_audio(const std::string &show_dir, CuePlayer &player, uint32_t slot,
                                  const std::string &src_wav_path, std::string &out_copied_path, std::string &err);
 
-    /* Atomic save (tmp -> flush -> rename) of show_manifest.json with SHA-256 checksum */
+    /* Atomic save (tmp -> flush -> rename) of show_manifest.json + full sidecars with SHA-256 checksum */
     static ShowSaveResult save_show(const std::string &show_dir, const std::string &show_name,
                                     const ShowContext &ctx);
 
-    /* Load show_manifest.json; HARD-BLOCKED if on_air == true or is_recording == true! */
+    /* Load show_manifest.json + full sidecars; HARD-BLOCKED if on_air == true or is_recording == true! */
     static bool load_show(const std::string &show_dir, const ShowContext &ctx,
                           bool on_air, bool is_recording, std::string &err);
+
+    /* Collect & Copy external NLE/Cartwall/Cue WAV media into <show_dir>/Media/ and rewrite paths to relative Media/<file> */
+    static bool collect_and_copy_media(const std::string &show_dir, const ShowContext &ctx,
+                                       bool on_air, bool is_recording,
+                                       uint32_t &copied_count_out, std::string &err);
 
     /* Collect & Archive external RF64 recordings into <show_dir>/recordings/; HARD-BLOCKED if on_air || is_recording */
     static bool collect_and_archive_multitracks(const std::string &show_dir,

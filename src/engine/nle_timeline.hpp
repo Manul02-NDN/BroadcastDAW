@@ -127,7 +127,15 @@ public:
     size_t redo_depth() const noexcept { return redo_stack_.size(); }
 
     const std::vector<AudioClip> &audio_clips() const noexcept { return audio_clips_; }
+    std::vector<AudioClip>       &audio_clips_mut() noexcept { return audio_clips_; }
     const std::vector<MidiClip>  &midi_clips() const noexcept { return midi_clips_; }
+    void clear_all() {
+        audio_clips_.clear();
+        midi_clips_.clear();
+        undo_stack_.clear();
+        redo_stack_.clear();
+        publish_rt_snapshot();
+    }
     uint64_t timeline_end_smp() const noexcept;
 
     /* Lock-Free RCU publish of immutable clip list for RT audio thread */

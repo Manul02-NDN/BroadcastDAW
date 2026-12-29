@@ -372,6 +372,7 @@ struct WindowState {
     std::unique_ptr<DawUi> ui;
     float dpi = 96.0f;
     bool last_dark = true;
+    std::string last_title;
     bool dragging = false;
     bool is_main = false;
 
@@ -407,6 +408,14 @@ struct WindowState {
         if (ui && ui->dark_theme() != last_dark) {
             last_dark = ui->dark_theme();
             set_win_dark_titlebar(hwnd, last_dark);
+        }
+        if (is_main && ui && hwnd) {
+            const std::string t = ui->window_title_utf8();
+            if (t != last_title) {
+                last_title = t;
+                const std::wstring wt = lanvid::fs::utf8_to_wide(t);
+                SetWindowTextW(hwnd, wt.c_str());
+            }
         }
     }
     void paint(ID2D1Factory *d2d, IDWriteFactory *dw) {
@@ -466,6 +475,10 @@ void App::spawn_detached_window(View v) {
     ws->ui->set_folder_picker([raw_ws](const char *t) { raw_ws->dragging = false; return choose_folder(raw_ws->hwnd, t); });
     ws->ui->set_open_file_picker([raw_ws](const char *t, const char *fl, const char *fp, const char *id) { raw_ws->dragging = false; return choose_open_file(raw_ws->hwnd, t, fl, fp, id); });
     ws->ui->set_save_file_picker([raw_ws](const char *t, const char *dn, const char *fl, const char *fp, const char *de, const char *id) { raw_ws->dragging = false; return choose_save_file(raw_ws->hwnd, t, dn, fl, fp, de, id); });
+    ws->ui->set_explorer_opener([raw_ws](const std::string &dir) {
+        const std::wstring wdir = lanvid::fs::utf8_to_wide(dir);
+        ShellExecuteW(raw_ws->hwnd, L"open", wdir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    });
 
     const UINT sys_dpi = GetDpiForSystem();
     ws->dpi = static_cast<float>(sys_dpi);
@@ -652,11 +665,17 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_KEYDOWN:
         if (ws != nullptr && ws->ui && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
             char ch = 0;
             if (wp == '0' || wp == VK_NUMPAD0) ch = '0';
             else if (wp == VK_OEM_PLUS || wp == VK_ADD) ch = '+';
             else if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) ch = '-';
-            if (ch != 0 && ws->ui->key_shortcut(ch, true)) { InvalidateRect(h, nullptr, FALSE); return 0; }
+            else if (wp == 'N' || wp == 'O' || wp == 'S' || wp == 'I' || wp == 'E') ch = static_cast<char>(wp);
+            if (ch != 0 && ws->ui->key_shortcut(ch, true, shift)) {
+                ws->sync_theme();
+                InvalidateRect(h, nullptr, FALSE);
+                return 0;
+            }
         }
         break;
     case WM_CHAR:
@@ -830,6 +849,10 @@ int main(int argc, char **argv) {
     app.main_win.ui->set_folder_picker([&app](const char *t) { app.main_win.dragging = false; return choose_folder(app.main_win.hwnd, t); });
     app.main_win.ui->set_open_file_picker([&app](const char *t, const char *fl, const char *fp, const char *id) { app.main_win.dragging = false; return choose_open_file(app.main_win.hwnd, t, fl, fp, id); });
     app.main_win.ui->set_save_file_picker([&app](const char *t, const char *dn, const char *fl, const char *fp, const char *de, const char *id) { app.main_win.dragging = false; return choose_save_file(app.main_win.hwnd, t, dn, fl, fp, de, id); });
+    app.main_win.ui->set_explorer_opener([&app](const std::string &dir) {
+        const std::wstring wdir = lanvid::fs::utf8_to_wide(dir);
+        ShellExecuteW(app.main_win.hwnd, L"open", wdir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    });
     app.main_win.ui->set_detach_handler([&app](View v) { app.spawn_detached_window(v); });
 
     WNDCLASSEXW wc{};

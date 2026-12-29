@@ -52,6 +52,12 @@ target_compile_options(test_daw_cyrillic_paths_and_zero_programfiles_writes PRIV
 add_test(NAME test_daw_cyrillic_paths_and_zero_programfiles_writes COMMAND test_daw_cyrillic_paths_and_zero_programfiles_writes)
 set_tests_properties(test_daw_cyrillic_paths_and_zero_programfiles_writes PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 
+add_executable(test_daw_full_project_file_menu_and_bdshow_roundtrip test_daw_full_project_file_menu_and_bdshow_roundtrip.cpp)
+target_link_libraries(test_daw_full_project_file_menu_and_bdshow_roundtrip PRIVATE daw_engine)
+target_compile_options(test_daw_full_project_file_menu_and_bdshow_roundtrip PRIVATE ${DAW_WARN})
+add_test(NAME test_daw_full_project_file_menu_and_bdshow_roundtrip COMMAND test_daw_full_project_file_menu_and_bdshow_roundtrip)
+set_tests_properties(test_daw_full_project_file_menu_and_bdshow_roundtrip PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance
