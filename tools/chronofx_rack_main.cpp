@@ -204,17 +204,23 @@ int run_win32_gui(const std::string &plugins_dir) {
         if (st.fmt) st.fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
 
+    HINSTANCE hinst = GetModuleHandleW(nullptr);
+    HICON h_icon_big = static_cast<HICON>(LoadImageW(hinst, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+    HICON h_icon_sm  = static_cast<HICON>(LoadImageW(hinst, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
     WNDCLASSW wc{};
     wc.lpfnWndProc   = rack_wnd_proc;
-    wc.hInstance     = GetModuleHandleW(nullptr);
+    wc.hInstance     = hinst;
     wc.lpszClassName = L"ChronoFxStudioRackWnd";
     wc.hCursor       = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+    wc.hIcon         = h_icon_big;
     RegisterClassW(&wc);
 
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"ChronoFX Studio Rack v1.0",
                                 WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                                 CW_USEDEFAULT, CW_USEDEFAULT, 1360, 840,
                                 nullptr, nullptr, wc.hInstance, &st);
+    if (hwnd && h_icon_big) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(h_icon_big));
+    if (hwnd && h_icon_sm)  SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(h_icon_sm));
     RECT rc{};
     GetClientRect(hwnd, &rc);
     if (st.d2d) {
