@@ -25,6 +25,10 @@ inline float adaa_dist(float &x1, float &F1_1, float x, int mode, float amt) noe
     /* Dist 2 = even tube harmonics (asymmetric bias); Dist 3 = odd tape/transformer saturation */
     const float g = 1.0f + amt * (mode == 1 ? 2.5f : 4.0f);
     const float bias = (mode == 1) ? (0.18f * amt) : 0.0f;
+    if (bias > 0.0f && x1 == 0.0f && F1_1 == 0.0f) {
+        x1 = bias;
+        F1_1 = std::log(std::cosh(bias));
+    }
     const float xd = x * g + bias;
     const float ax = std::fabs(xd);
     const float F1 = (ax > 12.0f) ? (ax - 0.69314718f) : std::log(std::cosh(xd));

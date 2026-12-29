@@ -83,13 +83,18 @@ void cf_process(void *p, const CfxProcessContext *ctx) {
 
             /* Class-A FET/Transformer output saturation (ADAA) */
             const float sg = 1.0f + drv * 2.5f;
-            const float xd = driven * sg + (rev_a ? 0.08f * drv : 0.0f);
+            const float bias = rev_a ? (0.08f * drv) : 0.0f;
+            if (bias > 0.0f && st->x1[c] == 0.0f && st->F1_1[c] == 0.0f) {
+                st->x1[c] = bias;
+                st->F1_1[c] = std::log(std::cosh(bias));
+            }
+            const float xd = driven * sg + bias;
             const float ax = std::fabs(xd);
             const float F1 = (ax > 12.0f) ? (ax - 0.69314718f) : std::log(std::cosh(xd));
             const float dx = xd - st->x1[c];
             const float y = (std::fabs(dx) > 1e-4f) ? ((F1 - st->F1_1[c]) / dx) : std::tanh(0.5f * (xd + st->x1[c]));
             st->x1[c] = xd; st->F1_1[c] = F1;
-            const float wet = ((y - std::tanh(rev_a ? 0.08f * drv : 0.0f)) / sg) * out_lin;
+            const float wet = ((y - std::tanh(bias)) / sg) * out_lin;
             ctx->outputs[c][i] = dry * (1.0f - mix) + wet * mix;
         }
     }

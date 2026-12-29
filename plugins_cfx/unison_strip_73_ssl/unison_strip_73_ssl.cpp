@@ -30,7 +30,12 @@ inline float adaa_marinair(float &x1, float &F1_1, float x, float drive, float i
     /* 300 Ohm low-Z loads transformer harder with warmer low-mid weight than 1200 Ohm */
     const float z_scale = (imp_ohm < 600.0f) ? 1.35f : 1.0f;
     const float g = 1.0f + drive * 2.5f * z_scale;
-    const float xd = x * g + 0.06f * drive;
+    const float bias = 0.06f * drive;
+    if (bias > 0.0f && x1 == 0.0f && F1_1 == 0.0f) {
+        x1 = bias;
+        F1_1 = std::log(std::cosh(bias));
+    }
+    const float xd = x * g + bias;
     const float ax = std::fabs(xd);
     const float F1 = (ax > 12.0f) ? (ax - 0.69314718f) : std::log(std::cosh(xd));
     const float dx = xd - x1;

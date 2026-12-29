@@ -198,14 +198,20 @@ void vm_process(void *p, const CfxProcessContext *ctx) {
         for (uint32_t c = 0u; c < ch; ++c) {
             float v = x[c] * comp_g * makeup;
             const float bias = (sat_mode == 1) ? (0.08f * sat_drive) : 0.0f;
+            const float dc_off = std::tanh(bias * drv);
+            if (bias > 0.0f && st->prev_x[c] == 0.0f && st->prev_F[c] == 0.0f) {
+                const float bd = bias * drv;
+                st->prev_x[c] = bd;
+                st->prev_F[c] = (bd > 10.0f) ? (bd - 0.69314718f) : std::log(std::cosh(bd));
+            }
             if (hq_mode) {
                 const float mid = 0.5f * (v + st->prev_os[c]);
                 st->prev_os[c] = v;
-                const float y0 = adaa_tanh((mid + bias) * drv, st->prev_x[c], st->prev_F[c]);
-                const float y1 = adaa_tanh((v + bias) * drv, st->prev_x[c], st->prev_F[c]);
+                const float y0 = adaa_tanh((mid + bias) * drv, st->prev_x[c], st->prev_F[c]) - dc_off;
+                const float y1 = adaa_tanh((v + bias) * drv, st->prev_x[c], st->prev_F[c]) - dc_off;
                 v = 0.5f * (y0 + y1) * inv_drv;
             } else {
-                v = adaa_tanh((v + bias) * drv, st->prev_x[c], st->prev_F[c]) * inv_drv;
+                v = (adaa_tanh((v + bias) * drv, st->prev_x[c], st->prev_F[c]) - dc_off) * inv_drv;
             }
             x[c] = v;
         }

@@ -109,14 +109,19 @@ void pt_process(void *p, const CfxProcessContext *ctx) {
         /* Triode + Transformer output stage (ADAA) */
         if (tube_drv > 1e-4f) {
             const float g = 1.0f + tube_drv * 2.0f;
+            const float bias = 0.08f * tube_drv;
+            if (st->x1[c] == 0.0f && st->F1_1[c] == 0.0f) {
+                st->x1[c] = bias;
+                st->F1_1[c] = std::log(std::cosh(bias));
+            }
             for (uint32_t i = 0u; i < n; ++i) {
-                const float xd = ctx->outputs[c][i] * g + 0.08f * tube_drv;
+                const float xd = ctx->outputs[c][i] * g + bias;
                 const float ax = std::fabs(xd);
                 const float F1 = (ax > 12.0f) ? (ax - 0.69314718f) : std::log(std::cosh(xd));
                 const float dx = xd - st->x1[c];
                 const float y = (std::fabs(dx) > 1e-4f) ? ((F1 - st->F1_1[c]) / dx) : std::tanh(0.5f * (xd + st->x1[c]));
                 st->x1[c] = xd; st->F1_1[c] = F1;
-                ctx->outputs[c][i] = (y - std::tanh(0.08f * tube_drv)) / g;
+                ctx->outputs[c][i] = (y - std::tanh(bias)) / g;
             }
         }
     }
