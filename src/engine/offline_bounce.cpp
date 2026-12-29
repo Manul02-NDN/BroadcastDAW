@@ -206,41 +206,74 @@ bool OfflineBounceEngine::write_bwf_stereo(const std::string &path,
 bool OfflineBounceEngine::read_bwf_stereo(const std::string &path,
                                           std::vector<float> &l, std::vector<float> &r,
                                           uint32_t &sample_rate, uint64_t &time_reference) {
-    std::ifstream f = lanvid::fs::open_ifstream_utf8(path, std::ios::binary);
+    std::ifstream f = lanvid::fs::open_ifstream_utf8(path, std::ios::binary | std::ios::ate);
     if (!f) return false;
+    const std::streamoff file_sz_off = f.tellg();
+    if (file_sz_off < 12) return false;
+    const uint64_t file_sz = static_cast<uint64_t>(file_sz_off);
+    f.seekg(0, std::ios::beg);
+
     char riff[12]{};
     f.read(riff, 12);
-    if (std::memcmp(riff, "RIFF", 4) != 0 || std::memcmp(riff + 8, "WAVE", 4) != 0) return false;
+    const bool is_riff = (std::memcmp(riff, "RIFF", 4) == 0);
+    const bool is_rf64 = (std::memcmp(riff, "RF64", 4) == 0);
+    if ((!is_riff && !is_rf64) || std::memcmp(riff + 8, "WAVE", 4) != 0) return false;
 
     uint16_t audio_fmt = 1u, channels = 2u, bits = 24u;
-    sample_rate = 48000u;
+    bool have_fmt = false;
+    uint64_t ds64_data_sz = 0u;
+    sample_rate = 0u;
     time_reference = 0u;
     l.clear();
     r.clear();
 
     while (f) {
+        const std::streamoff hdr_pos = f.tellg();
+        if (hdr_pos < 0 || static_cast<uint64_t>(hdr_pos) + 8u > file_sz) break;
         char id[4]{};
         uint32_t sz = 0u;
         f.read(id, 4);
         f.read(reinterpret_cast<char *>(&sz), 4);
         if (!f) break;
-        const std::streampos next_pos = f.tellg() + static_cast<std::streamoff>(sz + (sz & 1u));
 
-        if (std::memcmp(id, "fmt ", 4) == 0 && sz >= 16u) {
+        const uint64_t payload_pos = static_cast<uint64_t>(hdr_pos) + 8u;
+        const uint64_t rem = (payload_pos <= file_sz) ? (file_sz - payload_pos) : 0u;
+        uint64_t chunk_sz = sz;
+        if (is_rf64 && std::memcmp(id, "data", 4) == 0 && sz == 0xFFFFFFFFu && ds64_data_sz > 0u) {
+            chunk_sz = ds64_data_sz;
+        }
+        if (chunk_sz > rem) chunk_sz = rem;
+        const uint64_t next_off = payload_pos + chunk_sz + (chunk_sz & 1u);
+
+        if (std::memcmp(id, "ds64", 4) == 0 && chunk_sz >= 24u) {
+            uint64_t riff_sz64 = 0u;
+            f.read(reinterpret_cast<char *>(&riff_sz64), 8);
+            f.read(reinterpret_cast<char *>(&ds64_data_sz), 8);
+            (void)riff_sz64;
+        } else if (std::memcmp(id, "fmt ", 4) == 0 && chunk_sz >= 16u) {
             f.read(reinterpret_cast<char *>(&audio_fmt), 2);
             f.read(reinterpret_cast<char *>(&channels), 2);
             f.read(reinterpret_cast<char *>(&sample_rate), 4);
             f.seekg(6, std::ios::cur);
             f.read(reinterpret_cast<char *>(&bits), 2);
-        } else if (std::memcmp(id, "bext", 4) == 0 && sz >= 346u) {
+            have_fmt = true;
+        } else if (std::memcmp(id, "bext", 4) == 0 && chunk_sz >= 346u) {
             f.seekg(338, std::ios::cur);
             uint32_t lo = 0u, hi = 0u;
             f.read(reinterpret_cast<char *>(&lo), 4);
             f.read(reinterpret_cast<char *>(&hi), 4);
             time_reference = (static_cast<uint64_t>(hi) << 32) | lo;
-        } else if (std::memcmp(id, "data", 4) == 0 && channels >= 1u) {
-            const uint32_t bytes_smp = bits / 8u;
-            const size_t frames = sz / (channels * bytes_smp);
+        } else if (std::memcmp(id, "data", 4) == 0) {
+            if (!have_fmt || channels < 1u || channels > 256u || sample_rate < 8000u || sample_rate > 384000u) return false;
+            const bool valid_fmt = (audio_fmt == 1u && (bits == 16u || bits == 24u || bits == 32u)) ||
+                                   (audio_fmt == 3u && bits == 32u);
+            if (!valid_fmt) return false;
+            const uint64_t bytes_smp = bits / 8u;
+            const uint64_t frame_bytes = static_cast<uint64_t>(channels) * bytes_smp;
+            if (frame_bytes == 0u) return false;
+            const uint64_t frames64 = chunk_sz / frame_bytes;
+            if (frames64 == 0u || frames64 > (1ull << 28)) return false;
+            const size_t frames = static_cast<size_t>(frames64);
             l.resize(frames, 0.0f);
             r.resize(frames, 0.0f);
             for (size_t i = 0; i < frames; ++i) {
@@ -249,6 +282,11 @@ bool OfflineBounceEngine::read_bwf_stereo(const std::string &path,
                     float v = 0.0f;
                     if (audio_fmt == 3u && bits == 32u) {
                         f.read(reinterpret_cast<char *>(&v), 4);
+                        if (!std::isfinite(v)) v = 0.0f;
+                    } else if (audio_fmt == 1u && bits == 32u) {
+                        int32_t iv = 0;
+                        f.read(reinterpret_cast<char *>(&iv), 4);
+                        v = static_cast<float>(static_cast<double>(iv) / 2147483648.0);
                     } else if (bits == 24u) {
                         uint8_t b[3]{};
                         f.read(reinterpret_cast<char *>(b), 3);
@@ -262,11 +300,14 @@ bool OfflineBounceEngine::read_bwf_stereo(const std::string &path,
                     }
                     if (c < 2u) vals[c] = v;
                 }
+                if (!f) { l.resize(i); r.resize(i); break; }
                 l[i] = vals[0];
                 r[i] = (channels > 1u) ? vals[1] : vals[0];
             }
         }
-        f.seekg(next_pos);
+        if (next_off >= file_sz) break;
+        f.clear();
+        f.seekg(static_cast<std::streamoff>(next_off), std::ios::beg);
     }
     return !l.empty();
 }
