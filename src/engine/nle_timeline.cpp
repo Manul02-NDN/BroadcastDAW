@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 #include <sstream>
 
 namespace daw::nle {
@@ -78,7 +79,7 @@ void MipmapPeakCache::build_from_mono(const float *pcm, size_t frames, uint32_t 
 }
 
 bool MipmapPeakCache::save_bdpeaks(const std::string &path) const {
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs = lanvid::fs::open_ofstream_utf8(path, std::ios::binary | std::ios::trunc);
     if (!ofs) return false;
     const char magic[8] = { 'B', 'D', 'P', 'E', 'A', 'K', 'S', '1' };
     ofs.write(magic, 8);
@@ -96,7 +97,7 @@ bool MipmapPeakCache::save_bdpeaks(const std::string &path) const {
 }
 
 bool MipmapPeakCache::load_bdpeaks(const std::string &path) {
-    std::ifstream ifs(path, std::ios::binary);
+    std::ifstream ifs = lanvid::fs::open_ifstream_utf8(path, std::ios::binary);
     if (!ifs) return false;
     char magic[8]{};
     ifs.read(magic, 8);

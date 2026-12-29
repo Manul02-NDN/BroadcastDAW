@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -74,7 +75,7 @@ bool CfxLoadedPlugin::load_from_cfx(const std::string &cfx_path, const std::stri
     }
 
     std::error_code ec;
-    const fs::path cdir = cache_dir.empty() ? (fs::temp_directory_path() / "cfx_dsp_cache") : fs::path(cache_dir);
+    const fs::path cdir = cache_dir.empty() ? (fs::temp_directory_path() / "cfx_dsp_cache") : lanvid::fs::utf8_to_path(cache_dir);
     fs::create_directories(cdir, ec);
 #if defined(_WIN32)
     const std::string ext = ".dll";
@@ -93,8 +94,8 @@ bool CfxLoadedPlugin::load_from_cfx(const std::string &cfx_path, const std::stri
 
     CfxGetDescriptorFn get_desc = nullptr;
 #if defined(_WIN32)
-    HMODULE hm = LoadLibraryA(slice_path.string().c_str());
-    if (hm == nullptr) { err = "LoadLibraryA failed for DSP_SLICE"; unload(); return false; }
+    HMODULE hm = LoadLibraryW(slice_path.wstring().c_str());
+    if (hm == nullptr) { err = "LoadLibraryW failed for DSP_SLICE"; unload(); return false; }
     lib_h_ = static_cast<void *>(hm);
     get_desc = reinterpret_cast<CfxGetDescriptorFn>(GetProcAddress(hm, "cfx_get_descriptor_v1"));
 #else

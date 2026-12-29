@@ -1,4 +1,5 @@
 #include "wav.hpp"
+#include <lanvid/fs_utf8.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -36,7 +37,7 @@ bool w32at(std::FILE *f, uint64_t pos, uint32_t v) {
 bool WavWriter::open(const std::string &path, uint32_t sample_rate, uint16_t bits, const BextInfo &bext) {
     close();
     bytes_ = bits == 32u ? 4u : 3u;
-    f_ = std::fopen(path.c_str(), "wb");
+    f_ = lanvid::fs::wfopen_utf8(path, "wb");
     if (f_ == nullptr) return false;
     std::setvbuf(f_, nullptr, _IOFBF, 1u << 17);
     std::vector<uint8_t> h;
@@ -136,7 +137,7 @@ bool WavWriter::close() {
 
 bool WavReader::open(const std::string &path) {
     close();
-    f_ = std::fopen(path.c_str(), "rb");
+    f_ = lanvid::fs::wfopen_utf8(path, "rb");
     if (f_ == nullptr) return false;
     uint8_t h[12];
     if (std::fread(h, 1, 12, f_) != 12 || (std::memcmp(h, "RIFF", 4) != 0 && std::memcmp(h, "RF64", 4) != 0) || std::memcmp(h + 8, "WAVE", 4) != 0) { close(); return false; }

@@ -6,6 +6,8 @@
  * Copyright (c) 2026 BroadcastDAW / ChronoOS Contributors. Licensed under the MIT License.
  */
 #include "chronofx_rack_engine.hpp"
+#include <lanvid/fs_utf8.hpp>
+#include <lanvid/native_dialogs.hpp>
 
 #include <cmath>
 #include <cstdio>
@@ -24,6 +26,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <shellapi.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #endif
@@ -142,6 +145,29 @@ LRESULT CALLBACK rack_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
+    case WM_DROPFILES: {
+        HDROP hd = reinterpret_cast<HDROP>(wp);
+        if (st && st->ui && hd) {
+            const UINT n = DragQueryFileW(hd, 0xFFFFFFFFu, nullptr, 0u);
+            std::vector<std::string> paths;
+            paths.reserve(n);
+            for (UINT i = 0u; i < n; ++i) {
+                const UINT len = DragQueryFileW(hd, i, nullptr, 0u);
+                if (len > 0u) {
+                    std::wstring wbuf(len + 1u, L'\0');
+                    DragQueryFileW(hd, i, wbuf.data(), len + 1u);
+                    wbuf.resize(len);
+                    paths.push_back(lanvid::fs::wide_to_utf8(wbuf));
+                }
+            }
+            DragFinish(hd);
+            st->ui->handle_dropped_files(paths);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (hd) {
+            DragFinish(hd);
+        }
+        return 0;
+    }
     case WM_LBUTTONDOWN:
         st->mouse_down = true;
         if (st->ui) {
@@ -221,6 +247,33 @@ int run_win32_gui(const std::string &plugins_dir) {
                                 nullptr, nullptr, wc.hInstance, &st);
     if (hwnd && h_icon_big) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(h_icon_big));
     if (hwnd && h_icon_sm)  SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(h_icon_sm));
+    if (hwnd) {
+        DragAcceptFiles(hwnd, TRUE);
+        st.ui->set_open_file_picker([hwnd, &st](const char *t, const char *fl, const char *fp, const char *id) {
+            st.mouse_down = false;
+            std::vector<lanvid::fs::FileFilter> flt;
+            if (fl && fp) flt.push_back({ fl, fp });
+            flt.push_back({ "All Files (*.*)", "*.*" });
+            return lanvid::fs::native_open_file_dialog(hwnd, t ? t : "", id ? id : "", flt);
+        });
+        st.ui->set_save_file_picker([hwnd, &st](const char *t, const char *dn, const char *fl, const char *fp, const char *de, const char *id) {
+            st.mouse_down = false;
+            std::vector<lanvid::fs::FileFilter> flt;
+            if (fl && fp) flt.push_back({ fl, fp });
+            flt.push_back({ "All Files (*.*)", "*.*" });
+            return lanvid::fs::native_save_file_dialog(hwnd, t ? t : "", id ? id : "", dn ? dn : "", flt, de ? de : "");
+        });
+        /* Load saved user rig from Documents\BroadcastDAW\Presets\, with read-only fallback to legacy CWD */
+        std::error_code rig_ec;
+        const std::string doc_rig = daw::rack::ChronoFxRackUi::default_rig_path_utf8();
+        if (std::filesystem::exists(lanvid::fs::utf8_to_path(doc_rig), rig_ec)) {
+            (void)st.engine.load_rig_file(doc_rig);
+            st.ui->select_slot(st.ui->selected_slot());
+        } else if (std::filesystem::exists("chronofx_user_rig.cfxrig", rig_ec)) {
+            (void)st.engine.load_rig_file("chronofx_user_rig.cfxrig");
+            st.ui->select_slot(st.ui->selected_slot());
+        }
+    }
     RECT rc{};
     GetClientRect(hwnd, &rc);
     if (st.d2d) {
@@ -261,11 +314,24 @@ int main(int argc, char **argv) {
         std::error_code ec;
         if (env_dir && env_dir[0] != '\0' && std::filesystem::exists(env_dir, ec)) {
             plugins_dir = env_dir;
-        } else if (argc > 0 && argv[0] && argv[0][0] != '\0') {
-            const auto exe_dir = std::filesystem::path(argv[0]).parent_path();
-            if (std::filesystem::exists(exe_dir / "PlugIns_CFX", ec)) {
-                plugins_dir = (exe_dir / "PlugIns_CFX").string();
+        } else {
+#if defined(_WIN32)
+            wchar_t wexe[MAX_PATH] = {};
+            const DWORD wlen = GetModuleFileNameW(nullptr, wexe, MAX_PATH);
+            if (wlen > 0 && wlen < MAX_PATH) {
+                const auto exe_dir = std::filesystem::path(std::wstring(wexe, wlen)).parent_path();
+                if (std::filesystem::exists(exe_dir / "PlugIns_CFX", ec)) {
+                    plugins_dir = lanvid::fs::path_to_utf8(exe_dir / "PlugIns_CFX");
+                }
             }
+#else
+            if (argc > 0 && argv[0] && argv[0][0] != '\0') {
+                const auto exe_dir = std::filesystem::path(argv[0]).parent_path();
+                if (std::filesystem::exists(exe_dir / "PlugIns_CFX", ec)) {
+                    plugins_dir = (exe_dir / "PlugIns_CFX").string();
+                }
+            }
+#endif
         }
         if (plugins_dir.empty()) {
 #if defined(__APPLE__)

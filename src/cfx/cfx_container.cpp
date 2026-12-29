@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -105,7 +106,7 @@ bool pack_cfx_file(const std::string &out_path, const CfxPackInput &in, std::str
     chrono::crypto::ed25519_sign_detached(seed.data(), pass.ed25519_pubkey,
                                           pass.merkle_root_sha256, 32u, pass.ed25519_sig);
 
-    std::ofstream f(out_path, std::ios::binary | std::ios::trunc);
+    std::ofstream f = lanvid::fs::open_ofstream_utf8(out_path, std::ios::binary | std::ios::trunc);
     if (!f) { err = "pack_cfx_file: cannot open output file"; return false; }
 
     std::vector<uint8_t> page0(CFX_SECTION_ALIGN, 0u);
@@ -132,7 +133,7 @@ bool pack_cfx_file(const std::string &out_path, const CfxPackInput &in, std::str
 
 CfxVerifyResult verify_cfx_file(const std::string &cfx_path, const uint8_t *expected_pubkey_opt) {
     CfxVerifyResult res{};
-    std::ifstream f(cfx_path, std::ios::binary | std::ios::ate);
+    std::ifstream f = lanvid::fs::open_ifstream_utf8(cfx_path, std::ios::binary | std::ios::ate);
     if (!f) { res.error = "Cannot open .cfx file"; return res; }
     const std::streamoff fsize_off = f.tellg();
     if (fsize_off < static_cast<std::streamoff>(CFX_SECTION_ALIGN)) {
@@ -194,7 +195,7 @@ bool read_cfx_section(const std::string &cfx_path, const CfxFileHeader &hdr,
     if (kind >= CFX_SEC_COUNT) { err = "Invalid section kind"; return false; }
     const uint64_t off = hdr.sections[kind].offset;
     const uint64_t sz  = hdr.sections[kind].size;
-    std::ifstream f(cfx_path, std::ios::binary);
+    std::ifstream f = lanvid::fs::open_ifstream_utf8(cfx_path, std::ios::binary);
     if (!f) { err = "Cannot open .cfx for section read"; return false; }
     out.resize(static_cast<size_t>(sz));
     if (sz > 0u) {

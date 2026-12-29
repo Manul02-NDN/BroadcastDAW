@@ -4,6 +4,7 @@
  */
 #include "project/show_package.hpp"
 #include "core/crypto_primitives.hpp"
+#include <lanvid/fs_utf8.hpp>
 
 #include <cstdio>
 #include <filesystem>
@@ -71,7 +72,8 @@ bool find_json_f32(const std::string &doc, const std::string &key, float &out) {
 }
 
 bool atomic_write_file(const fs::path &dst, const std::string &content, std::string &err) {
-    const fs::path tmp = dst.string() + ".tmp";
+    fs::path tmp = dst;
+    tmp += ".tmp";
     {
         std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
         if (!f) { err = "Failed to open tmp manifest for writing"; return false; }
@@ -105,11 +107,12 @@ const char *factory_template_name(FactoryTemplate t) noexcept {
 bool ShowPackageManager::create_package_layout(const std::string &show_dir, std::string &err) {
     if (show_dir.empty()) { err = "Empty show directory"; return false; }
     std::error_code ec;
-    fs::create_directories(fs::path(show_dir), ec);
-    fs::create_directories(fs::path(show_dir) / "snapshots", ec);
-    fs::create_directories(fs::path(show_dir) / "cues_audio", ec);
-    fs::create_directories(fs::path(show_dir) / "recordings", ec);
-    fs::create_directories(fs::path(show_dir) / "templates", ec);
+    const fs::path base = lanvid::fs::utf8_to_path(show_dir);
+    fs::create_directories(base, ec);
+    fs::create_directories(base / "snapshots", ec);
+    fs::create_directories(base / "cues_audio", ec);
+    fs::create_directories(base / "recordings", ec);
+    fs::create_directories(base / "templates", ec);
     if (ec) { err = "Failed to create .bdshow directories: " + ec.message(); return false; }
     return true;
 }
@@ -118,9 +121,9 @@ bool ShowPackageManager::import_cue_audio(const std::string &show_dir, CuePlayer
                                           const std::string &src_wav_path, std::string &out_copied_path, std::string &err) {
     if (!create_package_layout(show_dir, err)) return false;
     std::error_code ec;
-    const fs::path src(src_wav_path);
+    const fs::path src = lanvid::fs::utf8_to_path(src_wav_path);
     if (!fs::exists(src, ec)) { err = "Source cue WAV not found"; return false; }
-    const fs::path dst = fs::path(show_dir) / "cues_audio" / src.filename();
+    const fs::path dst = lanvid::fs::utf8_to_path(show_dir) / "cues_audio" / src.filename();
     fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
     if (ec) { err = "Failed to copy cue audio: " + ec.message(); return false; }
     out_copied_path = dst.string();
@@ -202,11 +205,11 @@ ShowSaveResult ShowPackageManager::save_show(const std::string &show_dir, const 
     const std::string sha = chrono::crypto::sha256_hex(body.data(), body.size());
     const std::string full = body + "  \"manifest_sha256\":\"" + sha + "\"\n}\n";
 
-    const fs::path mf = fs::path(show_dir) / "show_manifest.json";
+    const fs::path mf = lanvid::fs::utf8_to_path(show_dir) / "show_manifest.json";
     if (!atomic_write_file(mf, full, res.error)) return res;
 
     res.ok = true;
-    res.manifest_path = mf.string();
+    res.manifest_path = lanvid::fs::path_to_utf8(mf);
     res.sha256_hex = sha;
     return res;
 }
@@ -216,7 +219,7 @@ bool ShowPackageManager::load_show(const std::string &show_dir, const ShowContex
     if (on_air) { err = "Blocked: cannot load Show while ON AIR"; return false; }
     if (is_recording) { err = "Blocked: cannot load Show while recording"; return false; }
 
-    const fs::path mf = fs::path(show_dir) / "show_manifest.json";
+    const fs::path mf = lanvid::fs::utf8_to_path(show_dir) / "show_manifest.json";
     std::ifstream f(mf, std::ios::binary);
     if (!f) { err = "show_manifest.json not found"; return false; }
     std::ostringstream ss;

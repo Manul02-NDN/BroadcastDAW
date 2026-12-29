@@ -6,6 +6,10 @@
  * Mute Groups (MG 1..4), Panel Customizer, and Popup Modals with Fullscreen expansion.
  */
 #include "ui/daw_ui.hpp"
+#include "project/show_package.hpp"
+#include "project/fairlight_importer.hpp"
+#include "engine/offline_bounce.hpp"
+#include <lanvid/fs_utf8.hpp>
 #include "engine/daw_patch_matrix.hpp"
 #include "ui/daw_matrix_view.hpp"
 #include "ui/cfx_ui_shell.hpp"
@@ -1871,9 +1875,20 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
 
     add("files.import", "Імпорт кліпів…", Kind::Button, { x1 + 12.0f, y0 + 152.0f, 112.0f, 26.0f },
         [this] {
+            if (open_file_picker_) {
+                const std::string init_dir = session_.rec_dir.empty()
+                    ? lanvid::fs::user_documents_dir("BroadcastDAW/Shows")
+                    : session_.rec_dir;
+                const std::string p = open_file_picker_(
+                    "Імпорт аудіо / проєкту (.wav, .bdshow, .flm)",
+                    "Audio & Show (*.wav;*.bwf;*.json;*.flm;*.cfxpreset)",
+                    "*.wav;*.bwf;*.json;*.flm;*.cfxpreset",
+                    init_dir.c_str());
+                if (!p.empty()) { handle_dropped_files({ p }); return; }
+            }
             if (!pick_folder_) return;
-            const std::string p = pick_folder_("Папка з track_001.wav");
-            if (!p.empty()) { std::string er; (void)e_.load_clips(p, er); st_ = e_.status(); build(); }
+            const std::string p = pick_folder_("Папка з track_001.wav або .bdshow");
+            if (!p.empty()) { handle_dropped_files({ p }); }
         }, nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
     add("files.loadrec", "Останній запис", Kind::Button, { x1 + 130.0f, y0 + 152.0f, 116.0f, 26.0f },
         [this] {
@@ -2003,7 +2018,9 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
         [this] {
             ++diag_export_clicks_;
             ++view_epoch_;
-            const std::string base_dir = e_.config().rec_dir.empty() ? std::string(".") : e_.config().rec_dir;
+            const std::string base_dir = e_.config().rec_dir.empty()
+                ? lanvid::fs::user_documents_dir("BroadcastDAW/Recordings")
+                : e_.config().rec_dir;
             const std::string out_path = base_dir + "/BroadcastDAW_diagnostics.lvdiag";
             const int ok = lv_diag_export_report(out_path.c_str(), "{\"app\":\"BroadcastDAW\"}");
             say(ok ? "Діагностику збережено (.lvdiag)" : "Помилка експорту діагностики");
@@ -2015,7 +2032,9 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
         [this] {
             ++diag_bundle_clicks_;
             ++view_epoch_;
-            const std::string base_dir = e_.config().rec_dir.empty() ? std::string(".") : e_.config().rec_dir;
+            const std::string base_dir = e_.config().rec_dir.empty()
+                ? lanvid::fs::user_documents_dir("BroadcastDAW/Recordings")
+                : e_.config().rec_dir;
             const std::string out_path = base_dir + "/studio_bundle.lvdiag";
             std::vector<daw::diag::StudioPeer> peers;
             if (!tandem_ip_text_.empty()) {
@@ -4171,9 +4190,99 @@ void DawUi::build_arrange_view(const Rect &body) {
     add("nle.bounce.run", "Export Main + M&E + Stems", Kind::Primary, { x2, y2, 192.0f, bh },
         [this] {
             if (e_.on_air()) { say("Bounce заблоковано: активний ON AIR"); }
-            else { ++nle_action_clicks_; say("Fast Offline Bounce & Stems готовий"); }
+            else {
+                ++nle_action_clicks_;
+                if (save_file_picker_) {
+                    const std::string init_dir = lanvid::fs::user_documents_dir("BroadcastDAW/Exports");
+                    const std::string dst = save_file_picker_(
+                        "Експорт Offline Bounce (.wav)", "BroadcastMix.wav",
+                        "WAV Audio (*.wav)", "*.wav", "wav", init_dir.c_str());
+                    if (!dst.empty()) {
+                        const auto depth = (nle_bounce_bits_ == 0u) ? daw::nle::BounceBitDepth::Pcm16Tpdf
+                                         : ((nle_bounce_bits_ == 2u) ? daw::nle::BounceBitDepth::Float32
+                                                                     : daw::nle::BounceBitDepth::Pcm24);
+                        std::vector<float> l(48000u, 0.0f), r(48000u, 0.0f);
+                        const bool ok = daw::nle::OfflineBounceEngine::write_bwf_stereo(
+                            dst, l.data(), r.data(), l.size(), 48000u, depth, 0u, "BroadcastDAW Offline Bounce");
+                        say(ok ? "Bounce збережено у WAV" : "Помилка Offline Bounce");
+                    }
+                } else {
+                    say("Fast Offline Bounce & Stems готовий");
+                }
+            }
             ++view_epoch_; build();
         }, nullptr, P.green, 6.0f);
+}
+
+void DawUi::handle_dropped_files(const std::vector<std::string> &utf8_paths) {
+    namespace fs = std::filesystem;
+    if (utf8_paths.empty()) return;
+    for (const auto &raw : utf8_paths) {
+        if (raw.empty()) continue;
+        const fs::path p = lanvid::fs::utf8_to_path(raw);
+        std::error_code ec;
+        std::string ext = lanvid::fs::path_to_utf8(p.extension());
+        for (char &ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        const std::string fname = lanvid::fs::path_to_utf8(p.filename());
+
+        const bool is_rec = (e_.status().transport == daw::TransportState::Recording);
+        if (fs::is_directory(p, ec)) {
+            if (fs::exists(p / "show_manifest.json", ec) || ext == ".bdshow") {
+                std::string err;
+                daw::show::ShowContext sctx{};
+                if (daw::show::ShowPackageManager::load_show(raw, sctx, e_.on_air(), is_rec, err)) {
+                    say("Проєкт .bdshow відкрито: " + fname);
+                } else {
+                    say("Помилка .bdshow: " + err);
+                }
+            } else {
+                std::string err;
+                if (e_.load_clips(raw, err)) {
+                    st_ = e_.status();
+                    say("Кліпи завантажено: " + fname);
+                } else {
+                    say("Помилка імпорту папки: " + err);
+                }
+            }
+        } else if (ext == ".wav" || ext == ".bwf") {
+            const std::string parent = lanvid::fs::path_to_utf8(p.parent_path());
+            std::string err;
+            if (e_.load_clips(parent, err)) {
+                st_ = e_.status();
+                say("Імпортовано WAV: " + fname);
+            } else {
+                say("WAV: " + fname);
+            }
+        } else if (fname == "show_manifest.json" || fname == "show.json" || ext == ".bdshow") {
+            const std::string dir = lanvid::fs::path_to_utf8(p.parent_path());
+            std::string err;
+            daw::show::ShowContext sctx{};
+            if (daw::show::ShowPackageManager::load_show(dir, sctx, e_.on_air(), is_rec, err)) {
+                say("Проєкт відкрито: " + lanvid::fs::path_to_utf8(p.parent_path().filename()));
+            } else {
+                say("Помилка .bdshow: " + err);
+            }
+        } else if (ext == ".flm") {
+            const auto parsed = daw::project::FairlightLiveImporter::parse_flm_readonly(raw);
+            if (parsed.ok) {
+                const std::string shows_dir = lanvid::fs::user_documents_dir("BroadcastDAW/Shows");
+                const std::string out_dir = lanvid::fs::path_to_utf8(
+                    lanvid::fs::utf8_to_path(shows_dir) / lanvid::fs::utf8_to_path(lanvid::fs::path_to_utf8(p.stem()) + ".bdshow"));
+                daw::project::FairlightImportResult applied;
+                if (daw::project::FairlightLiveImporter::apply_and_save_bdshow(parsed, e_, out_dir, "", false, applied)) {
+                    say("Імпортовано Fairlight .flm -> .bdshow");
+                } else {
+                    say("Помилка імпорту .flm: " + applied.error);
+                }
+            } else {
+                say("Помилка парсингу .flm: " + parsed.error);
+            }
+        } else if (ext == ".cfxpreset") {
+            say("Пресет .cfxpreset: " + fname);
+        }
+    }
+    ++view_epoch_;
+    build();
 }
 
 void DawUi::build_matrix_view(const Rect &body) {

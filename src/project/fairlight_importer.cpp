@@ -15,6 +15,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 #include <sstream>
 #include <unordered_map>
 
@@ -423,7 +424,7 @@ FairlightImportResult FairlightLiveImporter::parse_flm_readonly(const std::strin
     if (res.show_name.empty()) res.show_name = "Fairlight_Imported";
 
     /* 1. Read entire .flm file in strict Read-Only mode */
-    std::ifstream f(flm_path, std::ios::binary | std::ios::ate);
+    std::ifstream f = lanvid::fs::open_ifstream_utf8(flm_path, std::ios::binary | std::ios::ate);
     if (!f) { res.error = "Cannot open Fairlight Live project file: " + flm_path; return res; }
     const std::streamsize fsz = f.tellg();
     if (fsz <= 64) { res.error = "Fairlight project file too small"; return res; }
@@ -822,11 +823,12 @@ bool FairlightLiveImporter::apply_and_save_bdshow(const FairlightImportResult &p
     }
     mj << "  ]\n}\n";
 
-    std::ofstream mf(fs::path(out_bdshow_dir) / "fairlight_migration.json", std::ios::binary | std::ios::trunc);
+    const fs::path bd_dir = lanvid::fs::utf8_to_path(out_bdshow_dir);
+    std::ofstream mf(bd_dir / "fairlight_migration.json", std::ios::binary | std::ios::trunc);
     if (mf) mf << mj.str();
 
     /* Save DawPatchMatrix JSON inside .bdshow */
-    std::ofstream pmf(fs::path(out_bdshow_dir) / "patch_matrix.json", std::ios::binary | std::ios::trunc);
+    std::ofstream pmf(bd_dir / "patch_matrix.json", std::ios::binary | std::ios::trunc);
     if (pmf) pmf << pm.serialize_json();
 
     out_result.ok = true;
@@ -834,7 +836,7 @@ bool FairlightLiveImporter::apply_and_save_bdshow(const FairlightImportResult &p
 }
 
 bool FairlightLiveImporter::write_markdown_report(const FairlightImportResult &res, const std::string &report_path) {
-    std::ofstream f(report_path, std::ios::binary | std::ios::trunc);
+    std::ofstream f = lanvid::fs::open_ofstream_utf8(report_path, std::ios::binary | std::ios::trunc);
     if (!f) return false;
     f << "# Fairlight Live -> BroadcastDAW v6.5.0 Migration Report: `" << res.show_name << "`\n\n";
     f << "- **Source:** `" << res.source_flm_path << "` (Read-Only)\n";

@@ -192,6 +192,9 @@ public:
     bool request_close();
 
     void set_folder_picker(std::function<std::string(const char *title)> f) { pick_folder_ = std::move(f); }
+    void set_open_file_picker(std::function<std::string(const char *title, const char *filter_lbl, const char *filter_pat, const char *initial_dir)> f) { open_file_picker_ = std::move(f); }
+    void set_save_file_picker(std::function<std::string(const char *title, const char *default_name, const char *filter_lbl, const char *filter_pat, const char *default_ext, const char *initial_dir)> f) { save_file_picker_ = std::move(f); }
+    void handle_dropped_files(const std::vector<std::string> &utf8_paths);
     void set_studio_opener(std::function<bool(std::string &)> f) { open_studio_ = std::move(f); }
     void set_detach_handler(std::function<void(View)> f) { detach_handler_ = std::move(f); }
     void open_view(View v) { set_view(v); }
@@ -442,6 +445,8 @@ private:
     uint32_t hud_disk_clicks_ = 0u;
     std::vector<io::DeviceInfo> devices_;
     std::function<std::string(const char *)> pick_folder_;
+    std::function<std::string(const char *, const char *, const char *, const char *)> open_file_picker_;
+    std::function<std::string(const char *, const char *, const char *, const char *, const char *, const char *)> save_file_picker_;
     std::function<bool(std::string &)> open_studio_;
     std::function<void(View)> detach_handler_;
     uint32_t studio_opens_ = 0u;

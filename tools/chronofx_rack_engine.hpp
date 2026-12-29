@@ -249,6 +249,12 @@ public:
     float ui_scale() const noexcept { return ui_scale_; }
     bool fullscreen() const noexcept { return fullscreen_; }
 
+    void set_open_file_picker(std::function<std::string(const char *title, const char *filter_lbl, const char *filter_pat, const char *initial_dir)> f) { open_file_picker_ = std::move(f); }
+    void set_save_file_picker(std::function<std::string(const char *title, const char *default_name, const char *filter_lbl, const char *filter_pat, const char *default_ext, const char *initial_dir)> f) { save_file_picker_ = std::move(f); }
+    void handle_dropped_files(const std::vector<std::string> &utf8_paths);
+    static std::string default_presets_dir_utf8();
+    static std::string default_rig_path_utf8();
+
     daw::ui::CfxStudioWindow &plugin_window() noexcept { return plugin_win_; }
     const std::vector<daw::ui::Control> &controls() const noexcept { return controls_; }
 
@@ -270,6 +276,9 @@ private:
     bool lang_ua_      = true;
     float ui_scale_    = 1.0f;
     bool fullscreen_   = false;
+    uint64_t io_op_epoch_ = 0u;
+    std::function<std::string(const char *, const char *, const char *, const char *)> open_file_picker_;
+    std::function<std::string(const char *, const char *, const char *, const char *, const char *, const char *)> save_file_picker_;
 };
 
 } /* namespace daw::rack */

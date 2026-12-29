@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 
 namespace daw::rack {
 
@@ -270,20 +271,11 @@ bool ChronoFxRackEngine::load_slot_plugin(uint32_t slot_idx, const std::string &
     std::shared_ptr<daw::cfx::CfxLoadedPlugin> loaded;
     if (!plugins_dir_.empty()) {
         std::error_code ec;
-        const std::filesystem::path p = std::filesystem::path(plugins_dir_) / (plugin_name + ".cfx");
+        const std::filesystem::path p = lanvid::fs::utf8_to_path(plugins_dir_) / lanvid::fs::utf8_to_path(plugin_name + ".cfx");
         if (std::filesystem::exists(p, ec)) {
             std::string err;
-            std::filesystem::path cache_path = std::filesystem::path(plugins_dir_) / ".rack_cache";
-            std::filesystem::create_directories(cache_path, ec);
-            if (ec || !std::filesystem::exists(cache_path, ec)) {
-                ec.clear();
-                const auto tmp_base = std::filesystem::temp_directory_path(ec);
-                if (!ec) {
-                    cache_path = tmp_base / "chronofx_rack_cache";
-                    std::filesystem::create_directories(cache_path, ec);
-                }
-            }
-            loaded = host_.load_plugin(p.string(), cache_path.string(), err);
+            const std::string cache_dir_utf8 = lanvid::fs::user_appdata_dir("LanVid/BroadcastDAW/rack_cache");
+            loaded = host_.load_plugin(lanvid::fs::path_to_utf8(p), cache_dir_utf8, err);
         }
     }
 
@@ -421,7 +413,7 @@ void ChronoFxRackEngine::store_scene(uint32_t scene_idx, const std::string &name
 }
 
 bool ChronoFxRackEngine::save_rig_file(const std::string &path) const {
-    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs = lanvid::fs::open_ofstream_utf8(path, std::ios::binary | std::ios::trunc);
     if (!ofs) return false;
     ofs << "CFXRIG1\n";
     ofs << "active_scene=" << active_scene_.load() << "\n";
@@ -440,7 +432,7 @@ bool ChronoFxRackEngine::save_rig_file(const std::string &path) const {
 }
 
 bool ChronoFxRackEngine::load_rig_file(const std::string &path) {
-    std::ifstream ifs(path);
+    std::ifstream ifs = lanvid::fs::open_ifstream_utf8(path);
     if (!ifs) return false;
     std::string line;
     if (!std::getline(ifs, line) || line.rfind("CFXRIG1", 0) != 0) return false;
@@ -716,6 +708,10 @@ void ChronoFxRackUi::layout(float w, float h) {
     std::snprintf(sc_buf, sizeof(sc_buf), "%.0f%%", ui_scale_ * 100.0f);
     add_btn("rack.scale", sc_buf, 48.0f, false);
     add_btn("rack.full",  fullscreen_ ? "ExitFS" : "Full", 48.0f, fullscreen_);
+    add_btn("rack.rig.save",    lang_ua_ ? "Збер.Рек" : "SaveRig",  60.0f, false);
+    add_btn("rack.rig.load",    lang_ua_ ? "Відкр.Рек" : "LoadRig", 60.0f, false);
+    add_btn("rack.preset.save", lang_ua_ ? "Збер.Прес" : "SavePre", 62.0f, false);
+    add_btn("rack.preset.load", lang_ua_ ? "Відкр.Прес" : "LoadPre",62.0f, false);
 
     /* Row 2: 16 Quick Rig Scene buttons */
     const float sc_y = pad + top_h1 + 2.0f;
@@ -901,6 +897,46 @@ bool ChronoFxRackUi::press(const std::string &id) {
         layout(width_, height_);
         return true;
     }
+    if (id == "rack.rig.save") {
+        const std::string dir = default_presets_dir_utf8();
+        std::string dst = save_file_picker_
+            ? save_file_picker_(lang_ua_ ? "Зберегти рек (.cfxrig)" : "Save Rig (.cfxrig)",
+                                "chronofx_user_rig.cfxrig", "ChronoFX Rig (*.cfxrig)", "*.cfxrig", "cfxrig", dir.c_str())
+            : default_rig_path_utf8();
+        if (!dst.empty()) (void)engine_.save_rig_file(dst);
+        ++io_op_epoch_;
+        return true;
+    }
+    if (id == "rack.rig.load") {
+        const std::string dir = default_presets_dir_utf8();
+        std::string src = open_file_picker_
+            ? open_file_picker_(lang_ua_ ? "Завантажити рек (.cfxrig)" : "Load Rig (.cfxrig)",
+                                "ChronoFX Rig (*.cfxrig)", "*.cfxrig", dir.c_str())
+            : default_rig_path_utf8();
+        if (!src.empty() && engine_.load_rig_file(src)) select_slot(selected_slot_);
+        ++io_op_epoch_;
+        return true;
+    }
+    if (id == "rack.preset.save") {
+        const std::string dir = default_presets_dir_utf8();
+        std::string dst = save_file_picker_
+            ? save_file_picker_(lang_ua_ ? "Зберегти пресет (.cfxpreset)" : "Save Preset (.cfxpreset)",
+                                "plugin_preset.cfxpreset", "ChronoFX Preset (*.cfxpreset)", "*.cfxpreset", "cfxpreset", dir.c_str())
+            : (dir + "/plugin_preset.cfxpreset");
+        if (!dst.empty()) (void)plugin_win_.save_preset_file(dst);
+        ++io_op_epoch_;
+        return true;
+    }
+    if (id == "rack.preset.load") {
+        const std::string dir = default_presets_dir_utf8();
+        std::string src = open_file_picker_
+            ? open_file_picker_(lang_ua_ ? "Завантажити пресет (.cfxpreset)" : "Load Preset (.cfxpreset)",
+                                "ChronoFX Preset (*.cfxpreset)", "*.cfxpreset", dir.c_str())
+            : (dir + "/plugin_preset.cfxpreset");
+        if (!src.empty()) (void)plugin_win_.load_preset_file(src);
+        ++io_op_epoch_;
+        return true;
+    }
     if (id.rfind("rack.scene.", 0) == 0) {
         const uint32_t s = static_cast<uint32_t>(std::strtoul(id.c_str() + 11, nullptr, 10));
         if (s < kRackNumScenes) {
@@ -965,6 +1001,7 @@ uint64_t ChronoFxRackUi::state_fingerprint() const {
     h = fnv1a_mix(h, static_cast<uint64_t>(engine_.looper().state()));
     h = fnv1a_mix(h, static_cast<uint64_t>(std::lround(engine_.bpm() * 10.0f)));
     h = fnv1a_mix(h, engine_.metronome() ? 1ull : 0ull);
+    h = fnv1a_mix(h, io_op_epoch_);
     for (uint32_t i = 0u; i < kRackNumSlots; ++i) {
         const auto &sl = engine_.slot(i);
         h = fnv1a_mix(h, sl.enabled ? 1ull : 0ull);
@@ -974,6 +1011,31 @@ uint64_t ChronoFxRackUi::state_fingerprint() const {
         for (char ch : sl.plugin_name) h = fnv1a_mix(h, static_cast<uint64_t>(static_cast<unsigned char>(ch)));
     }
     return h;
+}
+
+std::string ChronoFxRackUi::default_presets_dir_utf8() {
+    return lanvid::fs::user_documents_dir("BroadcastDAW/Presets");
+}
+
+std::string ChronoFxRackUi::default_rig_path_utf8() {
+    return lanvid::fs::path_to_utf8(
+        lanvid::fs::utf8_to_path(default_presets_dir_utf8()) / "chronofx_user_rig.cfxrig");
+}
+
+void ChronoFxRackUi::handle_dropped_files(const std::vector<std::string> &utf8_paths) {
+    for (const auto &raw : utf8_paths) {
+        if (raw.empty()) continue;
+        const auto p = lanvid::fs::utf8_to_path(raw);
+        std::string ext = lanvid::fs::path_to_utf8(p.extension());
+        for (char &ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (ext == ".cfxrig") {
+            if (engine_.load_rig_file(raw)) select_slot(selected_slot_);
+            ++io_op_epoch_;
+        } else if (ext == ".cfxpreset") {
+            (void)plugin_win_.load_preset_file(raw);
+            ++io_op_epoch_;
+        }
+    }
 }
 
 } /* namespace daw::rack */

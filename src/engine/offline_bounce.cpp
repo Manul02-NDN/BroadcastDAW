@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 
 namespace daw::nle {
 
@@ -113,7 +114,7 @@ bool OfflineBounceEngine::write_bwf_stereo(const std::string &path,
                                            const float *l, const float *r, size_t frames,
                                            uint32_t sample_rate, BounceBitDepth depth,
                                            uint64_t time_reference, const std::string &description) {
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    std::ofstream f = lanvid::fs::open_ofstream_utf8(path, std::ios::binary | std::ios::trunc);
     if (!f || !l || !r) return false;
 
     const uint16_t audio_fmt = (depth == BounceBitDepth::Float32) ? 3u : 1u;
@@ -205,7 +206,7 @@ bool OfflineBounceEngine::write_bwf_stereo(const std::string &path,
 bool OfflineBounceEngine::read_bwf_stereo(const std::string &path,
                                           std::vector<float> &l, std::vector<float> &r,
                                           uint32_t &sample_rate, uint64_t &time_reference) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f = lanvid::fs::open_ifstream_utf8(path, std::ios::binary);
     if (!f) return false;
     char riff[12]{};
     f.read(riff, 12);
@@ -381,7 +382,8 @@ BounceReport OfflineBounceEngine::run_bounce(const NleTimelineEngine &timeline,
             rep.max_true_peak_dbtp = snap.max_true_peak_dbtp;
         }
 
-        const std::string out_path = (std::filesystem::path(cfg.output_dir) / (cfg.base_name + "_" + suffix + ".wav")).string();
+        const std::string out_path = lanvid::fs::path_to_utf8(
+            lanvid::fs::utf8_to_path(cfg.output_dir) / lanvid::fs::utf8_to_path(cfg.base_name + "_" + suffix + ".wav"));
         if (!write_bwf_stereo(out_path, out_l.data(), out_r.data(), out_l.size(),
                               cfg.out_sample_rate, cfg.bit_depth, cfg.start_smp, cfg.base_name + " " + suffix)) {
             return false;

@@ -17,6 +17,9 @@
 #include <shobjidl.h>
 
 #include "ui/daw_ui.hpp"
+#include <lanvid/fs_utf8.hpp>
+#include <lanvid/native_dialogs.hpp>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <atomic>
@@ -52,27 +55,22 @@ std::string narrow(const wchar_t *w, int n) {
 }
 
 std::string choose_folder(HWND owner, const char *title) {
-    std::string out;
-    IFileOpenDialog *d = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) return out;
-    DWORD o = 0;
-    d->GetOptions(&o);
-    d->SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    const std::wstring t = widen(title);
-    d->SetTitle(t.c_str());
-    if (SUCCEEDED(d->Show(owner))) {
-        IShellItem *it = nullptr;
-        if (SUCCEEDED(d->GetResult(&it))) {
-            PWSTR p = nullptr;
-            if (SUCCEEDED(it->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
-                out = narrow(p, static_cast<int>(wcslen(p)));
-                CoTaskMemFree(p);
-            }
-            it->Release();
-        }
-    }
-    d->Release();
-    return out;
+    const std::string init = lanvid::fs::user_documents_dir("BroadcastDAW");
+    return lanvid::fs::native_pick_folder_dialog(owner, title ? title : "", init);
+}
+
+std::string choose_open_file(HWND owner, const char *title, const char *filter_lbl, const char *filter_pat, const char *init_dir) {
+    std::vector<lanvid::fs::FileFilter> flt;
+    if (filter_lbl && filter_pat) flt.push_back({ filter_lbl, filter_pat });
+    flt.push_back({ "All Files (*.*)", "*.*" });
+    return lanvid::fs::native_open_file_dialog(owner, title ? title : "", init_dir ? init_dir : "", flt);
+}
+
+std::string choose_save_file(HWND owner, const char *title, const char *def_name, const char *filter_lbl, const char *filter_pat, const char *def_ext, const char *init_dir) {
+    std::vector<lanvid::fs::FileFilter> flt;
+    if (filter_lbl && filter_pat) flt.push_back({ filter_lbl, filter_pat });
+    flt.push_back({ "All Files (*.*)", "*.*" });
+    return lanvid::fs::native_save_file_dialog(owner, title ? title : "", init_dir ? init_dir : "", def_name ? def_name : "", flt, def_ext ? def_ext : "");
 }
 
 void set_win_dark_titlebar(HWND hwnd, bool dark) {
@@ -465,7 +463,9 @@ void App::spawn_detached_window(View v) {
     ws->ui->open_view(v);
     ws->ui->set_detach_handler([this](View nv) { this->spawn_detached_window(nv); });
     WindowState *raw_ws = ws.get();
-    ws->ui->set_folder_picker([raw_ws](const char *t) { return choose_folder(raw_ws->hwnd, t); });
+    ws->ui->set_folder_picker([raw_ws](const char *t) { raw_ws->dragging = false; return choose_folder(raw_ws->hwnd, t); });
+    ws->ui->set_open_file_picker([raw_ws](const char *t, const char *fl, const char *fp, const char *id) { raw_ws->dragging = false; return choose_open_file(raw_ws->hwnd, t, fl, fp, id); });
+    ws->ui->set_save_file_picker([raw_ws](const char *t, const char *dn, const char *fl, const char *fp, const char *de, const char *id) { raw_ws->dragging = false; return choose_save_file(raw_ws->hwnd, t, dn, fl, fp, de, id); });
 
     const UINT sys_dpi = GetDpiForSystem();
     ws->dpi = static_cast<float>(sys_dpi);
@@ -499,6 +499,7 @@ void App::spawn_detached_window(View v) {
 
     ws->hwnd = CreateWindowExW(0, wnd_class, title, WS_OVERLAPPEDWINDOW, x, y, w, h,
                                nullptr, nullptr, hinst, ws.get());
+    if (ws->hwnd) DragAcceptFiles(ws->hwnd, TRUE);
     if (ws->hwnd == nullptr) {
         ws->canvas.release_text();
         return;
@@ -562,6 +563,29 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         const float s = ws != nullptr ? ws->dpi / 96.0f : 1.0f;
         mm->ptMinTrackSize.x = static_cast<LONG>(900 * s);
         mm->ptMinTrackSize.y = static_cast<LONG>(620 * s);
+        return 0;
+    }
+    case WM_DROPFILES: {
+        HDROP hd = reinterpret_cast<HDROP>(wp);
+        if (ws != nullptr && ws->ui && hd != nullptr) {
+            const UINT n = DragQueryFileW(hd, 0xFFFFFFFFu, nullptr, 0u);
+            std::vector<std::string> paths;
+            paths.reserve(n);
+            for (UINT i = 0u; i < n; ++i) {
+                const UINT len = DragQueryFileW(hd, i, nullptr, 0u);
+                if (len > 0u) {
+                    std::wstring wbuf(len + 1u, L'\0');
+                    DragQueryFileW(hd, i, wbuf.data(), len + 1u);
+                    wbuf.resize(len);
+                    paths.push_back(lanvid::fs::wide_to_utf8(wbuf));
+                }
+            }
+            DragFinish(hd);
+            ws->ui->handle_dropped_files(paths);
+            InvalidateRect(h, nullptr, FALSE);
+        } else if (hd != nullptr) {
+            DragFinish(hd);
+        }
         return 0;
     }
     case WM_LBUTTONDOWN:
@@ -686,7 +710,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
 
 /* 32-bit top-down BMP writer for --snapshot (no WIC / GDI+ dependency) */
 bool write_bmp(const char *path, const void *bgra, int w, int h) {
-    FILE *f = std::fopen(path, "wb");
+    FILE *f = lanvid::fs::wfopen_utf8(path, "wb");
     if (f == nullptr) return false;
     BITMAPFILEHEADER fh{};
     BITMAPINFOHEADER ih{};
@@ -803,7 +827,9 @@ int main(int argc, char **argv) {
     if (!app.main_win.canvas.init_text(app.dw, app.d2d)) return 1;
     app.engine = std::make_unique<Engine>();
     app.main_win.ui = std::make_unique<DawUi>(*app.engine);
-    app.main_win.ui->set_folder_picker([&app](const char *t) { return choose_folder(app.main_win.hwnd, t); });
+    app.main_win.ui->set_folder_picker([&app](const char *t) { app.main_win.dragging = false; return choose_folder(app.main_win.hwnd, t); });
+    app.main_win.ui->set_open_file_picker([&app](const char *t, const char *fl, const char *fp, const char *id) { app.main_win.dragging = false; return choose_open_file(app.main_win.hwnd, t, fl, fp, id); });
+    app.main_win.ui->set_save_file_picker([&app](const char *t, const char *dn, const char *fl, const char *fp, const char *de, const char *id) { app.main_win.dragging = false; return choose_save_file(app.main_win.hwnd, t, dn, fl, fp, de, id); });
     app.main_win.ui->set_detach_handler([&app](View v) { app.spawn_detached_window(v); });
 
     WNDCLASSEXW wc{};
@@ -826,6 +852,7 @@ int main(int argc, char **argv) {
     if (app.main_win.hwnd == nullptr) return 1;
     if (h_icon_big) SendMessageW(app.main_win.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(h_icon_big));
     if (h_icon_sm)  SendMessageW(app.main_win.hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(h_icon_sm));
+    DragAcceptFiles(app.main_win.hwnd, TRUE);
     app.main_win.dpi = static_cast<float>(GetDpiForWindow(app.main_win.hwnd));
     set_win_dark_titlebar(app.main_win.hwnd, app.main_win.ui->dark_theme());
     ShowWindow(app.main_win.hwnd, SW_SHOWDEFAULT);

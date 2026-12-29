@@ -10,6 +10,7 @@
 #include <cstring>
 #include <ctime>
 #include <filesystem>
+#include <lanvid/fs_utf8.hpp>
 
 #include "dsp/daw_cpu_simd.hpp"
 #include "dsp/daw_simd_avx2.hpp"
@@ -1122,7 +1123,9 @@ void Engine::disk_main() {
     uint64_t cached_free_bytes = 0u;
     auto query_free_bytes = [&](const std::string &rec_dir) -> uint64_t {
         std::error_code ec;
-        std::filesystem::path probe = rec_dir.empty() ? std::filesystem::current_path(ec) : std::filesystem::path(rec_dir);
+        std::filesystem::path probe = rec_dir.empty()
+            ? lanvid::fs::utf8_to_path(lanvid::fs::user_documents_dir("BroadcastDAW/Recordings"))
+            : lanvid::fs::utf8_to_path(rec_dir);
         while (!probe.empty() && !std::filesystem::exists(probe, ec)) {
             const auto par = probe.parent_path();
             if (par == probe) break;

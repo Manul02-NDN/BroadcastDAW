@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <lanvid/fs_utf8.hpp>
 #include <sstream>
 
 namespace daw::ui {
@@ -1904,7 +1905,7 @@ void CfxStudioWindow::apply_morph(float t01) {
 }
 
 bool CfxStudioWindow::save_preset_file(const std::string &path) const {
-    std::ofstream out(path, std::ios::trunc);
+    std::ofstream out = lanvid::fs::open_ofstream_utf8(path, std::ios::trunc);
     if (!out) return false;
     out << "CFXPRESET1\nplugin=" << plugin_name << "\nquality=" << quality_prof << "\n";
     for (size_t i = 0u; i < knobs.size(); ++i) {
@@ -1944,7 +1945,7 @@ void CfxStudioWindow::apply_remote_telemetry(const ::cfx::tandem::CfxtTelemetryP
 }
 
 bool CfxStudioWindow::load_preset_file(const std::string &path) {
-    std::ifstream in(path);
+    std::ifstream in = lanvid::fs::open_ifstream_utf8(path);
     if (!in) return false;
     std::string line;
     if (!std::getline(in, line) || line != "CFXPRESET1") return false;
