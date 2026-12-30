@@ -183,6 +183,8 @@ struct DeviceInfo {
     std::string endpoint_id;
     uint32_t inputs = 0u, outputs = 0u;
     double sample_rate = 0.0;
+    bool is_default = false;
+    bool unplugged = false;
 };
 
 struct DeviceConfig {

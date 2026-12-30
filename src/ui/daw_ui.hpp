@@ -210,6 +210,13 @@ public:
     void enable_audio_pref_persistence();
     bool start_live_audio_on_launch();
     bool is_demo_mode() const noexcept { return false; }
+    void set_audio_endpoints_for_test(std::vector<io::DeviceInfo> in_eps, std::vector<io::DeviceInfo> out_eps) {
+        input_devices_ = std::move(in_eps);
+        output_devices_ = std::move(out_eps);
+        aud_in_scroll_ = 0u;
+        aud_out_scroll_ = 0u;
+        build();
+    }
     void open_view(View v) { set_view(v); }
     SessionConfig &session() { return session_; }
 
@@ -475,6 +482,8 @@ private:
     std::vector<io::DeviceInfo> devices_;
     std::vector<io::DeviceInfo> input_devices_;
     std::vector<io::DeviceInfo> output_devices_;
+    size_t aud_in_scroll_ = 0u;
+    size_t aud_out_scroll_ = 0u;
     void refresh_audio_endpoints();
     void apply_split_audio_endpoints();
     std::function<std::string(const char *)> pick_folder_;

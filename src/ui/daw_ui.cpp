@@ -256,6 +256,8 @@ void DawUi::refresh_audio_endpoints() {
     devices_        = io::AudioDevice::list_all_os_devices();
     input_devices_  = io::AudioDevice::list_input_endpoints();
     output_devices_ = io::AudioDevice::list_output_endpoints();
+    if (aud_in_scroll_ >= input_devices_.size()) aud_in_scroll_ = 0u;
+    if (aud_out_scroll_ >= output_devices_.size()) aud_out_scroll_ = 0u;
 }
 
 void DawUi::apply_split_audio_endpoints() {
@@ -280,6 +282,16 @@ void DawUi::apply_split_audio_endpoints() {
     }
     if (e_.config().clock != ClockMode::Manual) {
         restart();
+    }
+    /* Auto-patch CH-01 to active HW input with MON ON if CH-01 had no HW input yet */
+    if (!in_dis && !in_cl) {
+        const auto pl = e_.plan_copy();
+        if (pl.ch[0].in_kind != static_cast<uint8_t>(InKind::Hw)) {
+            e_.set_input(0u, InKind::Hw, 0u);
+            const bool stereo_in = (e_.device_inputs() >= 2u || session_.input_ep.kind == io::EndpointKind::WasapiLoopback);
+            e_.set_input_matrix(0u, stereo_in ? InputMatrix::StereoLR : InputMatrix::Mono);
+            e_.track(0u).input_monitor.store(true, std::memory_order_relaxed);
+        }
     }
     st_ = e_.status();
     plan_ = e_.plan_copy();
@@ -2521,36 +2533,71 @@ void DawUi::build_popover() {
         add_mo("mout.cl12", "CrossLink Out 1+2",                   DestKind::CrossLink, 0u, P.blue);
     } else if (popover_ == PopoverKind::AudioMenu) {
         if (input_devices_.empty() || output_devices_.empty()) refresh_audio_endpoints();
-        const size_t in_n  = std::min<size_t>(input_devices_.size(), 9u);
-        const size_t out_n = std::min<size_t>(output_devices_.size(), 9u);
+        constexpr size_t kVisibleRows = 8u;
+        const size_t in_total  = input_devices_.size();
+        const size_t out_total = output_devices_.size();
+        const size_t in_max_sc  = (in_total > kVisibleRows)  ? (in_total - kVisibleRows)  : 0u;
+        const size_t out_max_sc = (out_total > kVisibleRows) ? (out_total - kVisibleRows) : 0u;
+        if (aud_in_scroll_ > in_max_sc)   aud_in_scroll_  = in_max_sc;
+        if (aud_out_scroll_ > out_max_sc) aud_out_scroll_ = out_max_sc;
+        const size_t in_n  = std::min<size_t>(in_total - aud_in_scroll_, kVisibleRows);
+        const size_t out_n = std::min<size_t>(out_total - aud_out_scroll_, kVisibleRows);
         const size_t rows  = std::max<size_t>(std::max<size_t>(in_n, out_n), 1u);
-        const float pop_w  = std::min<float>(572.0f, std::max<float>(340.0f, w_ - 24.0f));
-        const float pop_h  = 46.0f + static_cast<float>(rows) * 26.0f + 72.0f;
-        const float pop_x  = std::clamp(topbar_right_start_x_ - 140.0f, 12.0f, std::max(12.0f, w_ - pop_w - 12.0f));
+        const float pop_w  = std::min<float>(620.0f, std::max<float>(380.0f, w_ - 24.0f));
+        const float pop_h  = 46.0f + static_cast<float>(rows) * 26.0f + 104.0f;
+        const float pop_x  = std::clamp(topbar_right_start_x_ - 160.0f, 12.0f, std::max(12.0f, w_ - pop_w - 12.0f));
         popover_rect_      = { pop_x, kTopBarH + 4.0f, pop_w, pop_h };
         const float px     = popover_rect_.x + 8.0f;
         const float pw     = popover_rect_.w - 16.0f;
-        const float col_w  = (pw - 10.0f) * 0.5f;
+        const float col_w  = (pw - 12.0f) * 0.5f;
         const float list_y = popover_rect_.y + 44.0f;
+
+        /* Compact ▲ / ▼ scroll buttons for each column */
+        add("aud.in.up", "▲", Kind::Button, { px + col_w - 44.0f, popover_rect_.y + 22.0f, 20.0f, 18.0f },
+            [this] { if (aud_in_scroll_ > 0u) { --aud_in_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 4.0f, true);
+        add("aud.in.dn", "▼", Kind::Button, { px + col_w - 22.0f, popover_rect_.y + 22.0f, 20.0f, 18.0f },
+            [this, in_max_sc] { if (aud_in_scroll_ < in_max_sc) { ++aud_in_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 4.0f, true);
+        add("aud.out.up", "▲", Kind::Button, { px + col_w + 12.0f + col_w - 44.0f, popover_rect_.y + 22.0f, 20.0f, 18.0f },
+            [this] { if (aud_out_scroll_ > 0u) { --aud_out_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 4.0f, true);
+        add("aud.out.dn", "▼", Kind::Button, { px + col_w + 12.0f + col_w - 22.0f, popover_rect_.y + 22.0f, 20.0f, 18.0f },
+            [this, out_max_sc] { if (aud_out_scroll_ < out_max_sc) { ++aud_out_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 4.0f, true);
 
         auto fmt_item = [](const io::DeviceInfo &di, bool sel) -> std::string {
             std::string tag;
             if (di.endpoint_kind == io::EndpointKind::Asio) tag = "ASIO: ";
-            else if (di.endpoint_kind == io::EndpointKind::WasapiCapture) tag = "Вхід: ";
-            else if (di.endpoint_kind == io::EndpointKind::WasapiRender) tag = "Вихід: ";
-            std::string s = (sel ? "✓ " : "  ") + tag + di.name;
-            if (s.size() > 34u) s = s.substr(0u, 33u) + "…";
+            std::string s = (sel ? "✓ " : (di.unplugged ? "○ " : "  ")) + tag + di.name;
+            /* Safe UTF-8 truncation by codepoints */
+            size_t cp = 0u, pos = 0u;
+            while (pos < s.size() && cp < 34u) {
+                const unsigned char ch = static_cast<unsigned char>(s[pos]);
+                pos += (ch < 0x80u) ? 1u : ((ch & 0xE0u) == 0xC0u ? 2u : ((ch & 0xF0u) == 0xE0u ? 3u : 4u));
+                ++cp;
+            }
+            if (pos < s.size()) s = s.substr(0u, pos) + "…";
             return s;
         };
 
+        const float item_w = col_w - 8.0f; /* leave 8px for scrollbar */
         for (size_t i = 0; i < in_n; ++i) {
-            const auto &di = input_devices_[i];
-            const bool is_sel = (session_.input_ep.kind == di.endpoint_kind && session_.input_ep.id == di.endpoint_id);
-            const Color acc = (di.endpoint_kind == io::EndpointKind::Asio) ? P.cyan
-                            : (di.endpoint_kind == io::EndpointKind::WasapiLoopback ? P.amber : P.green);
+            const size_t real_i = aud_in_scroll_ + i;
+            const auto &di = input_devices_[real_i];
+            const bool is_sel = !di.unplugged &&
+                (session_.input_ep.kind == di.endpoint_kind &&
+                 (session_.input_ep.id == di.endpoint_id || (session_.input_ep.id.empty() && di.is_default)));
+            const Color acc = di.unplugged ? P.text_muted
+                            : (di.endpoint_kind == io::EndpointKind::Asio ? P.cyan
+                            : (di.endpoint_kind == io::EndpointKind::WasapiLoopback ? P.amber : P.green));
             add("aud.in." + std::to_string(i), fmt_item(di, is_sel), Kind::Slot,
-                { px, list_y + static_cast<float>(i) * 26.0f, col_w, 24.0f },
+                { px, list_y + static_cast<float>(i) * 26.0f, item_w, 24.0f },
                 [this, di] {
+                    if (di.unplugged) {
+                        say("Порт не підключено у Windows (вставте штекер у роз'єм карти)");
+                        return;
+                    }
                     session_.input_ep = { di.endpoint_kind, di.endpoint_id };
                     apply_split_audio_endpoints();
                     say("Вхідний інтерфейс: " + di.name);
@@ -2560,12 +2607,20 @@ void DawUi::build_popover() {
                 [is_sel] { return is_sel; }, acc, 5.0f, true);
         }
         for (size_t i = 0; i < out_n; ++i) {
-            const auto &di = output_devices_[i];
-            const bool is_sel = (session_.output_ep.kind == di.endpoint_kind && session_.output_ep.id == di.endpoint_id);
-            const Color acc = (di.endpoint_kind == io::EndpointKind::Asio) ? P.cyan : P.green;
+            const size_t real_i = aud_out_scroll_ + i;
+            const auto &di = output_devices_[real_i];
+            const bool is_sel = !di.unplugged &&
+                (session_.output_ep.kind == di.endpoint_kind &&
+                 (session_.output_ep.id == di.endpoint_id || (session_.output_ep.id.empty() && di.is_default)));
+            const Color acc = di.unplugged ? P.text_muted
+                            : (di.endpoint_kind == io::EndpointKind::Asio ? P.cyan : P.green);
             add("aud.out." + std::to_string(i), fmt_item(di, is_sel), Kind::Slot,
-                { px + col_w + 10.0f, list_y + static_cast<float>(i) * 26.0f, col_w, 24.0f },
+                { px + col_w + 12.0f, list_y + static_cast<float>(i) * 26.0f, item_w, 24.0f },
                 [this, di] {
+                    if (di.unplugged) {
+                        say("Порт не підключено у Windows (вставте штекер у роз'єм карти)");
+                        return;
+                    }
                     session_.output_ep = { di.endpoint_kind, di.endpoint_id };
                     apply_split_audio_endpoints();
                     say("Вихідний інтерфейс: " + di.name);
@@ -2575,7 +2630,8 @@ void DawUi::build_popover() {
                 [is_sel] { return is_sel; }, acc, 5.0f, true);
         }
 
-        float y = list_y + static_cast<float>(rows) * 26.0f + 6.0f;
+        /* Leave 32px row below lists for live raw hardware input signal meter drawn in draw_popover() */
+        float y = list_y + static_cast<float>(rows) * 26.0f + 36.0f;
         const uint32_t bufs[5] = { 64u, 128u, 256u, 512u, 1024u };
         const float bw = (pw - 16.0f) / 5.0f;
         for (int bi = 0; bi < 5; ++bi) {
@@ -3473,17 +3529,29 @@ void DawUi::draw_meter_bar(Canvas &c, const Rect &r, float lin, float peak_lin, 
     const Palette &P = palette(dark_theme_);
     c.fill_rounded(r, 3.0f, P.bg_inset);
     const float n = lin_to_meter_norm(lin);
-    if (vertical && n > 0.005f) {
-        const float mh = r.h * n;
-        const float y = r.y + r.h - mh;
-        const Color top_c = (n > 0.92f) ? P.red : (n > 0.74f ? P.amber : P.green);
-        const Color bot_c = { P.green.r * 0.72f, P.green.g * 0.85f, P.green.b * 0.72f, 1.0f };
-        c.fill_gradient_v({ r.x + 1.0f, y, r.w - 2.0f, mh }, 2.0f, top_c, bot_c);
-    }
     const float pn = lin_to_meter_norm(peak_lin);
-    if (vertical && pn > 0.02f) {
-        const float py = r.y + r.h * (1.0f - pn);
-        c.fill({ r.x + 1.0f, py, r.w - 2.0f, 2.0f }, pn > 0.94f ? P.red : P.text_primary);
+    if (vertical) {
+        if (n > 0.005f) {
+            const float mh = r.h * n;
+            const float y = r.y + r.h - mh;
+            const Color top_c = (n > 0.92f) ? P.red : (n > 0.74f ? P.amber : P.green);
+            const Color bot_c = { P.green.r * 0.72f, P.green.g * 0.85f, P.green.b * 0.72f, 1.0f };
+            c.fill_gradient_v({ r.x + 1.0f, y, r.w - 2.0f, mh }, 2.0f, top_c, bot_c);
+        }
+        if (pn > 0.02f) {
+            const float py = r.y + r.h * (1.0f - pn);
+            c.fill({ r.x + 1.0f, py, r.w - 2.0f, 2.0f }, pn > 0.94f ? P.red : P.text_primary);
+        }
+    } else {
+        if (n > 0.005f) {
+            const float mw = std::max(2.0f, (r.w - 2.0f) * n);
+            const Color col = (n > 0.92f) ? P.red : (n > 0.74f ? P.amber : P.green);
+            c.fill_rounded({ r.x + 1.0f, r.y + 1.0f, mw, std::max(2.0f, r.h - 2.0f) }, 2.0f, col);
+        }
+        if (pn > 0.02f) {
+            const float px = r.x + 1.0f + (r.w - 4.0f) * pn;
+            c.fill({ px, r.y + 1.0f, 2.0f, std::max(2.0f, r.h - 2.0f) }, pn > 0.94f ? P.red : P.text_primary);
+        }
     }
 }
 
@@ -3524,11 +3592,12 @@ void DawUi::draw_master_dock(Canvas &c, const Rect &r) {
             c.text({ cx + 6.0f, f_top + fh * 0.75f, 22.0f, 11.0f }, "-24", Font::Small, P.text_muted);
             c.text({ cx + 6.0f, f_top + fh - 12.0f, 22.0f, 11.0f }, "-48", Font::Small, P.text_muted);
 
-            float ml = (i == 0) ? master_m_[0] : bus_m_[mbuses[i]][0];
-            float mr = (i == 0) ? master_m_[1] : bus_m_[mbuses[i]][1];
-            if (ml < 0.01f) { ml = (i == 0 ? 0.52f : 0.34f); mr = ml * 0.94f; }
-            draw_meter_bar(c, { cx + 32.0f, f_top + 4.0f, 6.0f, fh - 8.0f }, ml, ml * 1.08f, true);
-            draw_meter_bar(c, { cx + 40.0f, f_top + 4.0f, 6.0f, fh - 8.0f }, mr, mr * 1.08f, true);
+            const float ml = (i == 0) ? master_m_[0] : bus_m_[mbuses[i]][0];
+            const float mr = (i == 0) ? master_m_[1] : bus_m_[mbuses[i]][1];
+            const float pl_pk = bus_pk_[mbuses[i]][0];
+            const float pr_pk = bus_pk_[mbuses[i]][1];
+            draw_meter_bar(c, { cx + 32.0f, f_top + 4.0f, 6.0f, fh - 8.0f }, ml, pl_pk, true);
+            draw_meter_bar(c, { cx + 40.0f, f_top + 4.0f, 6.0f, fh - 8.0f }, mr, pr_pk, true);
 
             const float tx = cx + col_w * 0.66f;
             c.fill_rounded({ tx - 2.0f, f_top + 4.0f, 4.0f, fh - 8.0f }, 2.0f, P.bg_card);
@@ -3834,6 +3903,13 @@ void DawUi::draw_system_view(Canvas &c, const Rect &r, bool modal_mode) {
            Font::Mono, st_.tandem.online ? P.green : P.text_secondary);
     c.text({ c2.x + 12.0f, c2.y + 414.0f, c2.w - 24.0f, 18.0f },
            "Audio I/O: " + st_.device, Font::Mono, P.text_secondary);
+    const float sys_hw_lin = e_.hw_input_peak_lin();
+    const float sys_hw_db  = e_.hw_input_peak_dbfs();
+    c.text({ c2.x + 12.0f, c2.y + 436.0f, 128.0f, 16.0f }, "Сигнал входу карти:", Font::Small, P.text_muted);
+    draw_meter_bar(c, { c2.x + 142.0f, c2.y + 438.0f, std::max(60.0f, c2.w - 242.0f), 12.0f }, sys_hw_lin, sys_hw_lin, false);
+    c.text({ c2.x + c2.w - 96.0f, c2.y + 436.0f, 84.0f, 16.0f },
+           sys_hw_db <= -90.0f ? "-∞ дБ" : f1("%.1f дБ", sys_hw_db),
+           Font::Mono, sys_hw_lin > 1e-4f ? P.green : P.text_muted, Align::Right);
 }
 
 void DawUi::draw_popover(Canvas &c) {
@@ -3853,9 +3929,45 @@ void DawUi::draw_popover(Canvas &c) {
     c.text({ popover_rect_.x + 10.0f, popover_rect_.y + 6.0f, popover_rect_.w - 20.0f, 16.0f }, title, Font::Small, P.text_muted);
     if (popover_ == PopoverKind::AudioMenu) {
         const float px = popover_rect_.x + 8.0f;
-        const float col_w = (popover_rect_.w - 26.0f) * 0.5f;
-        c.text({ px + 2.0f, popover_rect_.y + 25.0f, col_w - 4.0f, 16.0f }, "ВХІДНИЙ ПРИСТРІЙ (INPUT)", Font::Small, P.cyan);
-        c.text({ px + col_w + 12.0f, popover_rect_.y + 25.0f, col_w - 4.0f, 16.0f }, "ВИХІДНИЙ ПРИСТРІЙ (OUTPUT)", Font::Small, P.green);
+        const float pw = popover_rect_.w - 16.0f;
+        const float col_w = (pw - 12.0f) * 0.5f;
+        const size_t in_tot = input_devices_.size();
+        const size_t out_tot = output_devices_.size();
+        const size_t in_vis = std::min<size_t>(in_tot > aud_in_scroll_ ? in_tot - aud_in_scroll_ : 0u, 8u);
+        const size_t out_vis = std::min<size_t>(out_tot > aud_out_scroll_ ? out_tot - aud_out_scroll_ : 0u, 8u);
+        const std::string in_hdr = "ВХІД (" + std::to_string(in_tot ? aud_in_scroll_ + 1u : 0u) + ".." +
+                                   std::to_string(aud_in_scroll_ + in_vis) + " із " + std::to_string(in_tot) + ")";
+        const std::string out_hdr = "ВИХІД (" + std::to_string(out_tot ? aud_out_scroll_ + 1u : 0u) + ".." +
+                                    std::to_string(aud_out_scroll_ + out_vis) + " із " + std::to_string(out_tot) + ")";
+        c.text({ px + 2.0f, popover_rect_.y + 23.0f, col_w - 50.0f, 16.0f }, in_hdr, Font::Small, P.cyan);
+        c.text({ px + col_w + 14.0f, popover_rect_.y + 23.0f, col_w - 50.0f, 16.0f }, out_hdr, Font::Small, P.green);
+
+        /* Visual scrollbars for both columns */
+        const size_t rows = std::max<size_t>(std::max<size_t>(in_vis, out_vis), 1u);
+        const float list_y = popover_rect_.y + 44.0f;
+        const float list_h = static_cast<float>(rows) * 26.0f - 2.0f;
+        auto draw_sb = [&](float sbx, size_t total, size_t vis, size_t off, Color acc) {
+            c.fill_rounded({ sbx, list_y, 5.0f, list_h }, 2.5f, P.bg_inset);
+            if (total > vis && total > 0u) {
+                const float th = std::max(18.0f, list_h * (static_cast<float>(vis) / static_cast<float>(total)));
+                const float ty = list_y + (list_h - th) * (static_cast<float>(off) / static_cast<float>(total - vis));
+                c.fill_rounded({ sbx, ty, 5.0f, th }, 2.5f, acc);
+            }
+        };
+        draw_sb(px + col_w - 6.0f, in_tot, in_vis, aud_in_scroll_, P.cyan);
+        draw_sb(px + pw - 6.0f, out_tot, out_vis, aud_out_scroll_, P.green);
+
+        /* Live raw hardware input signal meter directly inside AudioMenu */
+        const float my = list_y + static_cast<float>(rows) * 26.0f + 6.0f;
+        const float hw_lin = e_.hw_input_peak_lin();
+        const float hw_db  = e_.hw_input_peak_dbfs();
+        const uint64_t cbs = e_.audio_device_callbacks();
+        c.text({ px + 2.0f, my + 2.0f, 134.0f, 18.0f }, "Сигнал входу карти:", Font::Small, P.text_secondary);
+        draw_meter_bar(c, { px + 138.0f, my + 4.0f, std::max(60.0f, pw - 294.0f), 14.0f }, hw_lin, hw_lin, false);
+        const std::string db_str = (hw_db <= -90.0f)
+            ? ("Тиша · бл." + std::to_string(cbs))
+            : (f1("%.1f дБ · бл.", hw_db) + std::to_string(cbs));
+        c.text({ px + pw - 152.0f, my + 2.0f, 150.0f, 18.0f }, db_str, Font::Mono, hw_lin > 1e-4f ? P.green : P.text_muted, Align::Right);
     }
     for (const auto &k : controls_) {
         if (k.overlay && popover_rect_.contains(k.rect.x + 2.0f, k.rect.y + 2.0f)) draw_control(c, k);
@@ -4437,6 +4549,18 @@ void DawUi::pointer_up(float x, float y) {
 void DawUi::scroll(float x, float y, float dx, float dy) {
     const float lx = x / ui_scale_;
     const float ly = y / ui_scale_;
+    if (popover_ == PopoverKind::AudioMenu && popover_rect_.contains(lx, ly)) {
+        constexpr size_t kVis = 8u;
+        const bool right_col = (lx >= popover_rect_.x + popover_rect_.w * 0.5f);
+        auto &sc = right_col ? aud_out_scroll_ : aud_in_scroll_;
+        const size_t tot = right_col ? output_devices_.size() : input_devices_.size();
+        const size_t max_sc = (tot > kVis) ? (tot - kVis) : 0u;
+        if (dy > 0.0f && sc > 0u) --sc;
+        else if (dy < 0.0f && sc < max_sc) ++sc;
+        ++view_epoch_;
+        build();
+        return;
+    }
     if (!cfx_windows_.empty() && cfx_windows_.back() && cfx_windows_.back()->bounds.contains(lx, ly)) {
         cfx_windows_.back()->scroll(lx, ly, dy, false);
         return;

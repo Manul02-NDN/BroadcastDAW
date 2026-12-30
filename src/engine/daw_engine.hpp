@@ -302,6 +302,13 @@ public:
     std::string device_output_describe() const { return dev_.output_describe(); }
     void set_loopback_anti_feedback(bool on) noexcept { loopback_anti_feedback_.store(on, std::memory_order_release); }
     bool loopback_anti_feedback() const noexcept { return loopback_anti_feedback_.load(std::memory_order_acquire); }
+    float hw_input_peak_lin() const noexcept { return hw_in_peak_.load(std::memory_order_relaxed); }
+    float hw_input_peak_dbfs() const noexcept {
+        const float p = hw_in_peak_.load(std::memory_order_relaxed);
+        return (p > 1e-6f) ? (20.0f * std::log10(p)) : -120.0f;
+    }
+    uint64_t audio_device_callbacks() const { return dev_.callbacks(); }
+    std::string audio_device_last_error() const { return dev_.last_error(); }
     uint32_t device_inputs() const { return dev_.inputs(); }
     uint32_t device_outputs() const { return dev_.outputs(); }
     std::vector<std::string> device_input_names() const { return dev_.input_channel_names(); }
@@ -605,6 +612,7 @@ private:
     io::CrossLinkDirect cl_;
     io::AudioDevice dev_;
     std::atomic<bool> loopback_anti_feedback_{false};
+    std::atomic<float> hw_in_peak_{0.0f};
     io::NodeLauncher node_;
     std::string node_args_;
     std::thread disk_th_, clock_th_;

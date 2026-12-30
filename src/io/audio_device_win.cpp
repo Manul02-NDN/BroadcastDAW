@@ -81,9 +81,13 @@ std::string endpoint_id_str(IMMDevice *d) {
 }
 
 struct Com {
-    bool ok;
-    Com() : ok(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {}
-    ~Com() { if (ok) CoUninitialize(); }
+    bool need_uninit = false;
+    Com() {
+        const HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        /* S_OK / S_FALSE -> we must call CoUninitialize(); RPC_E_CHANGED_MODE -> thread already STA (GUI), COM still works! */
+        need_uninit = (hr == S_OK || hr == S_FALSE);
+    }
+    ~Com() { if (need_uninit) CoUninitialize(); }
 };
 
 struct StaCom {
@@ -1273,16 +1277,104 @@ std::vector<DeviceInfo> AudioDevice::list_asio_drivers() {
     return out;
 }
 
+static bool is_virtual_audio_name(const std::string &n) {
+    return n.find("VBMatrix") != std::string::npos ||
+           n.find("VB-Audio") != std::string::npos ||
+           n.find("NDI Webcam") != std::string::npos ||
+           n.find("Virtual") != std::string::npos;
+}
+
+static bool is_builtin_or_hw_card_name(const std::string &n) {
+    return n.find("Realtek") != std::string::npos ||
+           n.find("High Definition Audio") != std::string::npos ||
+           n.find("Audient") != std::string::npos ||
+           n.find("Fireface") != std::string::npos ||
+           n.find("RME") != std::string::npos ||
+           n.find("Focusrite") != std::string::npos ||
+           n.find("Динаміки") != std::string::npos ||
+           n.find("Мікрофон") != std::string::npos ||
+           n.find("Speakers") != std::string::npos ||
+           n.find("Microphone") != std::string::npos ||
+           n.find("Headphones") != std::string::npos;
+}
+
 std::vector<DeviceInfo> AudioDevice::list_input_endpoints() {
     std::vector<DeviceInfo> out;
-    {
-        DeviceInfo dis{};
-        dis.name          = "Вимкнено";
-        dis.driver_type   = "Disabled";
-        dis.endpoint_kind = EndpointKind::Disabled;
-        dis.inputs        = 0u;
-        out.push_back(std::move(dis));
+    Com com;
+    IMMDeviceEnumerator *en = nullptr;
+    std::string def_cap_id;
+    std::vector<DeviceInfo> active_hw, active_virt, unplugged_hw;
+
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&en))) && en) {
+        IMMDevice *def_d = nullptr;
+        if (SUCCEEDED(en->GetDefaultAudioEndpoint(eCapture, eConsole, &def_d)) && def_d) {
+            def_cap_id = endpoint_id_str(def_d);
+            DeviceInfo di{};
+            const std::string fn = friendly(def_d);
+            di.name          = "★ За замовч.: " + fn;
+            di.driver_type   = "WASAPI-IN";
+            di.endpoint_kind = EndpointKind::WasapiCapture;
+            di.endpoint_id   = fn;
+            di.is_default    = true;
+            IAudioClient *c = nullptr;
+            WAVEFORMATEX *f = nullptr;
+            if (SUCCEEDED(def_d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&c))) && SUCCEEDED(c->GetMixFormat(&f))) {
+                di.inputs      = f->nChannels;
+                di.sample_rate = f->nSamplesPerSec;
+                CoTaskMemFree(f);
+            }
+            rel(c);
+            def_d->Release();
+            out.push_back(std::move(di));
+        }
+
+        IMMDeviceCollection *col = nullptr;
+        if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE | DEVICE_STATE_UNPLUGGED, &col)) && col) {
+            UINT n = 0u;
+            col->GetCount(&n);
+            for (UINT i = 0u; i < n; ++i) {
+                IMMDevice *d = nullptr;
+                if (FAILED(col->Item(i, &d)) || !d) continue;
+                DWORD st = 0u;
+                (void)d->GetState(&st);
+                const bool is_unplugged = ((st & DEVICE_STATE_UNPLUGGED) != 0u);
+                const std::string eid = endpoint_id_str(d);
+                if (!is_unplugged && !def_cap_id.empty() && eid == def_cap_id) {
+                    d->Release();
+                    continue; /* Already added at top as Default */
+                }
+                DeviceInfo info{};
+                const std::string fn = friendly(d);
+                info.name          = is_unplugged ? (fn + " (не підключено штекер)") : fn;
+                info.driver_type   = "WASAPI-IN";
+                info.endpoint_kind = EndpointKind::WasapiCapture;
+                info.endpoint_id   = fn;
+                info.unplugged     = is_unplugged;
+                if (!is_unplugged) {
+                    IAudioClient *c = nullptr;
+                    WAVEFORMATEX *f = nullptr;
+                    if (SUCCEEDED(d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&c))) && SUCCEEDED(c->GetMixFormat(&f))) {
+                        info.inputs      = f->nChannels;
+                        info.sample_rate = f->nSamplesPerSec;
+                        CoTaskMemFree(f);
+                    }
+                    rel(c);
+                }
+                d->Release();
+                if (is_unplugged) {
+                    if (is_builtin_or_hw_card_name(fn)) unplugged_hw.push_back(std::move(info));
+                } else if (is_virtual_audio_name(fn)) {
+                    active_virt.push_back(std::move(info));
+                } else {
+                    active_hw.push_back(std::move(info));
+                }
+            }
+            col->Release();
+        }
+        en->Release();
     }
+
+    /* 1. Single compact Loopback (PC System Audio) near top */
     {
         DeviceInfo lb{};
         lb.name          = "Loopback (Звук ПК)";
@@ -1293,51 +1385,15 @@ std::vector<DeviceInfo> AudioDevice::list_input_endpoints() {
         lb.sample_rate   = 48000.0;
         out.push_back(std::move(lb));
     }
-    for (auto &rd : list()) {
-        DeviceInfo lbd{};
-        lbd.name          = "Loopback: " + rd.name;
-        lbd.driver_type   = "LOOPBACK";
-        lbd.endpoint_kind = EndpointKind::WasapiLoopback;
-        lbd.endpoint_id   = rd.name;
-        lbd.inputs        = std::max<uint32_t>(2u, rd.outputs);
-        lbd.sample_rate   = rd.sample_rate;
-        out.push_back(std::move(lbd));
-    }
-    Com com;
-    IMMDeviceEnumerator *en = nullptr;
-    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&en))) && en) {
-        IMMDeviceCollection *col = nullptr;
-        if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col)) && col) {
-            UINT n = 0u;
-            col->GetCount(&n);
-            for (UINT i = 0u; i < n; ++i) {
-                IMMDevice *d = nullptr;
-                if (FAILED(col->Item(i, &d)) || !d) continue;
-                DeviceInfo info{};
-                info.name          = friendly(d);
-                info.driver_type   = "WASAPI-IN";
-                info.endpoint_kind = EndpointKind::WasapiCapture;
-                info.endpoint_id   = info.name;
-                IAudioClient *c = nullptr;
-                WAVEFORMATEX *f = nullptr;
-                if (SUCCEEDED(d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&c))) && SUCCEEDED(c->GetMixFormat(&f))) {
-                    info.inputs      = f->nChannels;
-                    info.sample_rate = f->nSamplesPerSec;
-                    CoTaskMemFree(f);
-                }
-                rel(c);
-                d->Release();
-                out.push_back(std::move(info));
-            }
-            col->Release();
-        }
-        en->Release();
-    }
+    /* 2. Physical WASAPI Capture cards (Realtek, Audient, RME, USB mics) BEFORE virtual lines! */
+    for (auto &d : active_hw) out.push_back(std::move(d));
+    /* 3. ASIO drivers */
     for (auto &ad : list_asio_drivers()) {
         ad.endpoint_kind = EndpointKind::Asio;
         ad.endpoint_id   = ad.name;
         out.push_back(std::move(ad));
     }
+    /* 4. CrossLink Direct SHM */
     {
         DeviceInfo cl{};
         cl.name          = "CrossLink Direct SHM";
@@ -1347,30 +1403,119 @@ std::vector<DeviceInfo> AudioDevice::list_input_endpoints() {
         cl.sample_rate   = 48000.0;
         out.push_back(std::move(cl));
     }
-    return out;
-}
-
-std::vector<DeviceInfo> AudioDevice::list_output_endpoints() {
-    std::vector<DeviceInfo> out;
+    /* 5. Virtual WASAPI Capture lines (VBMatrix, NDI, etc.) */
+    for (auto &d : active_virt) out.push_back(std::move(d));
+    /* 6. Per-output Loopback endpoints (at bottom so they never crowd out physical microphones!) */
+    for (auto &rd : list()) {
+        if (is_virtual_audio_name(rd.name)) continue;
+        DeviceInfo lbd{};
+        lbd.name          = "Loopback: " + rd.name;
+        lbd.driver_type   = "LOOPBACK";
+        lbd.endpoint_kind = EndpointKind::WasapiLoopback;
+        lbd.endpoint_id   = rd.name;
+        lbd.inputs        = std::max<uint32_t>(2u, rd.outputs);
+        lbd.sample_rate   = rd.sample_rate;
+        out.push_back(std::move(lbd));
+    }
+    /* 7. Disabled */
     {
         DeviceInfo dis{};
         dis.name          = "Вимкнено";
         dis.driver_type   = "Disabled";
         dis.endpoint_kind = EndpointKind::Disabled;
-        dis.outputs       = 0u;
+        dis.inputs        = 0u;
         out.push_back(std::move(dis));
     }
-    for (auto &rd : list()) {
-        rd.driver_type   = "WASAPI";
-        rd.endpoint_kind = EndpointKind::WasapiRender;
-        rd.endpoint_id   = rd.name;
-        out.push_back(std::move(rd));
+    /* 8. Unplugged physical built-in ports (shown transparently so user sees their built-in Realtek jacks) */
+    for (auto &d : unplugged_hw) out.push_back(std::move(d));
+    return out;
+}
+
+std::vector<DeviceInfo> AudioDevice::list_output_endpoints() {
+    std::vector<DeviceInfo> out;
+    Com com;
+    IMMDeviceEnumerator *en = nullptr;
+    std::string def_ren_id;
+    std::vector<DeviceInfo> active_hw, active_virt, unplugged_hw;
+
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&en))) && en) {
+        IMMDevice *def_d = nullptr;
+        if (SUCCEEDED(en->GetDefaultAudioEndpoint(eRender, eConsole, &def_d)) && def_d) {
+            def_ren_id = endpoint_id_str(def_d);
+            DeviceInfo di{};
+            const std::string fn = friendly(def_d);
+            di.name          = "★ За замовч.: " + fn;
+            di.driver_type   = "WASAPI";
+            di.endpoint_kind = EndpointKind::WasapiRender;
+            di.endpoint_id   = fn;
+            di.is_default    = true;
+            IAudioClient *c = nullptr;
+            WAVEFORMATEX *f = nullptr;
+            if (SUCCEEDED(def_d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&c))) && SUCCEEDED(c->GetMixFormat(&f))) {
+                di.outputs     = f->nChannels;
+                di.sample_rate = f->nSamplesPerSec;
+                CoTaskMemFree(f);
+            }
+            rel(c);
+            def_d->Release();
+            out.push_back(std::move(di));
+        }
+
+        IMMDeviceCollection *col = nullptr;
+        if (SUCCEEDED(en->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE | DEVICE_STATE_UNPLUGGED, &col)) && col) {
+            UINT n = 0u;
+            col->GetCount(&n);
+            for (UINT i = 0u; i < n; ++i) {
+                IMMDevice *d = nullptr;
+                if (FAILED(col->Item(i, &d)) || !d) continue;
+                DWORD st = 0u;
+                (void)d->GetState(&st);
+                const bool is_unplugged = ((st & DEVICE_STATE_UNPLUGGED) != 0u);
+                const std::string eid = endpoint_id_str(d);
+                if (!is_unplugged && !def_ren_id.empty() && eid == def_ren_id) {
+                    d->Release();
+                    continue;
+                }
+                DeviceInfo info{};
+                const std::string fn = friendly(d);
+                info.name          = is_unplugged ? (fn + " (не підключено штекер)") : fn;
+                info.driver_type   = "WASAPI";
+                info.endpoint_kind = EndpointKind::WasapiRender;
+                info.endpoint_id   = fn;
+                info.unplugged     = is_unplugged;
+                if (!is_unplugged) {
+                    IAudioClient *c = nullptr;
+                    WAVEFORMATEX *f = nullptr;
+                    if (SUCCEEDED(d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&c))) && SUCCEEDED(c->GetMixFormat(&f))) {
+                        info.outputs     = f->nChannels;
+                        info.sample_rate = f->nSamplesPerSec;
+                        CoTaskMemFree(f);
+                    }
+                    rel(c);
+                }
+                d->Release();
+                if (is_unplugged) {
+                    if (is_builtin_or_hw_card_name(fn)) unplugged_hw.push_back(std::move(info));
+                } else if (is_virtual_audio_name(fn)) {
+                    active_virt.push_back(std::move(info));
+                } else {
+                    active_hw.push_back(std::move(info));
+                }
+            }
+            col->Release();
+        }
+        en->Release();
     }
+
+    /* 1. Physical WASAPI Render cards (Realtek Speakers, Audient, RME, HDMI) BEFORE virtual lines! */
+    for (auto &d : active_hw) out.push_back(std::move(d));
+    /* 2. ASIO drivers */
     for (auto &ad : list_asio_drivers()) {
         ad.endpoint_kind = EndpointKind::Asio;
         ad.endpoint_id   = ad.name;
         out.push_back(std::move(ad));
     }
+    /* 3. CrossLink Direct SHM */
     {
         DeviceInfo cl{};
         cl.name          = "CrossLink Direct SHM";
@@ -1380,6 +1525,19 @@ std::vector<DeviceInfo> AudioDevice::list_output_endpoints() {
         cl.sample_rate   = 48000.0;
         out.push_back(std::move(cl));
     }
+    /* 4. Virtual WASAPI Render lines (VBMatrix, etc.) */
+    for (auto &d : active_virt) out.push_back(std::move(d));
+    /* 5. Disabled */
+    {
+        DeviceInfo dis{};
+        dis.name          = "Вимкнено";
+        dis.driver_type   = "Disabled";
+        dis.endpoint_kind = EndpointKind::Disabled;
+        dis.outputs       = 0u;
+        out.push_back(std::move(dis));
+    }
+    /* 6. Unplugged physical built-in ports */
+    for (auto &d : unplugged_hw) out.push_back(std::move(d));
     return out;
 }
 

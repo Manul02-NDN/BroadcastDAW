@@ -1588,6 +1588,22 @@ void Engine::clock_main() {
 void Engine::process(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *const *hw_out, uint32_t hw_out_ch, uint32_t n, int64_t t_ns) {
     AllocProbe::mark_current_thread(true);
     const int64_t a = mono_ns();
+    /* Measure raw hardware input peak BEFORE any track patching/faders (rt_alloc == 0) */
+    float raw_pk = 0.0f;
+    if (hw_in != nullptr && hw_in_ch > 0u) {
+        const uint32_t scan_ch = std::min<uint32_t>(hw_in_ch, kMaxIo);
+        for (uint32_t c = 0u; c < scan_ch; ++c) {
+            const int32_t *lane = hw_in[c];
+            if (!lane) continue;
+            for (uint32_t i = 0u; i < n; ++i) {
+                const float v = std::fabs(s24_to_f(lane[i]));
+                if (v > raw_pk) raw_pk = v;
+            }
+        }
+    }
+    const float prev_pk = hw_in_peak_.load(std::memory_order_relaxed);
+    const float smoothed_pk = (raw_pk >= prev_pk) ? raw_pk : (prev_pk * 0.90f);
+    hw_in_peak_.store(smoothed_pk < 1e-6f ? 0.0f : smoothed_pk, std::memory_order_relaxed);
     uint32_t done = 0u;
     while (done < n) {
         const uint32_t k = std::min(n - done, kMaxBlock);
