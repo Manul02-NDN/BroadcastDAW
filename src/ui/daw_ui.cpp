@@ -13,6 +13,7 @@
 #include "engine/daw_patch_matrix.hpp"
 #include "ui/daw_matrix_view.hpp"
 #include "ui/cfx_ui_shell.hpp"
+#include "cfx/cfx_param_catalog.hpp"
 #include "lanvid/lv_diag_flight_recorder.h"
 #include "common/daw_studio_bundle.hpp"
 
@@ -98,29 +99,6 @@ constexpr double kPreroll[] = { 0.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0 };
 
 const char *kStemNames[kStems] = { "Голоси", "Гурт", "Ударні", "Зал", "Стем 5", "Стем 6", "Стем 7", "Стем 8" };
 const char *kFxShort[4] = { "Plate", "Hall", "Room", "Delay" };
-
-dsp::ChainFxType cfx_name_to_chain_type(const std::string &name) {
-    if (name.find("Q-24") != std::string::npos || name.find("EQ") != std::string::npos) return dsp::ChainFxType::TiltToneEQ;
-    if (name.find("Voice") != std::string::npos || name.find("Room") != std::string::npos) return dsp::ChainFxType::VoiceSpectralCleaner;
-    if (name.find("Esser") != std::string::npos) return dsp::ChainFxType::DeEsserSplit;
-    if (name.find("Hum") != std::string::npos) return dsp::ChainFxType::DeHum50_60;
-    if (name.find("Plosive") != std::string::npos) return dsp::ChainFxType::PlosiveTamer;
-    if (name.find("Comp") != std::string::npos || name.find("VariMu") != std::string::npos || name.find("Multiband") != std::string::npos)
-        return dsp::ChainFxType::MultibandCompressor_4Band;
-    if (name.find("Limit") != std::string::npos || name.find("Maximizer") != std::string::npos)
-        return dsp::ChainFxType::BroadcastBrickwallLimiter;
-    if (name.find("Tape") != std::string::npos || name.find("Tube") != std::string::npos || name.find("Decap") != std::string::npos)
-        return dsp::ChainFxType::TapeWarmthSaturation;
-    if (name.find("Space") != std::string::npos || name.find("Chambers") != std::string::npos || name.find("Cloud") != std::string::npos)
-        return dsp::ChainFxType::VocalLushPlateReverb;
-    if (name.find("Echo") != std::string::npos || name.find("Delay") != std::string::npos)
-        return dsp::ChainFxType::TapStereoPingPongDelay;
-    if (name.find("Chorus") != std::string::npos || name.find("Dimension") != std::string::npos)
-        return dsp::ChainFxType::StereoChorus;
-    if (name.find("Sub") != std::string::npos || name.find("Bass") != std::string::npos)
-        return dsp::ChainFxType::SubharmonicEnhancer;
-    return dsp::ChainFxType::AirPresenceExciter;
-}
 
 std::string send_slot_label(const TrackSendSlot &s) {
     const uint32_t n = s.bus_idx + 1u;
@@ -222,6 +200,7 @@ void DawUi::init_default_strips() {
         tr.dca.store(0u, std::memory_order_relaxed);
         for (uint32_t a = 0u; a < kAux; ++a) tr.aux_db[a].store(-60.0f, std::memory_order_relaxed);
         e_.chain_fx(i).clear(e_.fx_arena());
+        e_.clear_track_cfx(i);
         const bool is_active = (i < active_ch_count_);
         tr.exists.store(is_active, std::memory_order_release);
         if (is_active) strips_.push_back({ StripType::Channel, i, 0u, true });
@@ -575,35 +554,34 @@ void DawUi::begin_rename_track(uint32_t idx) {
     build();
 }
 
-void DawUi::rebuild_track_chain_fx(uint32_t idx) {
-    if (idx >= kMaxTracks) return;
-    auto &rack = e_.chain_fx(idx);
-    rack.clear(e_.fx_arena());
-    for (size_t i = 0u; i < track_fx_[idx].size(); ++i) {
-        auto &sl = track_fx_[idx][i];
-        const dsp::ChainFxType tp = sl.is_cfx ? cfx_name_to_chain_type(sl.name) : sl.chain_type;
-        const int32_t arena_slot = rack.add_effect(e_.fx_arena(), tp, 1.0f, 0.72f);
-        sl.chain_rack_idx = (arena_slot >= 0) ? static_cast<int32_t>(rack.count() - 1u) : -1;
-        if (sl.chain_rack_idx >= 0) {
-            rack.set_bypass(static_cast<uint32_t>(sl.chain_rack_idx), sl.bypassed);
-        }
+std::vector<std::string> DawUi::filtered_cfx_menu_names() const {
+    const auto &all50 = cfx_ui_all50_plugin_names();
+    if (fx_menu_cat_ == 0u) return all50;
+    std::vector<std::string> out;
+    out.reserve(all50.size());
+    for (const auto &nm : all50) {
+        if (daw::cfx::cfx_plugin_category_id(nm) == fx_menu_cat_) out.push_back(nm);
     }
-    e_.touch();
+    return out;
 }
 
 bool DawUi::add_track_fx_cfx(uint32_t idx, const std::string &cfx_name) {
     if (idx >= kMaxTracks || cfx_name.empty()) return false;
-    if (track_fx_[idx].size() >= dsp::kMaxChainFxPerChan) {
-        say("Досягнуто ліміт плагінів на доріжці (24)");
+    if (track_fx_[idx].size() >= 16u) {
+        say("Досягнуто ліміт 16 плагінів .cfx на доріжці");
+        return false;
+    }
+    std::string err;
+    auto rt_slot = e_.add_track_cfx(idx, cfx_name, err);
+    if (!rt_slot) {
+        say("Помилка завантаження " + cfx_name + ": " + err);
         return false;
     }
     TrackFxSlot sl{};
     sl.name = cfx_name;
-    sl.is_cfx = true;
-    sl.chain_type = cfx_name_to_chain_type(cfx_name);
     sl.bypassed = false;
+    sl.rt_slot = std::move(rt_slot);
     track_fx_[idx].push_back(std::move(sl));
-    rebuild_track_chain_fx(idx);
     project_dirty_ = true;
     ++view_epoch_;
     say("Додано плагін " + cfx_name + " на " + track_name(idx));
@@ -611,31 +589,21 @@ bool DawUi::add_track_fx_cfx(uint32_t idx, const std::string &cfx_name) {
     return true;
 }
 
-bool DawUi::add_track_fx_chain(uint32_t idx, dsp::ChainFxType fx_type) {
-    if (idx >= kMaxTracks) return false;
-    if (track_fx_[idx].size() >= dsp::kMaxChainFxPerChan) {
-        say("Досягнуто ліміт плагінів на доріжці (24)");
-        return false;
-    }
-    TrackFxSlot sl{};
-    sl.name = dsp::chain_fx_name(fx_type);
-    sl.is_cfx = false;
-    sl.chain_type = fx_type;
-    sl.bypassed = false;
-    track_fx_[idx].push_back(sl);
-    rebuild_track_chain_fx(idx);
-    project_dirty_ = true;
-    ++view_epoch_;
-    say("Додано ефект " + sl.name + " на " + track_name(idx));
-    build();
-    return true;
-}
-
 bool DawUi::remove_track_fx(uint32_t idx, size_t slot_idx) {
     if (idx >= kMaxTracks || slot_idx >= track_fx_[idx].size()) return false;
     const std::string removed = track_fx_[idx][slot_idx].name;
+    /* Close any floating window bound to this slot (or shift bound_slot indices above it) */
+    cfx_windows_.erase(
+        std::remove_if(cfx_windows_.begin(), cfx_windows_.end(),
+                       [idx, slot_idx](const std::unique_ptr<CfxStudioWindow> &w) {
+                           return w && w->bound_track == idx && w->bound_slot == slot_idx;
+                       }),
+        cfx_windows_.end());
+    for (auto &w : cfx_windows_) {
+        if (w && w->bound_track == idx && w->bound_slot > slot_idx) --w->bound_slot;
+    }
     track_fx_[idx].erase(track_fx_[idx].begin() + static_cast<ptrdiff_t>(slot_idx));
-    rebuild_track_chain_fx(idx);
+    e_.remove_track_cfx(idx, slot_idx);
     project_dirty_ = true;
     ++view_epoch_;
     say("Вилучено плагін " + removed);
@@ -647,10 +615,13 @@ bool DawUi::toggle_track_fx_bypass(uint32_t idx, size_t slot_idx) {
     if (idx >= kMaxTracks || slot_idx >= track_fx_[idx].size()) return false;
     auto &sl = track_fx_[idx][slot_idx];
     sl.bypassed = !sl.bypassed;
-    if (sl.chain_rack_idx >= 0) {
-        e_.chain_fx(idx).set_bypass(static_cast<uint32_t>(sl.chain_rack_idx), sl.bypassed);
+    e_.set_track_cfx_bypass(idx, slot_idx, sl.bypassed);
+    for (auto &w : cfx_windows_) {
+        if (w && w->bound_track == idx && w->bound_slot == slot_idx) {
+            w->bypassed = sl.bypassed;
+            w->layout(w->bounds.w, w->bounds.h);
+        }
     }
-    e_.touch();
     project_dirty_ = true;
     ++view_epoch_;
     build();
@@ -909,6 +880,25 @@ void DawUi::tick() {
     ripples_.erase(std::remove_if(ripples_.begin(), ripples_.end(),
                                   [](const UiRipple &r) { return r.life <= 0.0f; }),
                    ripples_.end());
+
+    /* Sync 60 FPS live RT telemetry into all open ChronoFX Studio plugin windows */
+    e_.reclaim_retired_cfx_chains();
+    for (auto &w : cfx_windows_) {
+        if (!w) continue;
+        if (auto sl = e_.get_track_cfx(w->bound_track, w->bound_slot)) {
+            float rta16[16]{};
+            for (int b = 0; b < 16; ++b) rta16[b] = sl->rta_bins[static_cast<size_t>(b)].load(std::memory_order_relaxed);
+            w->sync_telemetry_from_rt(
+                sl->in_peak_l.load(std::memory_order_relaxed),
+                sl->in_peak_r.load(std::memory_order_relaxed),
+                sl->out_peak_l.load(std::memory_order_relaxed),
+                sl->out_peak_r.load(std::memory_order_relaxed),
+                sl->gr_db.load(std::memory_order_relaxed),
+                sl->cpu_ns.load(std::memory_order_relaxed),
+                rta16);
+        }
+        w->update_telemetry(1.0f / 60.0f, &e_.cfx_host().cross_track_bus());
+    }
     build();
 }
 
@@ -1755,7 +1745,7 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
                 for (size_t fi = 0u; fi < vis; ++fi) {
                     const auto &sl = fxs[fi];
                     const bool on = !sl.bypassed;
-                    const Color col = sl.is_cfx ? P.green : P.blue;
+                    const Color col = P.green;
                     const std::string fpfx = pfx + "fx." + std::to_string(fi);
                     const float rm_w = 20.0f;
                     const float byp_w = 20.0f;
@@ -1764,12 +1754,11 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
                         [this, idx = it.index, fi] { toggle_track_fx_bypass(idx, fi); },
                         [on] { return on; }, col, 5.0f);
                     add(fpfx, sl.name, Kind::Slot, { ix + byp_w + 3.0f, y, name_w, row_h },
-                        [this, idx = it.index, nm = sl.name, is_cfx = sl.is_cfx] {
+                        [this, idx = it.index, fi] {
                             sel_ = idx;
                             dsp_bus_mode_ = false;
                             popover_ = PopoverKind::None;
-                            if (is_cfx) open_cfx_window(nm);
-                            else { modal_ = ModalKind::Dsp; ++view_epoch_; build(); }
+                            open_track_cfx_window(idx, fi);
                         }, [on] { return on; }, col, 5.0f);
                     add(fpfx + ".rm", "×", Kind::Button, { ix + iw - rm_w, y, rm_w, row_h },
                         [this, idx = it.index, fi] { remove_track_fx(idx, fi); },
@@ -3273,51 +3262,43 @@ void DawUi::build_popover() {
         }
     } else if (popover_ == PopoverKind::AddFxMenu) {
         constexpr size_t kVis = 8u;
-        const auto &cfx_all = cfx_ui_all50_plugin_names();
-        const size_t total = fx_menu_tab_chain_ ? static_cast<size_t>(dsp::ChainFxType::Count) : cfx_all.size();
+        const std::vector<std::string> list = filtered_cfx_menu_names();
+        const size_t total = list.size();
         const size_t max_sc = (total > kVis) ? (total - kVis) : 0u;
         if (fx_menu_scroll_ > max_sc) fx_menu_scroll_ = max_sc;
         const size_t rows = std::min<size_t>(kVis, total);
-        const float ph = 86.0f + static_cast<float>(rows) * 26.0f;
-        popover_rect_ = { std::clamp(w_ * 0.5f - 165.0f, 12.0f, std::max(12.0f, w_ - 342.0f)),
-                          kTopBarH + kSubBarH + 8.0f, 330.0f, ph };
+        const float ph = 114.0f + static_cast<float>(std::max<size_t>(rows, 1u)) * 26.0f;
+        popover_rect_ = { std::clamp(w_ * 0.5f - 185.0f, 12.0f, std::max(12.0f, w_ - 382.0f)),
+                          kTopBarH + kSubBarH + 8.0f, 370.0f, ph };
         const float px = popover_rect_.x + 8.0f;
         const float pw = popover_rect_.w - 16.0f;
         float y = popover_rect_.y + 26.0f;
-        const float tw = (pw - 56.0f) * 0.5f;
-        add("fxmenu.tab.cfx", "ChronoFX (" + std::to_string(cfx_all.size()) + ")", Kind::Segment,
-            { px, y, tw, 24.0f },
-            [this] { fx_menu_tab_chain_ = false; fx_menu_scroll_ = 0u; ++view_epoch_; build(); },
-            [this] { return !fx_menu_tab_chain_; }, P.green, 5.0f, true);
-        add("fxmenu.tab.chain", "ChainFX (30)", Kind::Segment,
-            { px + tw + 4.0f, y, tw, 24.0f },
-            [this] { fx_menu_tab_chain_ = true; fx_menu_scroll_ = 0u; ++view_epoch_; build(); },
-            [this] { return fx_menu_tab_chain_; }, P.blue, 5.0f, true);
-        add("fxmenu.up", "▲", Kind::Button, { px + pw - 48.0f, y, 22.0f, 24.0f },
+
+        /* Category filter pills for the 50 ChronoFX (.cfx) studio capsules (0 ChainFX!) */
+        static const char *const kCatLbl[7] = { "Усі (50)", "EQ", "Аналог", "Динам.", "Вокал", "Прост.", "Інстр." };
+        const float cw = (pw - 18.0f) / 7.0f;
+        for (uint8_t ci = 0u; ci < 7u; ++ci) {
+            add("fxmenu.cat." + std::to_string(ci), kCatLbl[ci], Kind::Segment,
+                { px + static_cast<float>(ci) * (cw + 3.0f), y, cw, 22.0f },
+                [this, ci] { fx_menu_cat_ = ci; fx_menu_scroll_ = 0u; ++view_epoch_; build(); },
+                [this, ci] { return fx_menu_cat_ == ci; }, P.green, 4.0f, true);
+        }
+        y += 26.0f;
+        add("fxmenu.up", "▲ Вгору", Kind::Button, { px, y, (pw - 6.0f) * 0.5f, 22.0f },
             [this] { if (fx_menu_scroll_ > 0u) { --fx_menu_scroll_; ++view_epoch_; build(); } },
             nullptr, { 0, 0, 0, 0 }, 4.0f, true);
-        add("fxmenu.dn", "▼", Kind::Button, { px + pw - 24.0f, y, 22.0f, 24.0f },
+        add("fxmenu.dn", "▼ Вниз (" + std::to_string(total) + ")", Kind::Button, { px + (pw + 6.0f) * 0.5f, y, (pw - 6.0f) * 0.5f, 22.0f },
             [this, max_sc] { if (fx_menu_scroll_ < max_sc) { ++fx_menu_scroll_; ++view_epoch_; build(); } },
             nullptr, { 0, 0, 0, 0 }, 4.0f, true);
-        y += 30.0f;
+        y += 28.0f;
         for (size_t i = 0u; i < rows; ++i) {
-            const size_t item_idx = fx_menu_scroll_ + i;
-            if (!fx_menu_tab_chain_) {
-                const std::string nm = cfx_all[item_idx];
-                add("fxmenu.item." + std::to_string(i), nm, Kind::Slot, { px, y, pw, 24.0f },
-                    [this, nm] {
-                        popover_ = PopoverKind::None;
-                        add_track_fx_cfx(fx_menu_track_, nm);
-                    }, nullptr, P.green, 5.0f, true);
-            } else {
-                const auto tp = static_cast<dsp::ChainFxType>(item_idx);
-                const std::string nm = std::string(dsp::chain_fx_name(tp)) + " · " + dsp::chain_fx_category(tp);
-                add("fxmenu.item." + std::to_string(i), nm, Kind::Slot, { px, y, pw, 24.0f },
-                    [this, tp] {
-                        popover_ = PopoverKind::None;
-                        add_track_fx_chain(fx_menu_track_, tp);
-                    }, nullptr, P.blue, 5.0f, true);
-            }
+            const std::string nm = list[fx_menu_scroll_ + i];
+            const std::string lbl = nm + " · " + daw::cfx::cfx_plugin_category_ua(nm);
+            add("fxmenu.item." + std::to_string(i), lbl, Kind::Slot, { px, y, pw, 24.0f },
+                [this, nm] {
+                    popover_ = PopoverKind::None;
+                    add_track_fx_cfx(fx_menu_track_, nm);
+                }, nullptr, P.green, 5.0f, true);
             y += 26.0f;
         }
         add("fxmenu.close", "Закрити", Kind::Button, { px, y + 2.0f, pw, 22.0f },
@@ -4729,13 +4710,13 @@ bool DawUi::click(float x, float y) {
     return pointer_down(x, y, 1);
 }
 
-bool DawUi::pointer_down(float x, float y, int click_count) {
+bool DawUi::pointer_down(float x, float y, int click_count, bool shift) {
     const float lx = x / ui_scale_;
     const float ly = y / ui_scale_;
     hover_x_ = lx;
     hover_y_ = ly;
 
-    /* 0. Floating ChronoFX Studio Plugin Windows (top-most hit-tested inside bounds) */
+    /* 0. Floating ChronoFX Studio Plugin Windows (top-most hit-tested inside bounds, 0 click-through!) */
     for (int wi = static_cast<int>(cfx_windows_.size()) - 1; wi >= 0; --wi) {
         auto *cw = cfx_windows_[static_cast<size_t>(wi)].get();
         if (cw && cw->bounds.contains(lx, ly)) {
@@ -4745,10 +4726,12 @@ bool DawUi::pointer_down(float x, float y, int click_count) {
                 cfx_windows_.push_back(std::move(moved));
                 cw = cfx_windows_.back().get();
             }
-            if (cw->pointer_down(lx, ly, click_count, false)) {
-                ++view_epoch_;
-                return true;
+            (void)cw->pointer_down(lx, ly, click_count, shift);
+            if (cw->close_requested) {
+                cfx_windows_.pop_back();
             }
+            ++view_epoch_;
+            build();
             return true;
         }
     }
@@ -4962,17 +4945,24 @@ bool DawUi::pointer_down(float x, float y, int click_count) {
     return false;
 }
 
-void DawUi::pointer_move(float x, float y, bool dragging) {
+void DawUi::pointer_move(float x, float y, bool dragging, bool shift) {
     const float lx = x / ui_scale_;
     const float ly = y / ui_scale_;
     hover_x_ = lx;
     hover_y_ = ly;
     if (!cfx_windows_.empty() && cfx_windows_.back()) {
         auto *cw = cfx_windows_.back().get();
-        if (dragging && (cw->dragging_knob >= 0 || cw->dragging_eq_node >= 0 || cw->dragging_mod_src >= 0 ||
-                         cw->dragging_knee || cw->dragging_ceiling || cw->dragging_morph || cw->dragging_w2_mode != 0)) {
-            cw->pointer_move(lx, ly, true, false);
+        if (dragging && cw->is_dragging()) {
+            cw->pointer_move(lx, ly, true, shift);
             return;
+        }
+        /* Isolate hover/cursor inside open plugin windows so mixer underneath never reacts */
+        for (int wi = static_cast<int>(cfx_windows_.size()) - 1; wi >= 0; --wi) {
+            if (cfx_windows_[static_cast<size_t>(wi)] && cfx_windows_[static_cast<size_t>(wi)]->bounds.contains(lx, ly)) {
+                hover_id_.clear();
+                cursor_shape_ = CursorShape::Hand;
+                return;
+            }
         }
     }
     if (!dragging || drag_kind_ == DragKind::None) {
@@ -5136,9 +5126,18 @@ void DawUi::pointer_up(float x, float y) {
     drag_active_ = false;
 }
 
-void DawUi::scroll(float x, float y, float dx, float dy) {
+void DawUi::scroll(float x, float y, float dx, float dy, bool shift) {
     const float lx = x / ui_scale_;
     const float ly = y / ui_scale_;
+    /* Floating ChronoFX windows intercept wheel events first (0 scroll-through to console behind!) */
+    for (int wi = static_cast<int>(cfx_windows_.size()) - 1; wi >= 0; --wi) {
+        auto *cw = cfx_windows_[static_cast<size_t>(wi)].get();
+        if (cw && cw->bounds.contains(lx, ly)) {
+            cw->scroll(lx, ly, dy, shift);
+            ++view_epoch_;
+            return;
+        }
+    }
     if (popover_ == PopoverKind::AudioMenu && popover_rect_.contains(lx, ly)) {
         constexpr size_t kVis = 8u;
         const bool right_col = (lx >= popover_rect_.x + popover_rect_.w * 0.5f);
@@ -5153,7 +5152,7 @@ void DawUi::scroll(float x, float y, float dx, float dy) {
     }
     if (popover_ == PopoverKind::AddFxMenu && popover_rect_.contains(lx, ly)) {
         constexpr size_t kVis = 8u;
-        const size_t tot = fx_menu_tab_chain_ ? static_cast<size_t>(dsp::ChainFxType::Count) : cfx_ui_all50_plugin_names().size();
+        const size_t tot = filtered_cfx_menu_names().size();
         const size_t max_sc = (tot > kVis) ? (tot - kVis) : 0u;
         if (dy > 0.0f && fx_menu_scroll_ > 0u) --fx_menu_scroll_;
         else if (dy < 0.0f && fx_menu_scroll_ < max_sc) ++fx_menu_scroll_;
@@ -5169,10 +5168,6 @@ void DawUi::scroll(float x, float y, float dx, float dy) {
         else if (dy < 0.0f && send_menu_scroll_ < max_sc) ++send_menu_scroll_;
         ++view_epoch_;
         build();
-        return;
-    }
-    if (!cfx_windows_.empty() && cfx_windows_.back() && cfx_windows_.back()->bounds.contains(lx, ly)) {
-        cfx_windows_.back()->scroll(lx, ly, dy, false);
         return;
     }
     if (view_ == View::Matrix && modal_ == ModalKind::None && matrix_view_) {
@@ -5291,7 +5286,7 @@ DawUi::~DawUi() = default;
 void DawUi::open_cfx_window(const std::string &plugin_name, daw::cfx::CfxShellInstance *inst) {
     /* Focus existing window if already open */
     for (size_t i = 0u; i < cfx_windows_.size(); ++i) {
-        if (cfx_windows_[i] && cfx_windows_[i]->plugin_name == plugin_name) {
+        if (cfx_windows_[i] && cfx_windows_[i]->plugin_name == plugin_name && cfx_windows_[i]->instance == inst) {
             auto moved = std::move(cfx_windows_[i]);
             cfx_windows_.erase(cfx_windows_.begin() + static_cast<ptrdiff_t>(i));
             cfx_windows_.push_back(std::move(moved));
@@ -5305,11 +5300,60 @@ void DawUi::open_cfx_window(const std::string &plugin_name, daw::cfx::CfxShellIn
     const float wh  = std::max(440.0f, std::min(520.0f, h_ - 110.0f));
     win->bounds     = { 24.0f + off, 72.0f + off, ww, wh };
     win->dark_theme = dark_theme_;
+    win->lang_ua    = !lang_en_;
     win->ui_scale   = ui_scale_;
     win->open_plugin(plugin_name, inst);
     cfx_windows_.push_back(std::move(win));
     ++view_epoch_;
     say("ChronoFX Studio: " + plugin_name);
+}
+
+void DawUi::open_track_cfx_window(uint32_t track_idx, size_t slot_idx) {
+    if (track_idx >= kMaxTracks || slot_idx >= track_fx_[track_idx].size()) return;
+    auto &sl = track_fx_[track_idx][slot_idx];
+    if (!sl.rt_slot) sl.rt_slot = e_.get_track_cfx(track_idx, slot_idx);
+    daw::cfx::CfxShellInstance *inst = (sl.rt_slot && sl.rt_slot->inst) ? sl.rt_slot->inst.get() : nullptr;
+
+    /* Focus existing window for this exact (track, slot) if already open */
+    for (size_t i = 0u; i < cfx_windows_.size(); ++i) {
+        if (cfx_windows_[i] && cfx_windows_[i]->bound_track == track_idx && cfx_windows_[i]->bound_slot == slot_idx) {
+            auto moved = std::move(cfx_windows_[i]);
+            cfx_windows_.erase(cfx_windows_.begin() + static_cast<ptrdiff_t>(i));
+            cfx_windows_.push_back(std::move(moved));
+            ++view_epoch_;
+            return;
+        }
+    }
+    auto win = std::make_unique<CfxStudioWindow>();
+    const float off = static_cast<float>(cfx_windows_.size() % 4u) * 24.0f;
+    const float ww  = std::max(640.0f, std::min(760.0f, w_ - 340.0f));
+    const float wh  = std::max(440.0f, std::min(520.0f, h_ - 110.0f));
+    win->bounds      = { 24.0f + off, 72.0f + off, ww, wh };
+    win->dark_theme  = dark_theme_;
+    win->lang_ua     = !lang_en_;
+    win->ui_scale    = ui_scale_;
+    win->bound_track = track_idx;
+    win->bound_slot  = slot_idx;
+    win->bypassed    = sl.bypassed;
+    if (sl.rt_slot) {
+        std::weak_ptr<Engine::TrackCfxSlotRt> weak_sl = sl.rt_slot;
+        win->on_midi_event = [weak_sl](const CfxMidiEvent &ev) {
+            if (auto s = weak_sl.lock()) s->push_midi_ui(ev);
+        };
+    }
+    win->on_bypass_changed = [this, track_idx, slot_idx](bool byp) {
+        if (track_idx < kMaxTracks && slot_idx < track_fx_[track_idx].size()) {
+            track_fx_[track_idx][slot_idx].bypassed = byp;
+            e_.set_track_cfx_bypass(track_idx, slot_idx, byp);
+            project_dirty_ = true;
+            ++view_epoch_;
+            build();
+        }
+    };
+    win->open_plugin(sl.name, inst);
+    cfx_windows_.push_back(std::move(win));
+    ++view_epoch_;
+    say("ChronoFX: " + sl.name + " (" + track_name(track_idx) + ")");
 }
 
 void DawUi::close_all_cfx_windows() {
@@ -5397,7 +5441,7 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_str(rename_buf_);
     put_u32(static_cast<uint32_t>(fx_menu_scroll_));
     put_u32(static_cast<uint32_t>(send_menu_scroll_));
-    put_b(fx_menu_tab_chain_);
+    put_u32(static_cast<uint32_t>(fx_menu_cat_));
     for (uint32_t t = 0u; t < active_ch_count_ && t < kMaxTracks; ++t) {
         put_str(ch_names_[t]);
         put_b(ch_mod_eq_[t]);
@@ -5987,11 +6031,20 @@ void DawUi::save_track_ui_state(const std::string &show_dir) const {
         f << "TRK|" << t << "|" << (ch_stereo_[t] ? 1 : 0) << "|" << ch_pan_[t] << "|"
           << (ch_mod_eq_[t] ? 1 : 0) << "|" << (ch_mod_dyn_[t] ? 1 : 0) << "|" << (ch_mod_trim_[t] ? 1 : 0)
           << "|" << safe_name << "\n";
-        for (const auto &fx : track_fx_[t]) {
+        for (size_t fi = 0u; fi < track_fx_[t].size(); ++fi) {
+            const auto &fx = track_fx_[t][fi];
             std::string fn = fx.name;
             for (char &ch : fn) if (ch == '\n' || ch == '\r' || ch == '|') ch = ' ';
-            f << "FX|" << t << "|" << (fx.is_cfx ? 1 : 0) << "|" << static_cast<uint32_t>(fx.chain_type)
-              << "|" << (fx.bypassed ? 1 : 0) << "|" << fn << "\n";
+            f << "FX|" << t << "|1|0|" << (fx.bypassed ? 1 : 0) << "|" << fn << "\n";
+            if (fx.rt_slot && fx.rt_slot->inst) {
+                const uint32_t np = std::min<uint32_t>(fx.rt_slot->inst->num_params(), 256u);
+                f << "FXP|" << t << "|" << fi << "|";
+                for (uint32_t pi = 0u; pi < np; ++pi) {
+                    if (pi > 0u) f << ' ';
+                    f << fx.rt_slot->inst->get_param(pi);
+                }
+                f << "\n";
+            }
         }
         for (const auto &sn : track_sends_[t]) {
             f << "SND|" << t << "|" << static_cast<uint32_t>(sn.kind) << "|" << sn.bus_idx
@@ -6014,6 +6067,7 @@ void DawUi::load_track_ui_state(const std::string &show_dir) {
         ch_mod_dyn_[i] = false;
         ch_mod_trim_[i] = false;
         e_.chain_fx(i).clear(e_.fx_arena());
+        e_.clear_track_cfx(i);
     }
 
     auto split_pipe = [](const std::string &s) {
@@ -6052,13 +6106,33 @@ void DawUi::load_track_ui_state(const std::string &show_dir) {
             const auto tok = split_pipe(line);
             if (tok.size() >= 6u) {
                 const uint32_t t = static_cast<uint32_t>(std::atoi(tok[1].c_str()));
-                if (t < kMaxTracks && track_fx_[t].size() < dsp::kMaxChainFxPerChan) {
-                    TrackFxSlot sl{};
-                    sl.is_cfx = (std::atoi(tok[2].c_str()) != 0);
-                    sl.chain_type = static_cast<dsp::ChainFxType>(std::min<int>(std::atoi(tok[3].c_str()), static_cast<int>(dsp::ChainFxType::Count) - 1));
-                    sl.bypassed = (std::atoi(tok[4].c_str()) != 0);
-                    sl.name = tok[5];
-                    track_fx_[t].push_back(std::move(sl));
+                if (t < kMaxTracks && track_fx_[t].size() < 16u) {
+                    const bool byp = (std::atoi(tok[4].c_str()) != 0);
+                    const std::string nm = tok[5];
+                    std::string err;
+                    if (auto rt_sl = e_.add_track_cfx(t, nm, err)) {
+                        rt_sl->bypassed.store(byp, std::memory_order_release);
+                        TrackFxSlot sl{};
+                        sl.name = nm;
+                        sl.bypassed = byp;
+                        sl.rt_slot = std::move(rt_sl);
+                        track_fx_[t].push_back(std::move(sl));
+                    }
+                }
+            }
+        } else if (line.rfind("FXP|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 4u) {
+                const uint32_t t = static_cast<uint32_t>(std::atoi(tok[1].c_str()));
+                const size_t fi = static_cast<size_t>(std::atoi(tok[2].c_str()));
+                if (t < kMaxTracks && fi < track_fx_[t].size() && track_fx_[t][fi].rt_slot && track_fx_[t][fi].rt_slot->inst) {
+                    auto &inst = *track_fx_[t][fi].rt_slot->inst;
+                    std::istringstream iss(tok[3]);
+                    float v = 0.0f;
+                    uint32_t pi = 0u;
+                    while (iss >> v && pi < inst.num_params()) {
+                        inst.set_param_rt(pi++, v);
+                    }
                 }
             }
         } else if (line.rfind("SND|", 0) == 0) {
@@ -6095,7 +6169,6 @@ void DawUi::load_track_ui_state(const std::string &show_dir) {
     }
 
     for (uint32_t t = 0u; t < kMaxTracks; ++t) {
-        if (!track_fx_[t].empty()) rebuild_track_chain_fx(t);
         for (const auto &sn : track_sends_[t]) {
             if (sn.kind == SendTargetKind::Aux || sn.kind == SendTargetKind::Iem) {
                 const uint32_t a = sn.bus_idx % kAux;

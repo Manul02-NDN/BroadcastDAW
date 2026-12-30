@@ -124,20 +124,19 @@ int main() {
         return 9;
     }
 
-    /* 4. Dynamic FX: add .cfx + ChainFX via popover, bypass, remove all -> rt_alloc == 0 */
+    /* 4. Dynamic FX: add 2 .cfx capsules via popover, bypass, remove all -> rt_alloc == 0 */
     if (!ui.press("st.0.0.fx.empty_add") || ui.active_popover() != PopoverKind::AddFxMenu) {
         std::fprintf(stderr, "FAIL: AddFxMenu did not open\n");
         return 10;
     }
-    if (!ui.press("fxmenu.item.0") || ui.track_fx_count(0u) != 1u || e.chain_fx(0u).count() != 1u) {
-        std::fprintf(stderr, "FAIL: adding .cfx plugin failed (fx=%zu, rack=%u)\n", ui.track_fx_count(0u), e.chain_fx(0u).count());
+    if (!ui.press("fxmenu.item.0") || ui.track_fx_count(0u) != 1u || e.track_cfx_count(0u) != 1u) {
+        std::fprintf(stderr, "FAIL: adding .cfx plugin failed (fx=%zu, cfx=%zu)\n", ui.track_fx_count(0u), e.track_cfx_count(0u));
         return 11;
     }
     ui.press("st.0.0.fx.add");
-    ui.press("fxmenu.tab.chain");
-    ui.press("fxmenu.dn");
-    if (!ui.press("fxmenu.item.0") || ui.track_fx_count(0u) != 2u || e.chain_fx(0u).count() != 2u) {
-        std::fprintf(stderr, "FAIL: adding ChainFX failed\n");
+    ui.press("fxmenu.cat.2");
+    if (!ui.press("fxmenu.item.0") || ui.track_fx_count(0u) != 2u || e.track_cfx_count(0u) != 2u) {
+        std::fprintf(stderr, "FAIL: adding 2nd .cfx plugin failed\n");
         return 12;
     }
     ui.press("st.0.0.fx.0.b");
@@ -146,21 +145,21 @@ int main() {
         return 13;
     }
 
-    /* Run RT block with active FX and check rt_alloc == 0 */
+    /* Run RT block with active .cfx capsules and check rt_alloc == 0 */
     e.track(0u).test_gen_mode.store(1u, std::memory_order_relaxed);
     const uint64_t alloc0 = AllocProbe::count().load(std::memory_order_relaxed);
     run_blocks(8);
     const uint64_t alloc1 = AllocProbe::count().load(std::memory_order_relaxed);
     if (alloc1 != alloc0) {
-        std::fprintf(stderr, "FAIL: rt_alloc != 0 with ChainFX (%llu)\n", static_cast<unsigned long long>(alloc1 - alloc0));
+        std::fprintf(stderr, "FAIL: rt_alloc != 0 with .cfx capsules (%llu)\n", static_cast<unsigned long long>(alloc1 - alloc0));
         return 14;
     }
 
     /* Remove both FX -> back to 0 */
     ui.press("st.0.0.fx.0.rm");
     ui.press("st.0.0.fx.0.rm");
-    if (ui.track_fx_count(0u) != 0u || e.chain_fx(0u).count() != 0u) {
-        std::fprintf(stderr, "FAIL: removing FX failed (fx=%zu, rack=%u)\n", ui.track_fx_count(0u), e.chain_fx(0u).count());
+    if (ui.track_fx_count(0u) != 0u || e.track_cfx_count(0u) != 0u) {
+        std::fprintf(stderr, "FAIL: removing FX failed (fx=%zu, cfx=%zu)\n", ui.track_fx_count(0u), e.track_cfx_count(0u));
         return 15;
     }
 

@@ -607,15 +607,25 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (ws != nullptr && ws->ui) {
             ws->dragging = true;
             SetCapture(h);
-            ws->ui->pointer_down(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), 1);
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            ws->ui->pointer_down(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), 1, shift);
             ws->sync_theme();
+            InvalidateRect(h, nullptr, FALSE);
+        }
+        SetFocus(h);
+        return 0;
+    case WM_RBUTTONDOWN:
+        if (ws != nullptr && ws->ui) {
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            ws->ui->pointer_down(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), 1, shift);
             InvalidateRect(h, nullptr, FALSE);
         }
         SetFocus(h);
         return 0;
     case WM_LBUTTONDBLCLK:
         if (ws != nullptr && ws->ui) {
-            ws->ui->pointer_down(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), 2);
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            ws->ui->pointer_down(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), 2, shift);
             ws->sync_theme();
             InvalidateRect(h, nullptr, FALSE);
         }
@@ -635,11 +645,13 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_MOUSEMOVE:
         if (ws != nullptr && ws->ui) {
-            ws->ui->pointer_move(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), ws->dragging && ((wp & MK_LBUTTON) != 0));
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            ws->ui->pointer_move(ws->dip(GET_X_LPARAM(lp)), ws->dip(GET_Y_LPARAM(lp)), ws->dragging && ((wp & MK_LBUTTON) != 0), shift);
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;
     case WM_LBUTTONUP:
+    case WM_RBUTTONUP:
         if (ws != nullptr && ws->ui) {
             ws->dragging = false;
             ReleaseCapture();
@@ -652,7 +664,8 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             POINT pt{ GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             ScreenToClient(h, &pt);
             const float dy = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wp)) / 3.0f;
-            ws->ui->scroll(ws->dip(pt.x), ws->dip(pt.y), 0.0f, dy);
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            ws->ui->scroll(ws->dip(pt.x), ws->dip(pt.y), 0.0f, dy, shift);
             InvalidateRect(h, nullptr, FALSE);
         }
         return 0;

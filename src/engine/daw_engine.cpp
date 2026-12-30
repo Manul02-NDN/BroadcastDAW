@@ -1,4 +1,5 @@
 #include "daw_engine.hpp"
+#include "cfx/cfx_param_catalog.hpp"
 
 #include "disk/poly_wav.hpp"
 #include "disk/wav.hpp"
@@ -163,6 +164,11 @@ const char *link_state_label(uint32_t s) {
 
 Engine::Engine() {
     raise_file_limit();
+    cfx_in_l_.assign(kMaxBlock, 0.0f);
+    cfx_in_r_.assign(kMaxBlock, 0.0f);
+    cfx_out_l_.assign(kMaxBlock, 0.0f);
+    cfx_out_r_.assign(kMaxBlock, 0.0f);
+    for (uint32_t i = 0u; i < kMaxTracks; ++i) track_cfx_rt_[i].store(nullptr, std::memory_order_relaxed);
     for (auto &t : tracks_) t = std::make_unique<Track>();
     for (auto &b : buses_) b = std::make_unique<BusParams>();
     for (uint32_t i = 0; i < kFx; ++i) fx_params_[i].reset(i);
@@ -319,6 +325,7 @@ void Engine::deactivate_track(uint32_t t) {
     tr.p.clean.dehum_on.store(false, std::memory_order_relaxed);
     for (uint32_t a = 0u; a < kAux; ++a) tr.aux_db[a].store(-60.0f, std::memory_order_relaxed);
     ch_chain_fx_[t].clear(fx_arena_);
+    clear_track_cfx(t);
     (void)tr.meter.take_peak();
     edit([t](RoutingPlan &p) {
         p.ch[t] = ChanRoute{};
@@ -349,6 +356,7 @@ void Engine::activate_track(uint32_t t) {
     tr.p.clean.dehum_on.store(false, std::memory_order_relaxed);
     for (uint32_t a = 0u; a < kAux; ++a) tr.aux_db[a].store(-60.0f, std::memory_order_relaxed);
     ch_chain_fx_[t].clear(fx_arena_);
+    clear_track_cfx(t);
     (void)tr.meter.take_peak();
     edit([t](RoutingPlan &p) {
         p.ch[t] = ChanRoute{};
@@ -358,6 +366,90 @@ void Engine::activate_track(uint32_t t) {
     tr.exists.store(true, std::memory_order_release);
     flush_routing();
     touch();
+}
+
+void Engine::publish_track_cfx_rcu(uint32_t track) {
+    if (track >= kMaxTracks) return;
+    auto snap = std::make_unique<TrackCfxChainSnapshot>();
+    snap->slots = track_cfx_ui_[track];
+    const TrackCfxChainSnapshot *raw = snap.get();
+    track_cfx_rt_[track].store(raw, std::memory_order_release);
+    if (track_cfx_owner_[track]) {
+        retired_cfx_snaps_.push_back({ rt_epoch_.load(std::memory_order_acquire), std::move(track_cfx_owner_[track]) });
+    }
+    track_cfx_owner_[track] = std::move(snap);
+    reclaim_retired_cfx_chains();
+    touch();
+}
+
+void Engine::reclaim_retired_cfx_chains() {
+    if (retired_cfx_snaps_.empty()) return;
+    const uint64_t cur = rt_epoch_.load(std::memory_order_acquire);
+    const bool live = running_.load(std::memory_order_acquire);
+    retired_cfx_snaps_.erase(
+        std::remove_if(retired_cfx_snaps_.begin(), retired_cfx_snaps_.end(),
+                       [cur, live](const RetiredCfxSnapshot &r) {
+                           return !live || (cur >= r.retire_epoch + 2u);
+                       }),
+        retired_cfx_snaps_.end());
+}
+
+std::shared_ptr<Engine::TrackCfxSlotRt> Engine::add_track_cfx(uint32_t track, const std::string &plugin_name, std::string &err) {
+    if (track >= kMaxTracks || plugin_name.empty()) { err = "Невірний канал або назва плагіна"; return nullptr; }
+    if (track_cfx_ui_[track].size() >= 16u) { err = "Досягнуто ліміт 16 .cfx плагінів на доріжці"; return nullptr; }
+    const std::string pdir = cfx::cfx_resolve_plugins_dir();
+    if (pdir.empty()) { err = "Папку PlugIns_CFX не знайдено"; return nullptr; }
+    const std::string cfx_path = pdir + "/" + plugin_name + ".cfx";
+    const std::string cache_dir;
+    auto loaded = cfx_host_.load_plugin(cfx_path, cache_dir, err);
+    if (!loaded) return nullptr;
+
+    auto inst = std::make_shared<cfx::CfxShellInstance>();
+    const uint32_t sr = (rt_rate_ >= 8000u) ? rt_rate_ : 48000u;
+    if (!inst->create(*loaded, sr, kMaxBlock)) {
+        err = "Помилка ініціалізації інстанса " + plugin_name;
+        return nullptr;
+    }
+    cfx::cfx_apply_defaults(plugin_name, *inst);
+
+    auto slot = std::make_shared<TrackCfxSlotRt>();
+    slot->name = plugin_name;
+    slot->loaded = std::move(loaded);
+    slot->inst = std::move(inst);
+    slot->bypassed.store(false, std::memory_order_relaxed);
+    track_cfx_ui_[track].push_back(slot);
+    publish_track_cfx_rcu(track);
+    return slot;
+}
+
+bool Engine::remove_track_cfx(uint32_t track, size_t slot_idx) {
+    if (track >= kMaxTracks || slot_idx >= track_cfx_ui_[track].size()) return false;
+    track_cfx_ui_[track].erase(track_cfx_ui_[track].begin() + static_cast<ptrdiff_t>(slot_idx));
+    publish_track_cfx_rcu(track);
+    return true;
+}
+
+void Engine::clear_track_cfx(uint32_t track) {
+    if (track >= kMaxTracks || track_cfx_ui_[track].empty()) return;
+    track_cfx_ui_[track].clear();
+    publish_track_cfx_rcu(track);
+}
+
+void Engine::set_track_cfx_bypass(uint32_t track, size_t slot_idx, bool bypassed) {
+    if (track >= kMaxTracks || slot_idx >= track_cfx_ui_[track].size()) return;
+    if (auto &sl = track_cfx_ui_[track][slot_idx]) {
+        sl->bypassed.store(bypassed, std::memory_order_release);
+        touch();
+    }
+}
+
+std::shared_ptr<Engine::TrackCfxSlotRt> Engine::get_track_cfx(uint32_t track, size_t slot_idx) const {
+    if (track >= kMaxTracks || slot_idx >= track_cfx_ui_[track].size()) return nullptr;
+    return track_cfx_ui_[track][slot_idx];
+}
+
+size_t Engine::track_cfx_count(uint32_t track) const {
+    return (track < kMaxTracks) ? track_cfx_ui_[track].size() : 0u;
 }
 
 uint32_t Engine::active_track_count() const {
@@ -1689,6 +1781,7 @@ void Engine::process(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *co
 }
 
 void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *const *hw_out, uint32_t hw_out_ch, uint32_t n, int64_t t_ns) {
+    rt_epoch_.fetch_add(1u, std::memory_order_release);
     /* Smooth Mixer Scene Morphing (0.05..10.0 s, rt_alloc == 0) */
     if (scene_morph_.is_active()) {
         if (scene_morph_.advance_block(n, rt_rate_, morph_fader_buf_.data(), morph_pan_buf_.data(), kMaxTracks)) {
@@ -1903,6 +1996,8 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
             }
             continue;
         }
+        const TrackCfxChainSnapshot *cfx_snap = track_cfx_rt_[ti].load(std::memory_order_acquire);
+        const bool has_cfx = (cfx_snap != nullptr && !cfx_snap->slots.empty());
         const ChanRoute &r = P.ch[ti];
         const bool cx = xf && chg_[ti] != 0u;
         const ChanRoute &ro = cx ? PO.ch[ti] : r;
@@ -1922,6 +2017,10 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
 
         int32_t *s = src_.data();
         bool act_new = fetch_route_primary(r, s);
+        if (!act_new && has_cfx) {
+            std::memset(s, 0, static_cast<size_t>(n) * sizeof(int32_t));
+            act_new = true;
+        }
         const uint8_t tgen = t.test_gen_mode.load(std::memory_order_relaxed);
         if (tgen != 0u && !onair) {
             if (tgen == 1u) {
@@ -2036,7 +2135,7 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         const bool afv_unity = (ti >= lanvid::audio::AfvTallyController::kMaxGroups) ||
             (!afv_tally_.is_afv_active_for_group(ti) && afv_tally_.group_gain(ti) >= 0.999999f);
         const bool has_chain_fx = (ch_chain_fx_[ti].count() > 0u);
-        const bool unity = !has_chain_fx && !cx && hs_clean_a && tand_unity && afv_unity && (imat == InputMatrix::Mono) && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
+        const bool unity = !has_cfx && !has_chain_fx && !cx && hs_clean_a && tand_unity && afv_unity && (imat == InputMatrix::Mono) && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
 
         if (unity) {
             cap_track(ti, s);
@@ -2159,6 +2258,75 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         /* Pre-fader Broadcast DSP chain */
         bool sib_written = false;
         t.strip.process_pre(t.p, x, n, sib_buf_.data(), &sib_written);
+        if (has_cfx) {
+            float *in_l = cfx_in_l_.data();
+            float *in_r = cfx_in_r_.data();
+            float *out_l = cfx_out_l_.data();
+            float *out_r = cfx_out_r_.data();
+            std::memcpy(in_l, x, static_cast<size_t>(n) * sizeof(float));
+            std::memcpy(in_r, x, static_cast<size_t>(n) * sizeof(float));
+            for (const auto &slot : cfx_snap->slots) {
+                if (!slot || !slot->inst) continue;
+                float ipk = 0.0f;
+                for (uint32_t i = 0u; i < n; ++i) {
+                    const float a = std::max(std::fabs(in_l[i]), std::fabs(in_r[i]));
+                    if (a > ipk) ipk = a;
+                }
+                slot->in_peak_l.store(ipk, std::memory_order_relaxed);
+                slot->in_peak_r.store(ipk, std::memory_order_relaxed);
+
+                CfxMidiEvent evs[TrackCfxSlotRt::kMidiCap]{};
+                const uint32_t n_ev = slot->pop_midi_rt(evs, TrackCfxSlotRt::kMidiCap);
+
+                if (slot->bypassed.load(std::memory_order_acquire)) {
+                    slot->out_peak_l.store(ipk, std::memory_order_relaxed);
+                    slot->out_peak_r.store(ipk, std::memory_order_relaxed);
+                    slot->gr_db.store(0.0f, std::memory_order_relaxed);
+                    slot->cpu_ns.store(0u, std::memory_order_relaxed);
+                    continue;
+                }
+
+                const float *in_ptrs[2] = { in_l, in_r };
+                float *out_ptrs[2] = { out_l, out_r };
+                slot->inst->process_rt(in_ptrs, out_ptrs, 2u, n, ti, nullptr,
+                                       &cfx_host_.cross_track_bus(), nullptr, nullptr,
+                                       n_ev > 0u ? evs : nullptr, n_ev);
+
+                float opk_l = 0.0f, opk_r = 0.0f;
+                for (uint32_t i = 0u; i < n; ++i) {
+                    float yl = out_l[i], yr = out_r[i];
+                    if (!std::isfinite(yl)) yl = 0.0f;
+                    if (!std::isfinite(yr)) yr = 0.0f;
+                    out_l[i] = yl; out_r[i] = yr;
+                    const float al = std::fabs(yl), ar = std::fabs(yr);
+                    if (al > opk_l) opk_l = al;
+                    if (ar > opk_r) opk_r = ar;
+                }
+                slot->out_peak_l.store(opk_l, std::memory_order_relaxed);
+                slot->out_peak_r.store(opk_r, std::memory_order_relaxed);
+                const float gr = (ipk > 1e-5f && opk_l < ipk) ? (20.0f * std::log10(std::max(1e-5f, opk_l) / ipk)) : 0.0f;
+                slot->gr_db.store(std::clamp(gr, -36.0f, 0.0f), std::memory_order_relaxed);
+                slot->cpu_ns.store(slot->inst->last_process_ns(), std::memory_order_relaxed);
+
+                /* Lightweight 16-bin spectral energy proxy (0 heap alloc, O(n)) */
+                const uint32_t step = std::max<uint32_t>(1u, n / 16u);
+                for (uint32_t b = 0u; b < 16u; ++b) {
+                    const uint32_t s0 = b * step;
+                    float e_bin = 0.0f;
+                    for (uint32_t k = 0u; k < step && (s0 + k) < n; ++k) {
+                        const float v = out_l[s0 + k];
+                        e_bin += v * v;
+                    }
+                    const float rms = std::sqrt(e_bin / static_cast<float>(step));
+                    slot->rta_bins[b].store(std::clamp(rms * 2.5f, 0.0f, 1.0f), std::memory_order_relaxed);
+                }
+
+                std::memcpy(in_l, out_l, static_cast<size_t>(n) * sizeof(float));
+                std::memcpy(in_r, out_r, static_cast<size_t>(n) * sizeof(float));
+            }
+            for (uint32_t i = 0u; i < n; ++i) x[i] = 0.5f * (in_l[i] + in_r[i]);
+            cfx_host_.publish_track_spectrum_rt(ti, x, n, rt_rate_);
+        }
         if (has_chain_fx) {
             float *r_tmp = pre_.data();
             std::memcpy(r_tmp, x, static_cast<size_t>(n) * sizeof(float));

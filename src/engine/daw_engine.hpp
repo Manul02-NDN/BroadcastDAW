@@ -650,6 +650,65 @@ private:
     /* v5.1.0 ChronoFX v1.1 (.cfx) Host Sandbox & Zero-Copy Cross-Track Bus */
     cfx::CfxHost                   cfx_host_;
 
+public:
+    /* Lock-free per-track live .cfx insert slot (SPSC MIDI ring + atomic 60 FPS telemetry) */
+    struct TrackCfxSlotRt {
+        std::string name;
+        std::shared_ptr<cfx::CfxLoadedPlugin> loaded;
+        std::shared_ptr<cfx::CfxShellInstance> inst;
+        std::atomic<bool>     bypassed{false};
+        std::atomic<float>    in_peak_l{0.0f};
+        std::atomic<float>    in_peak_r{0.0f};
+        std::atomic<float>    out_peak_l{0.0f};
+        std::atomic<float>    out_peak_r{0.0f};
+        std::atomic<float>    gr_db{0.0f};
+        std::atomic<uint64_t> cpu_ns{0u};
+        std::array<std::atomic<float>, 16> rta_bins{};
+
+        /* Lock-free 32-entry SPSC MIDI queue (UI thread pushes -> RT audio thread drains) */
+        static constexpr uint32_t kMidiCap = 32u;
+        CfxMidiEvent          midi_ring[kMidiCap]{};
+        std::atomic<uint32_t> midi_w{0u};
+        std::atomic<uint32_t> midi_r{0u};
+
+        bool push_midi_ui(const CfxMidiEvent &ev) noexcept {
+            const uint32_t w = midi_w.load(std::memory_order_relaxed);
+            const uint32_t next = (w + 1u) % kMidiCap;
+            if (next == midi_r.load(std::memory_order_acquire)) return false;
+            midi_ring[w] = ev;
+            midi_w.store(next, std::memory_order_release);
+            return true;
+        }
+        uint32_t pop_midi_rt(CfxMidiEvent *dst, uint32_t cap) noexcept {
+            uint32_t n = 0u;
+            uint32_t r = midi_r.load(std::memory_order_relaxed);
+            const uint32_t w = midi_w.load(std::memory_order_acquire);
+            while (r != w && n < cap) {
+                dst[n++] = midi_ring[r];
+                r = (r + 1u) % kMidiCap;
+            }
+            if (n > 0u) midi_r.store(r, std::memory_order_release);
+            return n;
+        }
+    };
+
+    struct TrackCfxChainSnapshot {
+        std::vector<std::shared_ptr<TrackCfxSlotRt>> slots;
+    };
+
+private:
+    struct RetiredCfxSnapshot {
+        uint64_t retire_epoch = 0u;
+        std::unique_ptr<TrackCfxChainSnapshot> snap;
+    };
+    std::atomic<uint64_t> rt_epoch_{0u};
+    std::array<std::vector<std::shared_ptr<TrackCfxSlotRt>>, kMaxTracks> track_cfx_ui_{};
+    std::array<std::unique_ptr<TrackCfxChainSnapshot>, kMaxTracks> track_cfx_owner_{};
+    std::array<std::atomic<const TrackCfxChainSnapshot *>, kMaxTracks> track_cfx_rt_{};
+    std::vector<RetiredCfxSnapshot> retired_cfx_snaps_;
+    std::vector<float> cfx_in_l_, cfx_in_r_, cfx_out_l_, cfx_out_r_;
+    void publish_track_cfx_rcu(uint32_t track);
+
     /* v6.4.0 Integrated Sovereign ChronoIEM v2.3.0 (CMON2 < 5 ms Wi-Fi Stage IEM) */
     chrono::iem::ChronoIemServer   iem_srv_{48000u, 24u};
 
@@ -698,6 +757,13 @@ public:
     const control::SurfaceHub      &surface_hub() const noexcept { return surface_hub_; }
     cfx::CfxHost                   &cfx_host() noexcept { return cfx_host_; }
     const cfx::CfxHost             &cfx_host() const noexcept { return cfx_host_; }
+    std::shared_ptr<TrackCfxSlotRt> add_track_cfx(uint32_t track, const std::string &plugin_name, std::string &err);
+    bool                            remove_track_cfx(uint32_t track, size_t slot_idx);
+    void                            clear_track_cfx(uint32_t track);
+    void                            set_track_cfx_bypass(uint32_t track, size_t slot_idx, bool bypassed);
+    std::shared_ptr<TrackCfxSlotRt> get_track_cfx(uint32_t track, size_t slot_idx) const;
+    size_t                          track_cfx_count(uint32_t track) const;
+    void                            reclaim_retired_cfx_chains();
     chrono::iem::ChronoIemServer   &iem_server() noexcept { return iem_srv_; }
     const chrono::iem::ChronoIemServer &iem_server() const noexcept { return iem_srv_; }
     show::ShowContext               show_context() noexcept {

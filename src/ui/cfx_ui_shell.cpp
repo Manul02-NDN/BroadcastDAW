@@ -3,6 +3,7 @@
  * Copyright (c) 2026 BroadcastDAW / ChronoOS Contributors. Licensed under the MIT License.
  */
 #include "ui/cfx_ui_shell.hpp"
+#include "cfx/cfx_param_catalog.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -190,41 +191,37 @@ void CfxStudioWindow::open_plugin(const std::string &name, daw::cfx::CfxShellIns
     mod_sources[2] = { "mod.lfo1", "LFO 1", 2, 0, 1.5f, true,  0.50f, {}, {} };
     mod_sources[3] = { "mod.lfo2", "LFO 2", 3, 1, 0.5f, true,  0.30f, {}, {} };
 
-    /* Build tactile rotary knobs tailored to plugin class */
+    /* Build tactile rotary knobs directly from canonical 50-plugin DSP catalog */
     knobs.clear();
     const auto &th = cfx_theme(dark_theme);
-    auto add_k = [&](const char *id, const char *en, const char *ua, uint32_t pidx,
-                     float mn, float mx, float df, CfxUnit u, Color acc) {
+    const Color kKnobAccents[6] = { th.blue, th.green, th.cyan, th.amber, th.purple, th.red };
+    if (const auto *ci = daw::cfx::cfx_catalog_info(name)) {
+        const size_t max_k = std::min<size_t>(ci->params.size(), 6u);
+        for (size_t i = 0u; i < max_k; ++i) {
+            const auto &ps = ci->params[i];
+            CfxRotaryKnob k{};
+            k.id = ps.id;
+            k.label_en = ps.label_en;
+            k.label_ua = ps.label_ua;
+            k.param_idx = ps.param_idx;
+            k.min_v = ps.min_v;
+            k.max_v = ps.max_v;
+            k.def_v = ps.def_v;
+            k.value = ps.def_v;
+            k.unit = static_cast<CfxUnit>(ps.unit);
+            k.accent = kKnobAccents[i % 6u];
+            if (instance != nullptr && k.param_idx < instance->num_params()) {
+                k.value = std::clamp(instance->get_param(k.param_idx), k.min_v, k.max_v);
+            }
+            knobs.push_back(k);
+        }
+    }
+    if (knobs.empty()) {
         CfxRotaryKnob k{};
-        k.id = id; k.label_en = en; k.label_ua = ua; k.param_idx = pidx;
-        k.min_v = mn; k.max_v = mx; k.def_v = df; k.value = df;
-        k.unit = u; k.accent = acc;
+        k.id = "k.p0"; k.label_en = "Amount"; k.label_ua = "Рівень"; k.param_idx = 0u;
+        k.min_v = 0.0f; k.max_v = 1.0f; k.def_v = 0.5f; k.value = 0.5f;
+        k.unit = CfxUnit::Pct; k.accent = th.blue;
         knobs.push_back(k);
-    };
-
-    if (canvas_class == CfxCanvasClass::ChronoQ24 || canvas_class == CfxCanvasClass::FeedbackShield ||
-        canvas_class == CfxCanvasClass::PassiveTubeEQ || canvas_class == CfxCanvasClass::SculptorTonal) {
-        add_k("k.freq",  "Freq",      "Частота", 0u, 20.0f, 20000.0f, 2500.0f, CfxUnit::Hz, th.blue);
-        add_k("k.gain",  "Gain",      "Підсил.", 1u, -18.0f, 18.0f,   0.0f,    CfxUnit::dB, th.green);
-        add_k("k.q",     "Q / Slope", "Доброт.", 2u, 0.1f,  24.0f,    1.2f,    CfxUnit::Plain, th.cyan);
-        add_k("k.dyn",   "Dyn Range", "Дин.діап",3u, -18.0f, 18.0f,   0.0f,    CfxUnit::dB, th.amber);
-        add_k("k.drive", "ADAA Warm", "Насич.",  4u, 0.0f,  1.0f,     0.15f,   CfxUnit::Pct, th.purple);
-        add_k("k.mix",   "Mix",       "Мікс",    5u, 0.0f,  1.0f,     1.0f,    CfxUnit::Pct, th.blue);
-    } else if (canvas_class == CfxCanvasClass::ConsoleStrip || canvas_class == CfxCanvasClass::TapeMasterStuder ||
-               canvas_class == CfxCanvasClass::Decapitate5 || canvas_class == CfxCanvasClass::SubHarmonicBass) {
-        add_k("k.pre",   "Drive",     "Драйв",   0u, -6.0f, 24.0f,    6.0f,    CfxUnit::dB, th.amber);
-        add_k("k.imp",   "Impedance", "Імпед.",  1u, 300.0f,1200.0f,  1200.0f, CfxUnit::Ohm, th.blue);
-        add_k("k.tone",  "Tone/Bias", "Тон/Зм.", 2u, -1.0f, 1.0f,     0.0f,    CfxUnit::Plain, th.cyan);
-        add_k("k.thump", "Thump/Sub", "Саб/НЧ",  3u, 20.0f, 200.0f,   60.0f,   CfxUnit::Hz, th.green);
-        add_k("k.out",   "Output",    "Вихід",   4u, -18.0f, 12.0f,   0.0f,    CfxUnit::dB, th.blue);
-        add_k("k.mix",   "Mix",       "Мікс",    5u, 0.0f,  1.0f,     1.0f,    CfxUnit::Pct, th.purple);
-    } else {
-        add_k("k.thr",   "Threshold", "Поріг",   0u, -60.0f, 0.0f,   -18.0f,   CfxUnit::dB, th.blue);
-        add_k("k.rat",   "Ratio",     "Співв.",  1u, 1.0f,  20.0f,    4.0f,    CfxUnit::Ratio, th.amber);
-        add_k("k.att",   "Attack",    "Атака",   2u, 0.1f,  100.0f,   8.0f,    CfxUnit::Ms, th.cyan);
-        add_k("k.rel",   "Release",   "Реліз",   3u, 5.0f,  1000.0f,  120.0f,  CfxUnit::Ms, th.green);
-        add_k("k.ceil",  "Ceiling",   "Стеля",   4u, -12.0f, 0.0f,   -1.0f,    CfxUnit::dB, th.red);
-        add_k("k.mix",   "Mix",       "Мікс",    5u, 0.0f,  1.0f,     1.0f,    CfxUnit::Pct, th.purple);
     }
 
     /* Seed Wave UI-2 & Wave UI-3 interactive arrays */
@@ -245,11 +242,11 @@ void CfxStudioWindow::open_plugin(const std::string &name, daw::cfx::CfxShellIns
             instance->set_param(2u, drum_bus_mix[2]); /* room */
             instance->set_param(3u, drum_bus_mix[3]); /* punch */
         } else if (canvas_class == CfxCanvasClass::SamplerSfzEditor) {
-            instance->set_param(0u, 0.85f); /* cutoff */
-            instance->set_param(1u, 0.15f); /* res */
-            instance->set_param(2u, 0.01f); /* atk */
-            instance->set_param(3u, 0.35f); /* rel */
-            instance->set_param(4u, 1.00f); /* gain */
+            instance->set_param(0u, 12000.0f); /* cutoff_hz */
+            instance->set_param(1u, 0.20f);    /* res */
+            instance->set_param(2u, 0.008f);   /* att_s */
+            instance->set_param(3u, 0.15f);    /* rel_s */
+            instance->set_param(4u, 2.0f);     /* pb_range */
         } else if (canvas_class == CfxCanvasClass::KeysGrandEpB3) {
             instance->set_param(0u, static_cast<float>(keys_engine));
             instance->set_param(1u, 0.65f);
@@ -279,24 +276,82 @@ void CfxStudioWindow::open_plugin(const std::string &name, daw::cfx::CfxShellIns
     for (const auto &k : knobs) cur.push_back(k.value);
     for (auto &s : ab_snapshots) s = cur;
 
-    /* Seed realistic telemetry so initial frame is alive */
-    for (int i = 0; i < 64; ++i) {
-        const float u = static_cast<float>(i) / 63.0f;
-        telem.rta_pre[i]   = 0.25f + 0.55f * std::exp(-std::pow((u - 0.62f) * 7.0f, 2.0f));
-        telem.rta_post[i]  = 0.22f + 0.35f * std::exp(-std::pow((u - 0.62f) * 7.0f, 2.0f));
-        telem.mask_heat[i] = 0.70f * std::exp(-std::pow((u - 0.45f) * 9.0f, 2.0f));
-    }
-    for (int i = 0; i < 96; ++i) {
-        telem.wave_history[i] = 0.35f + 0.30f * std::sin(static_cast<float>(i) * 0.22f);
-        telem.gr_history[i]   = 0.15f + 0.20f * std::max(0.0f, std::sin(static_cast<float>(i) * 0.18f));
-    }
-    for (int i = 0; i < 16; ++i) telem.dugan_gains_db[i] = -3.0f - static_cast<float>(i % 4) * 2.5f;
-    telem.in_rms[0] = telem.in_rms[1] = 0.55f;
-    telem.out_rms[0] = telem.out_rms[1] = 0.52f;
-    telem.in_peak[0] = telem.in_peak[1] = 0.72f;
-    telem.out_peak[0] = telem.out_peak[1] = 0.68f;
+    /* Seed honest silence telemetry until live RT audio arrives */
+    telem = CfxUiTelemetry{};
+    telem.cpu_us = 0.0f;
+    telem.watchdog_ok = true;
+    close_requested = false;
+    dragging_window = false;
 
     layout(bounds.w, bounds.h);
+}
+
+void CfxStudioWindow::sync_eq_node_to_instance(int band) noexcept {
+    if (instance == nullptr || canvas_class != CfxCanvasClass::ChronoQ24) return;
+    if (band < 0 || band >= 24) return;
+    const uint32_t base = 8u + static_cast<uint32_t>(band) * 9u;
+    if (base + 7u >= instance->num_params()) return;
+    const auto &nd = eq_nodes[static_cast<size_t>(band)];
+    instance->set_param_rt(base + 0u, nd.enabled ? 1.0f : 0.0f);
+    instance->set_param_rt(base + 1u, static_cast<float>(nd.type));
+    instance->set_param_rt(base + 2u, nd.freq_hz);
+    instance->set_param_rt(base + 3u, nd.gain_db);
+    instance->set_param_rt(base + 4u, nd.q);
+    instance->set_param_rt(base + 5u, static_cast<float>(nd.slope));
+    instance->set_param_rt(base + 6u, static_cast<float>(nd.dyn));
+    instance->set_param_rt(base + 7u, static_cast<float>(nd.ch_mode));
+}
+
+void CfxStudioWindow::apply_preset_index(int idx) {
+    if (presets.empty()) return;
+    preset_idx = ((idx % static_cast<int>(presets.size())) + static_cast<int>(presets.size())) % static_cast<int>(presets.size());
+    push_undo();
+    static const float kOffsets[5] = { 0.0f, 0.22f, -0.18f, 0.35f, -0.30f };
+    const float off = kOffsets[static_cast<size_t>(preset_idx) % 5u];
+    for (size_t i = 0u; i < knobs.size(); ++i) {
+        auto &k = knobs[i];
+        const float span = k.max_v - k.min_v;
+        const float sign = ((i & 1u) == 0u) ? 1.0f : -0.75f;
+        k.value = (preset_idx == 0) ? k.def_v : std::clamp(k.def_v + off * sign * span * 0.5f, k.min_v, k.max_v);
+        if (instance != nullptr && k.param_idx < instance->num_params()) {
+            instance->set_param(k.param_idx, k.value);
+        }
+    }
+    if (canvas_class == CfxCanvasClass::ChronoQ24 && preset_idx > 0) {
+        eq_nodes[2].enabled = true;
+        eq_nodes[2].gain_db = std::clamp(off * 12.0f, -12.0f, 12.0f);
+        sync_eq_node_to_instance(2);
+    }
+}
+
+void CfxStudioWindow::sync_telemetry_from_rt(float in_l, float in_r, float out_l, float out_r,
+                                             float gr_db, uint64_t cpu_ns, const float *rta16) noexcept {
+    telem.in_peak[0]  = std::clamp(in_l,  0.0f, 1.0f);
+    telem.in_peak[1]  = std::clamp(in_r,  0.0f, 1.0f);
+    telem.in_rms[0]   = telem.in_rms[0]  * 0.72f + telem.in_peak[0]  * 0.28f;
+    telem.in_rms[1]   = telem.in_rms[1]  * 0.72f + telem.in_peak[1]  * 0.28f;
+    telem.out_peak[0] = std::clamp(out_l, 0.0f, 1.0f);
+    telem.out_peak[1] = std::clamp(out_r, 0.0f, 1.0f);
+    telem.out_rms[0]  = telem.out_rms[0] * 0.72f + telem.out_peak[0] * 0.28f;
+    telem.out_rms[1]  = telem.out_rms[1] * 0.72f + telem.out_peak[1] * 0.28f;
+    telem.cpu_us      = static_cast<float>(cpu_ns) * 0.001f;
+    if (instance != nullptr) telem.watchdog_ok = !instance->fault_bypass_latched();
+
+    const float wv = std::clamp(std::max(out_l, out_r), 0.0f, 1.0f);
+    const float gr_n = std::clamp(-gr_db / 24.0f, 0.0f, 1.0f);
+    for (int i = 0; i < 95; ++i) {
+        telem.wave_history[i] = telem.wave_history[i + 1];
+        telem.gr_history[i]   = telem.gr_history[i + 1];
+    }
+    telem.wave_history[95] = wv;
+    telem.gr_history[95]   = gr_n;
+    if (rta16 != nullptr) {
+        for (int b = 0; b < 64; ++b) {
+            const float v = std::clamp(rta16[b / 4], 0.0f, 1.0f);
+            telem.rta_pre[b]  = telem.rta_pre[b]  * 0.65f + std::clamp(in_l * 1.4f, 0.0f, 1.0f) * 0.35f;
+            telem.rta_post[b] = telem.rta_post[b] * 0.65f + v * 0.35f;
+        }
+    }
 }
 
 void CfxStudioWindow::layout(float w, float h) {
@@ -327,14 +382,18 @@ void CfxStudioWindow::layout(float w, float h) {
     };
 
     push_r1("cfx.hdr.bypass", bypassed ? (lang_ua ? "Вимк" : "Byp") : (lang_ua ? "Актив" : "On"), 46.0f, Kind::Toggle,
-            [this] { bypassed = !bypassed; layout(bounds.w, bounds.h); }, [this] { return !bypassed; }, th.green);
+            [this] {
+                bypassed = !bypassed;
+                if (on_bypass_changed) on_bypass_changed(bypassed);
+                layout(bounds.w, bounds.h);
+            }, [this] { return !bypassed; }, th.green);
     push_r1("cfx.hdr.prev", "<", 22.0f, Kind::Button,
-            [this] { if (!presets.empty()) { preset_idx = (preset_idx + static_cast<int>(presets.size()) - 1) % static_cast<int>(presets.size()); } layout(bounds.w, bounds.h); });
+            [this] { apply_preset_index(preset_idx - 1); layout(bounds.w, bounds.h); });
     const std::string pname = presets.empty() ? "Init" : presets[static_cast<size_t>(preset_idx) % presets.size()];
-    push_r1("cfx.hdr.preset", pname, 96.0f, Kind::Field,
-            [this] { if (!presets.empty()) { preset_idx = (preset_idx + 1) % static_cast<int>(presets.size()); } layout(bounds.w, bounds.h); });
+    push_r1("cfx.hdr.preset", pname, 72.0f, Kind::Field,
+            [this] { apply_preset_index(preset_idx + 1); layout(bounds.w, bounds.h); });
     push_r1("cfx.hdr.next", ">", 22.0f, Kind::Button,
-            [this] { if (!presets.empty()) { preset_idx = (preset_idx + 1) % static_cast<int>(presets.size()); } layout(bounds.w, bounds.h); });
+            [this] { apply_preset_index(preset_idx + 1); layout(bounds.w, bounds.h); });
 
     /* A | B | C | D + Morph */
     static const char *const kAb[4] = { "A", "B", "C", "D" };
@@ -358,16 +417,21 @@ void CfxStudioWindow::layout(float w, float h) {
     push_r1("cfx.hdr.full", fullscreen ? "1:1" : "Full", 38.0f, Kind::Toggle,
             [this] { fullscreen = !fullscreen; layout(bounds.w, bounds.h); }, [this] { return fullscreen; }, th.purple);
 
-    /* Phase A: 3-Way DSP Placement Selector (Local PC / Stage Server 0-smp / Split-Tandem) */
+    /* Phase A: 3-Way DSP Placement Selector (Local PC / Stage Server 0-smp / Split-Tandem) + [×] Close */
     const char *pl_lbl = (placement_mode == CFX_PLACE_LOCAL_PC) ? "Local PC"
                        : ((placement_mode == CFX_PLACE_STAGE_SERVER_0SMP) ? "Stage 0" : "Split-HQ");
-    const float pl_w = std::min(88.0f, std::max(58.0f, bounds.x + bounds.w - pad - x));
+    const float close_w = 22.0f;
+    const float avail_pl = bounds.x + bounds.w - pad - close_w - gap - x;
+    const float pl_w = std::min(82.0f, std::max(38.0f, avail_pl));
     push_r1("cfx.hdr.placement", pl_lbl, pl_w, Kind::Segment,
             [this] {
                 set_placement_mode(static_cast<CfxDspPlacement>((placement_mode + 1) % 3));
                 layout(bounds.w, bounds.h);
             }, [this] { return placement_mode != CFX_PLACE_LOCAL_PC; },
             placement_mode == CFX_PLACE_SPLIT_TANDEM ? th.purple : th.cyan);
+    add_btn("cfx.hdr.close", "×", Kind::Danger,
+            { bounds.x + bounds.w - pad - close_w, y1, close_w, h1 },
+            [this] { close_requested = true; }, nullptr, th.red);
 
     /* ===================== Row 2 Studio Strip (y = 38..60) ===================== */
     x = bounds.x + pad;
@@ -680,6 +744,7 @@ void CfxStudioWindow::update_telemetry(float dt_sec, const CfxCrossTrackBus *bus
 }
 
 void CfxStudioWindow::draw(Canvas &c) {
+    c.push_clip(bounds);
     const auto &th = cfx_theme(dark_theme);
 
     /* Window frame */
@@ -1245,19 +1310,24 @@ void CfxStudioWindow::draw(Canvas &c) {
     if (mod_drawer_open && mod_drawer_rect.h > 0.0f) {
         draw_cfx_mod_drawer(c, th, mod_drawer_rect, mod_sources, mod_links, knobs, dragging_mod_src, drag_last_x, drag_last_y);
     }
+    c.pop_clip();
 }
 
 bool CfxStudioWindow::pointer_down(float x, float y, int click_count, bool shift) {
     (void)shift;
     drag_last_x = x; drag_last_y = y;
 
-    /* 1. Header Controls */
+    /* 1. Header Controls + Title-Bar Window Drag */
     for (const auto &ctrl : controls) {
         if (ctrl.rect.contains(x, y)) {
             if (ctrl.id == "cfx.hdr.morph") dragging_morph = true;
             if (ctrl.action) ctrl.action();
             return true;
         }
+    }
+    if (y >= bounds.y && y <= bounds.y + 36.0f && bounds.contains(x, y)) {
+        dragging_window = true;
+        return true;
     }
 
     /* 2. Modulation Drawer ⊕ Drag Handles */
@@ -1617,10 +1687,17 @@ bool CfxStudioWindow::pointer_down(float x, float y, int click_count, bool shift
 }
 
 void CfxStudioWindow::pointer_move(float x, float y, bool dragging, bool shift) {
+    const float dx = x - drag_last_x;
     const float dy = drag_last_y - y;
     drag_last_x = x; drag_last_y = y;
     if (!dragging) return;
 
+    if (dragging_window) {
+        bounds.x = std::max(0.0f, bounds.x + dx);
+        bounds.y = std::max(0.0f, bounds.y - dy);
+        layout(bounds.w, bounds.h);
+        return;
+    }
     if (dragging_knob >= 0 && dragging_knob < static_cast<int>(knobs.size())) {
         auto &k = knobs[static_cast<size_t>(dragging_knob)];
         const float sens = shift ? 0.0005f : 0.005f; /* Shift = 10x fine */
@@ -1629,15 +1706,20 @@ void CfxStudioWindow::pointer_move(float x, float y, bool dragging, bool shift) 
     } else if (dragging_eq_node >= 0 && dragging_eq_node < 24) {
         eq_nodes[dragging_eq_node].freq_hz = x_to_freq(x, canvas_rect);
         eq_nodes[dragging_eq_node].gain_db = y_to_db(y, canvas_rect);
-        if (!knobs.empty()) knobs[0].value = eq_nodes[dragging_eq_node].freq_hz;
-        if (knobs.size() > 1u) knobs[1].value = eq_nodes[dragging_eq_node].gain_db;
+        sync_eq_node_to_instance(dragging_eq_node);
     } else if (dragging_knee) {
         const float u = std::clamp((x - canvas_rect.x) / std::max(1.0f, canvas_rect.w * 0.34f), 0.0f, 1.0f);
         comp_thresh_db = std::clamp(-60.0f + u * 60.0f, -60.0f, 0.0f);
-        if (!knobs.empty()) knobs[0].value = comp_thresh_db;
+        if (!knobs.empty()) {
+            knobs[0].value = std::clamp(knobs[0].min_v + u * (knobs[0].max_v - knobs[0].min_v), knobs[0].min_v, knobs[0].max_v);
+            if (instance) instance->set_param(knobs[0].param_idx, knobs[0].value);
+        }
     } else if (dragging_ceiling) {
-        limiter_ceil_db = std::clamp(y_to_db(y, canvas_rect, -24.0f, 0.0f), -12.0f, 0.0f);
-        if (knobs.size() > 4u) knobs[4].value = limiter_ceil_db;
+        limiter_ceil_db = std::clamp(y_to_db(y, canvas_rect, -24.0f, 0.0f), -12.0f, -0.1f);
+        if (knobs.size() > 1u) {
+            knobs[1].value = std::clamp(limiter_ceil_db, knobs[1].min_v, knobs[1].max_v);
+            if (instance) instance->set_param(knobs[1].param_idx, knobs[1].value);
+        }
     } else if (dragging_morph) {
         const float t = std::clamp((x - morph_rect.x) / std::max(1.0f, morph_rect.w), 0.0f, 1.0f);
         apply_morph(t);
@@ -1740,13 +1822,14 @@ void CfxStudioWindow::pointer_up(float x, float y) {
     dragging_knee    = false;
     dragging_ceiling = false;
     dragging_morph   = false;
+    dragging_window  = false;
     dragging_w2_mode = 0;
 }
 
 void CfxStudioWindow::scroll(float x, float y, float dy, bool shift) {
     if (canvas_class == CfxCanvasClass::ChronoQ24 && canvas_rect.contains(x, y)) {
         eq_nodes[selected_band].q = std::clamp(eq_nodes[selected_band].q * (dy > 0.0f ? 1.15f : 0.87f), 0.1f, 24.0f);
-        if (knobs.size() > 2u) knobs[2].value = eq_nodes[selected_band].q;
+        sync_eq_node_to_instance(selected_band);
         return;
     }
     if (canvas_class == CfxCanvasClass::SpatialDomeAmbiX && canvas_rect.contains(x, y)) {
@@ -1764,23 +1847,23 @@ void CfxStudioWindow::scroll(float x, float y, float dy, bool shift) {
 }
 
 void CfxStudioWindow::emit_midi_note(uint8_t note, uint8_t vel7, bool note_on) noexcept {
-    if (pending_midi_count >= 16u) return;
     CfxMidiEvent ev{};
     ev.sample_offset = 0u;
     ev.status        = note_on ? 0x90u : 0x80u;
     ev.data1         = note & 0x7Fu;
     ev.data2         = vel7 & 0x7Fu;
-    pending_midi[pending_midi_count++] = ev;
+    if (on_midi_event) on_midi_event(ev);
+    if (pending_midi_count < 16u) pending_midi[pending_midi_count++] = ev;
 }
 
 void CfxStudioWindow::emit_midi_cc(uint8_t cc, uint8_t val7) noexcept {
-    if (pending_midi_count >= 16u) return;
     CfxMidiEvent ev{};
     ev.sample_offset = 0u;
     ev.status        = 0xB0u;
     ev.data1         = cc & 0x7Fu;
     ev.data2         = val7 & 0x7Fu;
-    pending_midi[pending_midi_count++] = ev;
+    if (on_midi_event) on_midi_event(ev);
+    if (pending_midi_count < 16u) pending_midi[pending_midi_count++] = ev;
 }
 
 uint32_t CfxStudioWindow::consume_pending_midi(CfxMidiEvent *dst, uint32_t cap) noexcept {

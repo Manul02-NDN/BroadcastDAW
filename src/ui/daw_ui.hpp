@@ -173,10 +173,8 @@ enum class SendTargetKind : uint8_t {
 
 struct TrackFxSlot {
     std::string name;
-    bool is_cfx = true;
-    dsp::ChainFxType chain_type = dsp::ChainFxType::TiltToneEQ;
-    int32_t chain_rack_idx = -1; /* index in e_.chain_fx(track) */
     bool bypassed = false;
+    std::shared_ptr<Engine::TrackCfxSlotRt> rt_slot;
 };
 
 struct TrackSendSlot {
@@ -202,6 +200,7 @@ public:
     ~DawUi();
 
     void open_cfx_window(const std::string &plugin_name, daw::cfx::CfxShellInstance *inst = nullptr);
+    void open_track_cfx_window(uint32_t track_idx, size_t slot_idx);
     void close_all_cfx_windows();
     size_t open_cfx_window_count() const { return cfx_windows_.size(); }
     CfxStudioWindow *active_cfx_window();
@@ -212,10 +211,10 @@ public:
 
     /* Input events (physical DIP coordinates; DawUi converts by ui_scale_ internally) */
     bool click(float x, float y);
-    bool pointer_down(float x, float y, int click_count = 1);
-    void pointer_move(float x, float y, bool dragging);
+    bool pointer_down(float x, float y, int click_count = 1, bool shift = false);
+    void pointer_move(float x, float y, bool dragging, bool shift = false);
     void pointer_up(float x, float y);
-    void scroll(float x, float y, float dx, float dy);
+    void scroll(float x, float y, float dx, float dy, bool shift = false);
     void key_text(const std::string &utf8);
     void key_backspace();
     void key_enter();
@@ -294,9 +293,9 @@ public:
     const std::vector<TrackFxSlot> &track_fx_slots(uint32_t idx) const { return track_fx_[idx % kMaxTracks]; }
     const std::vector<TrackSendSlot> &track_send_slots(uint32_t idx) const { return track_sends_[idx % kMaxTracks]; }
     bool add_track_fx_cfx(uint32_t idx, const std::string &cfx_name);
-    bool add_track_fx_chain(uint32_t idx, dsp::ChainFxType fx_type);
     bool remove_track_fx(uint32_t idx, size_t slot_idx);
     bool toggle_track_fx_bypass(uint32_t idx, size_t slot_idx);
+    std::vector<std::string> filtered_cfx_menu_names() const;
     bool add_track_send(uint32_t idx, SendTargetKind kind, uint32_t bus_idx, float db = -6.0f, bool pre = false);
     bool remove_track_send(uint32_t idx, size_t slot_idx);
     void adjust_track_send_db(uint32_t idx, size_t slot_idx, float delta_db);
@@ -460,12 +459,11 @@ private:
     std::string rename_buf_;
     uint32_t fx_menu_track_ = 0u;
     size_t fx_menu_scroll_ = 0u;
-    bool fx_menu_tab_chain_ = false;
+    uint8_t fx_menu_cat_ = 0u; /* 0=All 50 .cfx, 1..6=category filter */
     uint32_t send_menu_track_ = 0u;
     size_t send_menu_scroll_ = 0u;
     uint32_t mod_menu_track_ = 0u;
     void sync_track_name_across_views(uint32_t idx);
-    void rebuild_track_chain_fx(uint32_t idx);
     void save_track_ui_state(const std::string &show_dir) const;
     void load_track_ui_state(const std::string &show_dir);
 

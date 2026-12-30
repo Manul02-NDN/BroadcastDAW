@@ -106,6 +106,11 @@ struct CfxStudioWindow {
     std::string plugin_name;
     CfxCanvasClass canvas_class = CfxCanvasClass::ChronoQ24;
     daw::cfx::CfxShellInstance *instance = nullptr; /* optional bound live RT instance */
+    uint32_t bound_track = 0u;
+    size_t   bound_slot  = 0u;
+    bool     close_requested = false;
+    std::function<void(const CfxMidiEvent &)> on_midi_event;
+    std::function<void(bool)>                 on_bypass_changed;
 
     /* Window geometry & appearance */
     Rect  bounds{ 0, 0, 960.0f, 620.0f };
@@ -297,6 +302,7 @@ struct CfxStudioWindow {
     bool        dragging_knee    = false;
     bool        dragging_ceiling = false;
     bool        dragging_morph   = false;
+    bool        dragging_window  = false;
     int         dragging_w2_mode = 0; /* 1..11 Wave2; 20..39 Wave3 */
     int         dragging_w2_idx  = 0;
     float       drag_last_x = 0.0f, drag_last_y = 0.0f;
@@ -307,6 +313,14 @@ struct CfxStudioWindow {
     void open_plugin(const std::string &name, daw::cfx::CfxShellInstance *inst = nullptr);
     void layout(float w, float h);
     void update_telemetry(float dt_sec, const CfxCrossTrackBus *bus = nullptr) noexcept;
+    void sync_telemetry_from_rt(float in_l, float in_r, float out_l, float out_r,
+                                float gr_db, uint64_t cpu_ns, const float *rta16) noexcept;
+    void apply_preset_index(int idx);
+    void sync_eq_node_to_instance(int band) noexcept;
+    bool is_dragging() const noexcept {
+        return dragging_knob >= 0 || dragging_eq_node >= 0 || dragging_mod_src >= 0 ||
+               dragging_knee || dragging_ceiling || dragging_morph || dragging_window || dragging_w2_mode != 0;
+    }
     void apply_remote_telemetry(const ::cfx::tandem::CfxtTelemetryPayload &tp) noexcept;
     void set_placement_mode(CfxDspPlacement m) noexcept;
     void draw(Canvas &c);
