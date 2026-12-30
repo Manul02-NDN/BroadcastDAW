@@ -204,6 +204,41 @@ bool ChronoFxRackEngine::open_audio_device(const std::string &device_name, uint3
     return true;
 }
 
+bool ChronoFxRackEngine::open_split_audio_devices(const daw::io::EndpointConfig &input_ep,
+                                                  const daw::io::EndpointConfig &output_ep,
+                                                  uint32_t sample_rate, uint32_t block,
+                                                  std::string &err, bool strict_asio) {
+    stop_audio_device();
+    daw::io::DeviceConfig cfg{};
+    cfg.input               = input_ep;
+    cfg.output              = output_ep;
+    cfg.use_split_endpoints = true;
+    cfg.sample_rate         = sample_rate > 0u ? sample_rate : sr_;
+    cfg.block               = block > 0u ? block : 256u;
+    cfg.strict_asio         = strict_asio;
+    auto cb = [this](const int32_t *const *in, uint32_t in_ch, int32_t *const *out, uint32_t out_ch, uint32_t n, int64_t) {
+        const uint32_t frames = (n <= kRackMaxBlock) ? n : kRackMaxBlock;
+        for (uint32_t i = 0u; i < frames; ++i) {
+            dev_in_l_[i] = (in && in_ch > 0u && in[0]) ? daw::s24_to_f(in[0][i]) : 0.0f;
+            dev_in_r_[i] = (in && in_ch > 1u && in[1]) ? daw::s24_to_f(in[1][i]) : dev_in_l_[i];
+        }
+        process_rt(dev_in_l_.data(), dev_in_r_.data(), dev_out_l_.data(), dev_out_r_.data(), frames);
+        const bool mute_lb = audio_dev_.is_loopback_same_as_output();
+        if (out && out_ch > 0u) {
+            for (uint32_t i = 0u; i < frames; ++i) {
+                if (out[0]) out[0][i] = mute_lb ? 0 : daw::f_to_s24(dev_out_l_[i]);
+                if (out_ch > 1u && out[1]) out[1][i] = mute_lb ? 0 : daw::f_to_s24(dev_out_r_[i]);
+            }
+        }
+    };
+    if (!audio_dev_.open(cfg, std::move(cb), err)) return false;
+    if (!audio_dev_.start(err)) {
+        audio_dev_.close();
+        return false;
+    }
+    return true;
+}
+
 void ChronoFxRackEngine::stop_audio_device() {
     audio_dev_.stop();
     audio_dev_.close();

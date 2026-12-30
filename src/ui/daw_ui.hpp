@@ -473,6 +473,10 @@ private:
     int node_mode_ = 0;
     uint32_t hud_disk_clicks_ = 0u;
     std::vector<io::DeviceInfo> devices_;
+    std::vector<io::DeviceInfo> input_devices_;
+    std::vector<io::DeviceInfo> output_devices_;
+    void refresh_audio_endpoints();
+    void apply_split_audio_endpoints();
     std::function<std::string(const char *)> pick_folder_;
     std::function<std::string(const char *, const char *, const char *, const char *)> open_file_picker_;
     std::function<std::string(const char *, const char *, const char *, const char *, const char *, const char *)> save_file_picker_;

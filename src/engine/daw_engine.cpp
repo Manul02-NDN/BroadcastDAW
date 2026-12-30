@@ -643,6 +643,11 @@ bool Engine::save_audio_device_pref(const SessionConfig &cfg, const std::string 
     if (!ofs.is_open()) return false;
     ofs << "CLOCK=" << static_cast<unsigned>(cfg.clock) << "\n";
     ofs << "DEVICE=" << cfg.device << "\n";
+    ofs << "SPLIT_IO=" << (cfg.use_split_io ? 1u : 0u) << "\n";
+    ofs << "INPUT_KIND=" << static_cast<unsigned>(cfg.input_ep.kind) << "\n";
+    ofs << "INPUT_ID=" << cfg.input_ep.id << "\n";
+    ofs << "OUTPUT_KIND=" << static_cast<unsigned>(cfg.output_ep.kind) << "\n";
+    ofs << "OUTPUT_ID=" << cfg.output_ep.id << "\n";
     ofs << "RATE=" << cfg.sample_rate << "\n";
     ofs << "BLOCK=" << cfg.block << "\n";
     ofs.flush();
@@ -663,6 +668,25 @@ bool Engine::load_audio_device_pref(SessionConfig &cfg, const std::string &path)
             got_any = true;
         } else if (line.rfind("DEVICE=", 0) == 0) {
             cfg.device = line.substr(7);
+            got_any = true;
+        } else if (line.rfind("SPLIT_IO=", 0) == 0) {
+            cfg.use_split_io = (std::strtoul(line.c_str() + 9, nullptr, 10) != 0u);
+            got_any = true;
+        } else if (line.rfind("INPUT_KIND=", 0) == 0) {
+            const unsigned k = static_cast<unsigned>(std::strtoul(line.c_str() + 11, nullptr, 10));
+            if (k <= static_cast<unsigned>(io::EndpointKind::CrossLink))
+                cfg.input_ep.kind = static_cast<io::EndpointKind>(k);
+            got_any = true;
+        } else if (line.rfind("INPUT_ID=", 0) == 0) {
+            cfg.input_ep.id = line.substr(9);
+            got_any = true;
+        } else if (line.rfind("OUTPUT_KIND=", 0) == 0) {
+            const unsigned k = static_cast<unsigned>(std::strtoul(line.c_str() + 12, nullptr, 10));
+            if (k <= static_cast<unsigned>(io::EndpointKind::CrossLink))
+                cfg.output_ep.kind = static_cast<io::EndpointKind>(k);
+            got_any = true;
+        } else if (line.rfind("OUTPUT_ID=", 0) == 0) {
+            cfg.output_ep.id = line.substr(10);
             got_any = true;
         } else if (line.rfind("RATE=", 0) == 0) {
             const uint32_t r = static_cast<uint32_t>(std::strtoul(line.c_str() + 5, nullptr, 10));
@@ -819,6 +843,9 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
     if (c.clock == ClockMode::Hybrid) {
         io::DeviceConfig d;
         d.name = c.device;
+        d.input = c.input_ep;
+        d.output = c.output_ep;
+        d.use_split_endpoints = c.use_split_io;
         d.sample_rate = c.sample_rate;
         d.block = c.block;
         std::string e;
@@ -829,7 +856,8 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
             stop();
             return false;
         }
-        loopback_anti_feedback_.store(dev_.is_loopback(), std::memory_order_release);
+        /* Smart Anti-Feedback: mute HW Out ONLY when WASAPI Loopback captures the SAME endpoint as Output! */
+        loopback_anti_feedback_.store(dev_.is_loopback_same_as_output(), std::memory_order_release);
     } else if (c.clock == ClockMode::PureEngine) {
         loopback_anti_feedback_.store(false, std::memory_order_release);
         clock_th_ = std::thread([this]() { clock_main(); });

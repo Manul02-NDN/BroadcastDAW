@@ -252,17 +252,54 @@ void DawUi::enable_audio_pref_persistence() {
     }
 }
 
+void DawUi::refresh_audio_endpoints() {
+    devices_        = io::AudioDevice::list_all_os_devices();
+    input_devices_  = io::AudioDevice::list_input_endpoints();
+    output_devices_ = io::AudioDevice::list_output_endpoints();
+}
+
+void DawUi::apply_split_audio_endpoints() {
+    session_.use_split_io = true;
+    const bool in_cl  = (session_.input_ep.kind == io::EndpointKind::CrossLink);
+    const bool out_cl = (session_.output_ep.kind == io::EndpointKind::CrossLink);
+    const bool in_dis = (session_.input_ep.kind == io::EndpointKind::Disabled);
+    const bool out_dis = (session_.output_ep.kind == io::EndpointKind::Disabled);
+    if ((in_cl || in_dis) && (out_cl || out_dis)) {
+        session_.clock = ClockMode::PureEngine;
+        session_.crosslink = (in_cl || out_cl);
+        session_.device.clear();
+    } else {
+        session_.clock = ClockMode::AudioDevice;
+        session_.crosslink = (in_cl || out_cl);
+        session_.device = (session_.output_ep.kind == io::EndpointKind::Asio)
+            ? ("ASIO:" + session_.output_ep.id)
+            : session_.output_ep.id;
+    }
+    if (persist_audio_pref_) {
+        (void)Engine::save_audio_device_pref(session_);
+    }
+    if (e_.config().clock != ClockMode::Manual) {
+        restart();
+    }
+    st_ = e_.status();
+    plan_ = e_.plan_copy();
+}
+
 bool DawUi::start_live_audio_on_launch() {
     if (e_.running()) return true;
+    refresh_audio_endpoints();
     SessionConfig saved{};
     const bool has_saved = persist_audio_pref_ && Engine::load_audio_device_pref(saved);
     if (!has_saved) {
         /* Default on first live launch: open real Windows default WASAPI Shared Duplex (never Demo mode!) */
-        session_.clock       = ClockMode::AudioDevice;
+        session_.clock        = ClockMode::AudioDevice;
+        session_.use_split_io = true;
+        session_.input_ep     = { io::EndpointKind::WasapiCapture, "" };
+        session_.output_ep    = { io::EndpointKind::WasapiRender, "" };
         session_.device.clear();
-        session_.sample_rate = 48000u;
-        session_.block       = 256u;
-        session_.crosslink   = false;
+        session_.sample_rate  = 48000u;
+        session_.block        = 256u;
+        session_.crosslink    = false;
         for (size_t i = 0; i < devices_.size(); ++i) {
             if (devices_[i].driver_type == "WASAPI") {
                 selected_audio_dev_idx_ = i;
@@ -846,30 +883,61 @@ void DawUi::build_topbar() {
         rx -= 5.0f;
     }
 
-    /* Clickable Live Audio Interface Selector Pill in Topbar (WASAPI / ASIO / CrossLink) */
-    const float aud_w = compact ? 148.0f : 226.0f;
+    /* Clickable Live Audio Interface Selector Pill in Topbar (Split Input / Output + ASIO / WASAPI / Loopback / CrossLink) */
+    auto utf8_trunc = [](const std::string &s, size_t max_cp) -> std::string {
+        size_t cp = 0u, i = 0u;
+        while (i < s.size() && cp < max_cp) {
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            i += (c < 0x80u) ? 1u : ((c & 0xE0u) == 0xC0u ? 2u : ((c & 0xF0u) == 0xE0u ? 3u : 4u));
+            ++cp;
+        }
+        return (i < s.size()) ? (s.substr(0u, i) + "…") : s;
+    };
+    auto short_ep = [&](const io::EndpointConfig &ep, bool is_in) -> std::string {
+        switch (ep.kind) {
+        case io::EndpointKind::Disabled: return "Вимк.";
+        case io::EndpointKind::CrossLink: return "CrossLink";
+        case io::EndpointKind::WasapiLoopback:
+            return ep.id.empty() ? "Loopback" : ("Loopback: " + utf8_trunc(ep.id, 10u));
+        case io::EndpointKind::Asio:
+            return "ASIO " + utf8_trunc(ep.id.empty() ? "Driver" : ep.id, 10u);
+        case io::EndpointKind::WasapiCapture:
+        case io::EndpointKind::WasapiRender: {
+            std::string n = ep.id;
+            if (n.empty()) n = is_in ? e_.device_input_describe() : e_.device_output_describe();
+            if (n.rfind("Loopback: ", 0) == 0) n = "Loopback";
+            if (n.empty() || n == "немає пристрою") n = "WASAPI";
+            return utf8_trunc(n, 10u);
+        }
+        }
+        return "WASAPI";
+    };
+    const float aud_w = compact ? 156.0f : 244.0f;
     if (rx - aud_w > nav_end + 4.0f) {
         rx -= aud_w;
         std::string albl;
         if (!st_.running) {
             albl = "○ Аудіо вимкнено ▾";
-        } else if (e_.audio_device_is_asio()) {
-            const std::string dn = session_.device.rfind("ASIO:", 0) == 0 ? session_.device.substr(5) : session_.device;
-            albl = "● ASIO: " + (dn.size() > 14u ? dn.substr(0u, 13u) + "…" : dn) + " ▾";
-        } else if (session_.clock == ClockMode::AudioDevice) {
-            std::string dn = session_.device;
-            if (dn.empty() && selected_audio_dev_idx_ < devices_.size() && devices_[selected_audio_dev_idx_].driver_type == "WASAPI") {
-                dn = devices_[selected_audio_dev_idx_].name;
-            }
-            if (dn.empty()) dn = "Default";
-            albl = "● WASAPI: " + (dn.size() > 14u ? dn.substr(0u, 13u) + "…" : dn) + " ▾";
-        } else {
+        } else if (session_.clock == ClockMode::PureEngine) {
             albl = "● CrossLink SHM " + std::to_string(session_.sample_rate / 1000u) + "k ▾";
+        } else if (e_.audio_device_is_asio() && !e_.audio_device_is_split_duplex()) {
+            const std::string dn = session_.use_split_io ? session_.output_ep.id
+                                 : (session_.device.rfind("ASIO:", 0) == 0 ? session_.device.substr(5) : session_.device);
+            albl = "● ASIO: " + utf8_trunc(dn.empty() ? "Driver" : dn, 14u) + " ▾";
+        } else if (session_.use_split_io) {
+            albl = "● Вх: " + short_ep(session_.input_ep, true) + " · Вих: " + short_ep(session_.output_ep, false) + " ▾";
+        } else if (e_.audio_device_is_loopback() || session_.device.rfind("WASAPI_LOOPBACK", 0) == 0) {
+            albl = "● Loopback (Звук ПК) ▾";
+        } else {
+            std::string dn = session_.device;
+            if (dn.empty()) dn = e_.device_output_describe();
+            if (dn.empty() || dn == "немає пристрою") dn = "Системний";
+            albl = "● WASAPI: " + utf8_trunc(dn, 15u) + " ▾";
         }
         add("audio.menu", albl, Kind::Chip, { rx, 9.0f, aud_w, 28.0f },
             [this] {
                 if (popover_ != PopoverKind::AudioMenu) {
-                    devices_ = io::AudioDevice::list_all_os_devices();
+                    refresh_audio_endpoints();
                     popover_ = PopoverKind::AudioMenu;
                 } else {
                     popover_ = PopoverKind::None;
@@ -1341,7 +1409,8 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
     }
 
     /* 5. ПОСИЛИ (2) + REAL CLICKABLE [+] BUTTON (23px rows, 4px gap) */
-    if (strip_show_sends_ && it.type == StripType::Channel) {
+    const bool ultra_compact = (sr.h < 270.0f);
+    if (!ultra_compact && strip_show_sends_ && it.type == StripType::Channel) {
         add(pfx + "snd.add", "", Kind::Button, { sr.x + sr.w - 28.0f, y + plus_y_off, 18.0f, plus_h },
             [this, idx = it.index] {
                 const uint16_t amask = plan_.ch[idx].aux_on;
@@ -1369,7 +1438,7 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
     }
 
     /* 6. ГРУПИ & ВИХІД + REAL CLICKABLE [+] BUTTONS (23px chips, generous gaps) */
-    if (strip_show_routing_) {
+    if (!ultra_compact && strip_show_routing_) {
         if (it.type == StripType::Channel) {
             add(pfx + "grp.add", "", Kind::Button, { sr.x + sr.w - 28.0f, y + plus_y_off, 18.0f, plus_h },
                 [this, idx = it.index] {
@@ -2237,22 +2306,39 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
         },
         nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
 
-    /* Step 2.1: Sovereign STA ASIO / WASAPI Live Audio Device Selector + Buffer + ASIO Control Panel */
-    std::string cur_dev_lbl = "CrossLink Direct";
-    if (selected_audio_dev_idx_ < devices_.size()) {
-        const auto &di = devices_[selected_audio_dev_idx_];
-        cur_dev_lbl = di.driver_type + ": " + di.name;
-        if (cur_dev_lbl.size() > 26u) cur_dev_lbl = cur_dev_lbl.substr(0u, 25u) + "…";
-    }
-    add("audio.dev", cur_dev_lbl + " ▾", Kind::Button, { x2 + 12.0f, y0 + 382.0f, 216.0f, 26.0f },
+    /* Step 2.1C: Independent Input & Output Audio Interface Selectors + Buffer + ASIO Control Panel */
+    auto ep_short_lbl = [](const io::EndpointConfig &ep, const std::string &fallback) -> std::string {
+        std::string s;
+        switch (ep.kind) {
+        case io::EndpointKind::Disabled: s = "Вимкнено"; break;
+        case io::EndpointKind::CrossLink: s = "CrossLink SHM"; break;
+        case io::EndpointKind::WasapiLoopback: s = ep.id.empty() ? "Loopback (ПК)" : ("LB: " + ep.id); break;
+        case io::EndpointKind::Asio: s = "ASIO: " + (ep.id.empty() ? "Driver" : ep.id); break;
+        case io::EndpointKind::WasapiCapture:
+        case io::EndpointKind::WasapiRender: s = ep.id.empty() ? fallback : ep.id; break;
+        }
+        if (s.size() > 14u) s = s.substr(0u, 13u) + "…";
+        return s;
+    };
+    const std::string in_btn_lbl  = "Вхід: "  + ep_short_lbl(session_.input_ep,  "Системний") + " ▾";
+    const std::string out_btn_lbl = "Вихід: " + ep_short_lbl(session_.output_ep, "Системний") + " ▾";
+    add("audio.in_dev", in_btn_lbl, Kind::Button, { x2 + 12.0f, y0 + 382.0f, 114.0f, 26.0f },
         [this] {
-            devices_ = io::AudioDevice::list_all_os_devices();
+            refresh_audio_endpoints();
+            popover_ = (popover_ == PopoverKind::AudioMenu) ? PopoverKind::None : PopoverKind::AudioMenu;
+            ++view_epoch_;
+            build();
+        },
+        [this] { return popover_ == PopoverKind::AudioMenu || session_.clock == ClockMode::AudioDevice; }, P.cyan, 6.0f, ov);
+    add("audio.out_dev", out_btn_lbl, Kind::Button, { x2 + 130.0f, y0 + 382.0f, 114.0f, 26.0f },
+        [this] {
+            refresh_audio_endpoints();
             popover_ = (popover_ == PopoverKind::AudioMenu) ? PopoverKind::None : PopoverKind::AudioMenu;
             ++view_epoch_;
             build();
         },
         [this] { return popover_ == PopoverKind::AudioMenu || session_.clock == ClockMode::AudioDevice; }, P.green, 6.0f, ov);
-    add("audio.buf", std::to_string(session_.block) + " smp", Kind::Button, { x2 + 234.0f, y0 + 382.0f, 68.0f, 26.0f },
+    add("audio.buf", std::to_string(session_.block) + " smp", Kind::Button, { x2 + 248.0f, y0 + 382.0f, 62.0f, 26.0f },
         [this] {
             if (session_.block <= 64u) session_.block = 128u;
             else if (session_.block <= 128u) session_.block = 256u;
@@ -2268,14 +2354,14 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
             build();
         },
         nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
-    add("audio.panel", e_.audio_device_is_asio() ? "ASIO Panel" : "Оновити", Kind::Button, { x2 + 308.0f, y0 + 382.0f, 78.0f, 26.0f },
+    add("audio.panel", e_.audio_device_is_asio() ? "Панель ASIO" : "Оновити", Kind::Button, { x2 + 314.0f, y0 + 382.0f, 72.0f, 26.0f },
         [this] {
             ++audio_panel_clicks_;
             if (e_.audio_device_is_asio()) {
                 if (!e_.open_asio_control_panel()) say("ASIO панель недоступна");
             } else {
-                devices_ = io::AudioDevice::list_all_os_devices();
-                say("Список ASIO/WASAPI пристроїв оновлено (" + std::to_string(devices_.size()) + ")");
+                refresh_audio_endpoints();
+                say("Список ASIO/WASAPI пристроїв оновлено");
             }
             ++view_epoch_;
             build();
@@ -2334,17 +2420,20 @@ void DawUi::build_popover() {
             e_.set_input_matrix(ti, InputMatrix::StereoLR);
             popover_ = PopoverKind::None; plan_ = e_.plan_copy(); ++view_epoch_; build();
         }, cr.in_kind == static_cast<uint8_t>(InKind::Hw) && cr.in_ch == 2u, P.cyan);
-        add_in("tin.loopback", "Системний звук ПК (WASAPI Loopback)", [this, ti] {
+        add_in("tin.loopback", "Loopback (Звук ПК)", [this, ti] {
             e_.track(ti).test_gen_mode.store(0u);
-            session_.clock = ClockMode::AudioDevice;
-            session_.device = "WASAPI_LOOPBACK";
-            session_.crosslink = false;
+            session_.input_ep = { io::EndpointKind::WasapiLoopback, "" };
+            if (!session_.use_split_io) {
+                session_.output_ep = { io::EndpointKind::WasapiRender, session_.device };
+            }
+            apply_split_audio_endpoints();
             e_.set_input(ti, InKind::Hw, 0u);
             e_.set_input_matrix(ti, InputMatrix::StereoLR);
             popover_ = PopoverKind::None;
-            if (e_.config().clock != ClockMode::Manual) restart();
             plan_ = e_.plan_copy(); ++view_epoch_;
-            say("WASAPI Loopback активний (анти-петля ON: індикатори без зворотного зв'язку)");
+            say(e_.audio_device_is_loopback_same_as_output()
+                ? "Loopback (Звук ПК) активний (анти-петля ON: вихід на той самий пристрій приглушено)"
+                : "Loopback (Звук ПК) активний (вихід на інший пристрій працює без приглушення)");
             build();
         }, e_.audio_device_is_loopback(), P.amber);
         add_in("tin.cl", "CrossLink In #" + std::to_string(ti + 1u), [this, ti] {
@@ -2390,7 +2479,13 @@ void DawUi::build_popover() {
                 popover_ = PopoverKind::None; plan_ = e_.plan_copy(); ++view_epoch_; build();
             }, cr.stem == s, P.cyan);
         }
-        add_out("tout.hw12", "Прямий HW Out 1+2", [this, ti] {
+        const auto out_names = e_.device_output_names();
+        auto out_pair = [&](uint16_t c, const char *fb) -> std::string {
+            if (c + 1u < out_names.size() && !out_names[c].empty())
+                return out_names[c] + " / " + out_names[c + 1u];
+            return fb;
+        };
+        add_out("tout.hw12", "Прямий: " + out_pair(0u, "HW Out 1+2"), [this, ti] {
             e_.set_direct(ti, Dest{ static_cast<uint8_t>(DestKind::Hw), 0u });
             popover_ = PopoverKind::None; plan_ = e_.plan_copy(); ++view_epoch_; build();
         }, cr.direct.kind == static_cast<uint8_t>(DestKind::Hw) && cr.direct.ch == 0u, P.amber);
@@ -2414,58 +2509,78 @@ void DawUi::build_popover() {
             }, [on] { return on; }, acc, 5.0f, true);
             y += 28.0f;
         };
-        add_mo("mout.hw12", "HW Out 1+2 (Main L/R)", DestKind::Hw, 0u, P.green);
-        add_mo("mout.hw34", "HW Out 3+4",            DestKind::Hw, 2u, P.cyan);
-        add_mo("mout.hw56", "HW Out 5+6",            DestKind::Hw, 4u, P.cyan);
-        add_mo("mout.cl12", "CrossLink Out 1+2",     DestKind::CrossLink, 0u, P.blue);
+        const auto out_names = e_.device_output_names();
+        auto mout_lbl = [&](uint16_t c, const char *fb) -> std::string {
+            if (c + 1u < out_names.size() && !out_names[c].empty())
+                return out_names[c] + " + " + out_names[c + 1u];
+            return fb;
+        };
+        add_mo("mout.hw12", mout_lbl(0u, "HW Out 1+2 (Main L/R)"), DestKind::Hw, 0u, P.green);
+        add_mo("mout.hw34", mout_lbl(2u, "HW Out 3+4"),            DestKind::Hw, 2u, P.cyan);
+        add_mo("mout.hw56", mout_lbl(4u, "HW Out 5+6"),            DestKind::Hw, 4u, P.cyan);
+        add_mo("mout.cl12", "CrossLink Out 1+2",                   DestKind::CrossLink, 0u, P.blue);
     } else if (popover_ == PopoverKind::AudioMenu) {
-        const size_t show_n = std::min<size_t>(devices_.size(), 10u);
-        const float pop_w = 340.0f;
-        const float pop_h = 26.0f + static_cast<float>(show_n) * 28.0f + 74.0f;
-        const float pop_x = std::clamp(topbar_right_start_x_ - 60.0f, 12.0f, std::max(12.0f, w_ - pop_w - 12.0f));
-        popover_rect_ = { pop_x, kTopBarH + 4.0f, pop_w, pop_h };
-        const float px = popover_rect_.x + 8.0f;
-        const float pw = popover_rect_.w - 16.0f;
-        float y = popover_rect_.y + 26.0f;
-        for (size_t i = 0; i < show_n; ++i) {
-            const auto &di = devices_[i];
-            const std::string key = (di.driver_type == "ASIO") ? ("ASIO:" + di.name)
-                                  : (di.driver_type == "LOOPBACK" ? "WASAPI_LOOPBACK" : di.name);
-            const bool is_sel = (i == selected_audio_dev_idx_) ||
-                                (di.driver_type == "CrossLink" && session_.clock == ClockMode::PureEngine) ||
-                                (di.driver_type == "LOOPBACK" && e_.audio_device_is_loopback()) ||
-                                (di.driver_type != "CrossLink" && session_.clock == ClockMode::AudioDevice && session_.device == key);
-            std::string lbl = (is_sel ? "✓ " : "  ") +
-                              (di.driver_type == "LOOPBACK" ? di.name : (di.driver_type + ": " + di.name));
-            if (lbl.size() > 42u) lbl = lbl.substr(0u, 41u) + "…";
-            add("aud.pick." + std::to_string(i), lbl, Kind::Slot, { px, y, pw, 26.0f },
-                [this, i, di, key] {
-                    selected_audio_dev_idx_ = i;
-                    if (di.driver_type == "CrossLink") {
-                        session_.clock = ClockMode::PureEngine;
-                        session_.device.clear();
-                        session_.crosslink = true;
-                    } else {
-                        session_.clock = ClockMode::AudioDevice;
-                        session_.device = key;
-                        session_.crosslink = false;
-                    }
-                    popover_ = PopoverKind::None;
-                    if (persist_audio_pref_) (void)Engine::save_audio_device_pref(session_);
-                    if (e_.config().clock != ClockMode::Manual) restart();
-                    say("Аудіо: " + di.driver_type + " — " + di.name);
+        if (input_devices_.empty() || output_devices_.empty()) refresh_audio_endpoints();
+        const size_t in_n  = std::min<size_t>(input_devices_.size(), 9u);
+        const size_t out_n = std::min<size_t>(output_devices_.size(), 9u);
+        const size_t rows  = std::max<size_t>(std::max<size_t>(in_n, out_n), 1u);
+        const float pop_w  = std::min<float>(572.0f, std::max<float>(340.0f, w_ - 24.0f));
+        const float pop_h  = 46.0f + static_cast<float>(rows) * 26.0f + 72.0f;
+        const float pop_x  = std::clamp(topbar_right_start_x_ - 140.0f, 12.0f, std::max(12.0f, w_ - pop_w - 12.0f));
+        popover_rect_      = { pop_x, kTopBarH + 4.0f, pop_w, pop_h };
+        const float px     = popover_rect_.x + 8.0f;
+        const float pw     = popover_rect_.w - 16.0f;
+        const float col_w  = (pw - 10.0f) * 0.5f;
+        const float list_y = popover_rect_.y + 44.0f;
+
+        auto fmt_item = [](const io::DeviceInfo &di, bool sel) -> std::string {
+            std::string tag;
+            if (di.endpoint_kind == io::EndpointKind::Asio) tag = "ASIO: ";
+            else if (di.endpoint_kind == io::EndpointKind::WasapiCapture) tag = "Вхід: ";
+            else if (di.endpoint_kind == io::EndpointKind::WasapiRender) tag = "Вихід: ";
+            std::string s = (sel ? "✓ " : "  ") + tag + di.name;
+            if (s.size() > 34u) s = s.substr(0u, 33u) + "…";
+            return s;
+        };
+
+        for (size_t i = 0; i < in_n; ++i) {
+            const auto &di = input_devices_[i];
+            const bool is_sel = (session_.input_ep.kind == di.endpoint_kind && session_.input_ep.id == di.endpoint_id);
+            const Color acc = (di.endpoint_kind == io::EndpointKind::Asio) ? P.cyan
+                            : (di.endpoint_kind == io::EndpointKind::WasapiLoopback ? P.amber : P.green);
+            add("aud.in." + std::to_string(i), fmt_item(di, is_sel), Kind::Slot,
+                { px, list_y + static_cast<float>(i) * 26.0f, col_w, 24.0f },
+                [this, di] {
+                    session_.input_ep = { di.endpoint_kind, di.endpoint_id };
+                    apply_split_audio_endpoints();
+                    say("Вхідний інтерфейс: " + di.name);
                     ++view_epoch_;
                     build();
                 },
-                [is_sel] { return is_sel; }, di.driver_type == "ASIO" ? P.cyan : P.green, 6.0f, true);
-            y += 28.0f;
+                [is_sel] { return is_sel; }, acc, 5.0f, true);
         }
-        y += 4.0f;
+        for (size_t i = 0; i < out_n; ++i) {
+            const auto &di = output_devices_[i];
+            const bool is_sel = (session_.output_ep.kind == di.endpoint_kind && session_.output_ep.id == di.endpoint_id);
+            const Color acc = (di.endpoint_kind == io::EndpointKind::Asio) ? P.cyan : P.green;
+            add("aud.out." + std::to_string(i), fmt_item(di, is_sel), Kind::Slot,
+                { px + col_w + 10.0f, list_y + static_cast<float>(i) * 26.0f, col_w, 24.0f },
+                [this, di] {
+                    session_.output_ep = { di.endpoint_kind, di.endpoint_id };
+                    apply_split_audio_endpoints();
+                    say("Вихідний інтерфейс: " + di.name);
+                    ++view_epoch_;
+                    build();
+                },
+                [is_sel] { return is_sel; }, acc, 5.0f, true);
+        }
+
+        float y = list_y + static_cast<float>(rows) * 26.0f + 6.0f;
         const uint32_t bufs[5] = { 64u, 128u, 256u, 512u, 1024u };
         const float bw = (pw - 16.0f) / 5.0f;
         for (int bi = 0; bi < 5; ++bi) {
             const uint32_t bsz = bufs[bi];
-            add("aud.buf." + std::to_string(bsz), std::to_string(bsz), Kind::Segment,
+            add("aud.buf." + std::to_string(bsz), std::to_string(bsz) + " smp", Kind::Segment,
                 { px + static_cast<float>(bi) * (bw + 4.0f), y, bw, 24.0f },
                 [this, bsz] {
                     session_.block = bsz;
@@ -2485,9 +2600,9 @@ void DawUi::build_popover() {
                 ++view_epoch_;
                 build();
             }, nullptr, P.cyan, 6.0f, true);
-        add("aud.refresh", "↻ Оновити", Kind::Button, { px + pw * 0.5f + 4.0f, y, pw * 0.5f - 4.0f, 26.0f },
+        add("aud.refresh", "↻ Оновити пристрої", Kind::Button, { px + pw * 0.5f + 4.0f, y, pw * 0.5f - 4.0f, 26.0f },
             [this] {
-                devices_ = io::AudioDevice::list_all_os_devices();
+                refresh_audio_endpoints();
                 ++view_epoch_;
                 build();
             }, nullptr, { 0, 0, 0, 0 }, 6.0f, true);
@@ -2835,7 +2950,7 @@ void DawUi::draw(Canvas &c) {
         if (matrix_view_) {
             matrix_view_->set_dark_theme(dark_theme_);
             matrix_view_->set_ui_scale(ui_scale_);
-            matrix_view_->draw(c);
+            matrix_view_->draw(c, false); /* controls_ are rendered once by DawUi::draw_control below! */
         }
         break;
     }
@@ -3223,11 +3338,12 @@ void DawUi::draw_strip(Canvas &c, const StripItem &it, const Rect &sr, float fad
         c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, it.type == StripType::Channel ? "FX (3)" : "FX (2)", Font::Small, P.text_muted);
         y += sec_hdr_h + (compact_v ? (it.type == StripType::Channel ? 56.0f : 38.0f) : (it.type == StripType::Channel ? 87.0f : 60.0f));
     }
-    if (strip_show_sends_ && it.type == StripType::Channel) {
+    const bool ultra_compact = (sr.h < 270.0f);
+    if (!ultra_compact && strip_show_sends_ && it.type == StripType::Channel) {
         c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, "ПОСИЛИ (2)", Font::Small, P.text_muted);
         y += sec_hdr_h + (compact_v ? 38.0f : 60.0f);
     }
-    if (strip_show_routing_) {
+    if (!ultra_compact && strip_show_routing_) {
         if (it.type == StripType::Channel) {
             c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, "ГРУПИ", Font::Small, P.text_muted);
             y += sec_hdr_h + (compact_v ? 19.0f : 31.0f);
@@ -3272,13 +3388,17 @@ void DawUi::draw_strip(Canvas &c, const StripItem &it, const Rect &sr, float fad
     const float fh = std::max(compact_v ? 34.0f : 54.0f, bot_y - sync_y - (compact_v ? 2.0f : 4.0f));
     const Rect fbay{ sr.x + 10.0f, sync_y + 2.0f, sr.w - 20.0f, fh };
 
-    /* Scale ticks (+6, 0, -12, -24, -48) */
+    /* Scale ticks (+6, 0, -12, -24, -48) — hidden when compact fader bay is too short to avoid overlap */
     const float y0db = fbay.y + fh * (1.0f - db_to_fader_norm(0.0f));
-    c.text({ fbay.x, fbay.y + 2.0f, 24.0f, 11.0f }, "+6", Font::Small, P.text_muted);
-    c.text({ fbay.x, y0db - 5.0f, 24.0f, 11.0f }, "0", Font::Small, P.text_secondary);
-    c.text({ fbay.x, fbay.y + fh * 0.52f, 24.0f, 11.0f }, "-12", Font::Small, P.text_muted);
-    c.text({ fbay.x, fbay.y + fh * 0.74f, 24.0f, 11.0f }, "-24", Font::Small, P.text_muted);
-    c.text({ fbay.x, fbay.y + fh - 12.0f, 24.0f, 11.0f }, "-48", Font::Small, P.text_muted);
+    if (fh >= 96.0f) {
+        c.text({ fbay.x, fbay.y + 2.0f, 24.0f, 11.0f }, "+6", Font::Small, P.text_muted);
+        c.text({ fbay.x, y0db - 5.0f, 24.0f, 11.0f }, "0", Font::Small, P.text_secondary);
+        c.text({ fbay.x, fbay.y + fh * 0.52f, 24.0f, 11.0f }, "-12", Font::Small, P.text_muted);
+        c.text({ fbay.x, fbay.y + fh * 0.74f, 24.0f, 11.0f }, "-24", Font::Small, P.text_muted);
+        c.text({ fbay.x, fbay.y + fh - 12.0f, 24.0f, 11.0f }, "-48", Font::Small, P.text_muted);
+    } else if (fh >= 54.0f) {
+        c.text({ fbay.x, y0db - 5.0f, 24.0f, 11.0f }, "0", Font::Small, P.text_secondary);
+    }
 
     /* Fader value & meter level */
     float fdb = 0.0f, mlin = 0.0f, pklin = 0.0f, vca_off = 0.0f;
@@ -3731,6 +3851,12 @@ void DawUi::draw_popover(Canvas &c) {
                             : (popover_ == PopoverKind::MasterOutMenu) ? std::string("ФІЗИЧНИЙ ВИХІД МАЙСТРА")
                             : std::string("КОНСТРУКТОР ПАНЕЛЕЙ");
     c.text({ popover_rect_.x + 10.0f, popover_rect_.y + 6.0f, popover_rect_.w - 20.0f, 16.0f }, title, Font::Small, P.text_muted);
+    if (popover_ == PopoverKind::AudioMenu) {
+        const float px = popover_rect_.x + 8.0f;
+        const float col_w = (popover_rect_.w - 26.0f) * 0.5f;
+        c.text({ px + 2.0f, popover_rect_.y + 25.0f, col_w - 4.0f, 16.0f }, "ВХІДНИЙ ПРИСТРІЙ (INPUT)", Font::Small, P.cyan);
+        c.text({ px + col_w + 12.0f, popover_rect_.y + 25.0f, col_w - 4.0f, 16.0f }, "ВИХІДНИЙ ПРИСТРІЙ (OUTPUT)", Font::Small, P.green);
+    }
     for (const auto &k : controls_) {
         if (k.overlay && popover_rect_.contains(k.rect.x + 2.0f, k.rect.y + 2.0f)) draw_control(c, k);
     }
@@ -4480,6 +4606,11 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(static_cast<uint32_t>(selected_audio_dev_idx_));
     put_u32(audio_panel_clicks_);
     put_str(session_.device);
+    put_b(session_.use_split_io);
+    put_u32(static_cast<uint32_t>(session_.input_ep.kind));
+    put_str(session_.input_ep.id);
+    put_u32(static_cast<uint32_t>(session_.output_ep.kind));
+    put_str(session_.output_ep.id);
     put_i32(node_mode_);
     put_u32(hud_disk_clicks_);
     put_b(p1_flip_);

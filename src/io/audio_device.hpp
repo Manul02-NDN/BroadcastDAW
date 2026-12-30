@@ -10,8 +10,11 @@
 #ifndef DAW_AUDIO_DEVICE_HPP
 #define DAW_AUDIO_DEVICE_HPP
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -29,20 +32,169 @@
 
 namespace daw::io {
 
+enum class EndpointKind : uint8_t {
+    Disabled       = 0, /* Вимкнено */
+    WasapiCapture  = 1, /* Windows eCapture (мікрофон / лінійний вхід) */
+    WasapiLoopback = 2, /* Windows eRender + AUDCLNT_STREAMFLAGS_LOOPBACK */
+    WasapiRender   = 3, /* Windows eRender (динаміки / навушники / вихід) */
+    Asio           = 4, /* Нативний ASIO драйвер */
+    CrossLink      = 5  /* CrossLink Direct 256x256 SHM */
+};
+
+struct EndpointConfig {
+    EndpointKind kind = EndpointKind::Disabled;
+    std::string  id; /* Назва пристрою / драйвера ("" = типовий системний пристрій) */
+    bool operator==(const EndpointConfig &o) const { return kind == o.kind && id == o.id; }
+    bool operator!=(const EndpointConfig &o) const { return !(*this == o); }
+};
+
+/* Lock-free SPSC planar s24 ring buffer with smooth proportional micro-ASRC clock-drift tracking (rt_alloc == 0). */
+class SpscAudioRing {
+public:
+    static constexpr uint32_t kCapacity = 16384u; /* power of 2 (~341 ms @ 48 kHz) */
+    static constexpr uint32_t kMask     = kCapacity - 1u;
+
+    void reset(uint32_t channels, uint32_t target_fill_frames = 1024u) {
+        channels_ = std::max<uint32_t>(1u, channels);
+        target_fill_ = std::clamp<uint32_t>(target_fill_frames, 256u, kCapacity / 2u);
+        buf_.assign(static_cast<size_t>(channels_) * kCapacity, 0);
+        write_pos_.store(0u, std::memory_order_relaxed);
+        read_pos_.store(0u, std::memory_order_relaxed);
+        frac_pos_ = 0.0;
+        primed_ = false;
+        underruns_.store(0u, std::memory_order_relaxed);
+        overruns_.store(0u, std::memory_order_relaxed);
+    }
+
+    /* Producer thread (input capture): zero allocations, zero locks. */
+    void push_planar(const int32_t *const *in, uint32_t in_ch, uint32_t frames) noexcept {
+        if (frames == 0u || buf_.empty()) return;
+        const uint64_t w = write_pos_.load(std::memory_order_relaxed);
+        const uint64_t r = read_pos_.load(std::memory_order_acquire);
+        const uint64_t used = (w >= r) ? (w - r) : 0u;
+        if (used + frames >= kCapacity - 64u) {
+            overruns_.fetch_add(1u, std::memory_order_relaxed);
+            return;
+        }
+        const uint32_t ch_use = std::min<uint32_t>(channels_, in_ch);
+        for (uint32_t c = 0u; c < channels_; ++c) {
+            int32_t *dst = buf_.data() + static_cast<size_t>(c) * kCapacity;
+            if (c < ch_use && in && in[c]) {
+                const int32_t *src = in[c];
+                for (uint32_t i = 0u; i < frames; ++i) {
+                    dst[(w + i) & kMask] = src[i];
+                }
+            } else {
+                for (uint32_t i = 0u; i < frames; ++i) {
+                    dst[(w + i) & kMask] = 0;
+                }
+            }
+        }
+        write_pos_.store(w + frames, std::memory_order_release);
+    }
+
+    /* Consumer thread (master clock): zero allocations, zero locks, linear micro-ASRC drift tracking. */
+    void pop_planar_asrc(int32_t *const *out, uint32_t out_ch, uint32_t frames) noexcept {
+        if (frames == 0u || !out) return;
+        const uint32_t ch_use = std::min<uint32_t>(channels_, out_ch);
+        if (buf_.empty()) {
+            for (uint32_t c = 0u; c < out_ch; ++c)
+                if (out[c]) std::memset(out[c], 0, static_cast<size_t>(frames) * sizeof(int32_t));
+            return;
+        }
+        const uint64_t w = write_pos_.load(std::memory_order_acquire);
+        uint64_t r = read_pos_.load(std::memory_order_relaxed);
+        uint64_t avail = (w >= r) ? (w - r) : 0u;
+
+        if (!primed_) {
+            if (avail < target_fill_) {
+                for (uint32_t c = 0u; c < out_ch; ++c)
+                    if (out[c]) std::memset(out[c], 0, static_cast<size_t>(frames) * sizeof(int32_t));
+                return;
+            }
+            primed_ = true;
+        }
+
+        if (avail < static_cast<uint64_t>(frames) + 4u) {
+            underruns_.fetch_add(1u, std::memory_order_relaxed);
+            for (uint32_t c = 0u; c < out_ch; ++c)
+                if (out[c]) std::memset(out[c], 0, static_cast<size_t>(frames) * sizeof(int32_t));
+            primed_ = false;
+            return;
+        }
+        if (avail > kCapacity - 1024u) {
+            r = w - target_fill_;
+            frac_pos_ = 0.0;
+            avail = target_fill_;
+            overruns_.fetch_add(1u, std::memory_order_relaxed);
+        }
+
+        /* Smooth proportional micro-ASRC step (+-0.2% max pitch drift, click-free) */
+        const double err = static_cast<double>(static_cast<int64_t>(avail) - static_cast<int64_t>(target_fill_));
+        const double step = 1.0 + std::clamp(err * 1.0e-6, -0.002, 0.002);
+
+        double pos = frac_pos_;
+        for (uint32_t i = 0u; i < frames; ++i) {
+            const uint64_t idx0 = r + static_cast<uint64_t>(pos);
+            const uint64_t idx1 = idx0 + 1u;
+            const double frac = pos - std::floor(pos);
+            for (uint32_t c = 0u; c < ch_use; ++c) {
+                if (!out[c]) continue;
+                const int32_t *src = buf_.data() + static_cast<size_t>(c) * kCapacity;
+                const double s0 = static_cast<double>(src[idx0 & kMask]);
+                const double s1 = static_cast<double>(src[idx1 & kMask]);
+                out[c][i] = static_cast<int32_t>(std::llround(s0 + (s1 - s0) * frac));
+            }
+            for (uint32_t c = ch_use; c < out_ch; ++c) {
+                if (out[c]) out[c][i] = 0;
+            }
+            pos += step;
+        }
+        const uint64_t consumed = static_cast<uint64_t>(pos);
+        frac_pos_ = pos - static_cast<double>(consumed);
+        read_pos_.store(r + consumed, std::memory_order_release);
+    }
+
+    uint32_t channels() const noexcept { return channels_; }
+    uint64_t available() const noexcept {
+        const uint64_t w = write_pos_.load(std::memory_order_acquire);
+        const uint64_t r = read_pos_.load(std::memory_order_acquire);
+        return (w >= r) ? (w - r) : 0u;
+    }
+    uint64_t underruns() const noexcept { return underruns_.load(std::memory_order_relaxed); }
+    uint64_t overruns() const noexcept { return overruns_.load(std::memory_order_relaxed); }
+
+private:
+    uint32_t channels_ = 0u;
+    uint32_t target_fill_ = 1024u;
+    std::vector<int32_t> buf_;
+    std::atomic<uint64_t> write_pos_{0u};
+    std::atomic<uint64_t> read_pos_{0u};
+    double frac_pos_ = 0.0;
+    bool primed_ = false;
+    std::atomic<uint64_t> underruns_{0u};
+    std::atomic<uint64_t> overruns_{0u};
+};
+
 struct DeviceInfo {
     std::string name;
-    std::string driver_type = "WASAPI"; /* "ASIO" | "WASAPI" | "CoreAudio" | "ALSA" | "CrossLink" */
+    std::string driver_type = "WASAPI"; /* "ASIO" | "WASAPI" | "WASAPI-IN" | "LOOPBACK" | "CoreAudio" | "ALSA" | "CrossLink" | "Disabled" */
+    EndpointKind endpoint_kind = EndpointKind::WasapiRender;
+    std::string endpoint_id;
     uint32_t inputs = 0u, outputs = 0u;
     double sample_rate = 0.0;
 };
 
 struct DeviceConfig {
-    std::string name;            /* "ASIO:<driver>", "WASAPI_LOOPBACK", or WASAPI endpoint substring, "" = default */
-    std::string capture_name;    /* optional explicit Windows eCapture endpoint substring */
+    std::string name;            /* legacy: "ASIO:<driver>", "WASAPI_LOOPBACK", or WASAPI endpoint substring, "" = default */
+    std::string capture_name;    /* legacy: optional explicit Windows eCapture endpoint substring */
+    EndpointConfig input{ EndpointKind::WasapiCapture, "" };
+    EndpointConfig output{ EndpointKind::WasapiRender, "" };
+    bool use_split_endpoints = false; /* when true, opens independent input & output endpoints */
     uint32_t sample_rate = 48000u;
     uint32_t block = 256u;       /* requested IO buffer size */
     bool strict_asio = false;    /* if true, do not silently fall back to WASAPI when ASIO open fails */
-    bool wasapi_loopback = false;/* capture PC system audio via AUDCLNT_STREAMFLAGS_LOOPBACK */
+    bool wasapi_loopback = false;/* legacy: capture PC system audio via AUDCLNT_STREAMFLAGS_LOOPBACK */
 };
 
 /* in[c] / out[c]: planar lanes of n frames (in_ch / out_ch lanes) */
@@ -142,12 +294,16 @@ public:
     bool is_open() const;
     bool running() const;
     bool is_loopback() const;
+    bool is_loopback_same_as_output() const;
+    bool is_split_duplex() const;
     uint32_t inputs() const;
     uint32_t outputs() const;
     uint32_t block() const;
     uint32_t sample_rate() const;
     std::vector<std::string> input_channel_names() const;
     std::vector<std::string> output_channel_names() const;
+    std::string input_describe() const;
+    std::string output_describe() const;
     std::string describe() const;
     std::string last_error() const;
     uint64_t xruns() const;
@@ -157,11 +313,15 @@ public:
     static std::vector<DeviceInfo> list_capture_devices();
     static std::vector<DeviceInfo> list_asio_drivers();
     static std::vector<DeviceInfo> list_all_os_devices();
+    static std::vector<DeviceInfo> list_input_endpoints();
+    static std::vector<DeviceInfo> list_output_endpoints();
     static void set_custom_asio_factory_for_test(CustomAsioFactory fn) noexcept;
 #else
     static std::vector<DeviceInfo> list_capture_devices() { return {}; }
     static std::vector<DeviceInfo> list_asio_drivers() { return {}; }
     static std::vector<DeviceInfo> list_all_os_devices() { return list(); }
+    static std::vector<DeviceInfo> list_input_endpoints() { return list(); }
+    static std::vector<DeviceInfo> list_output_endpoints() { return list(); }
 #endif
 
     struct Impl;

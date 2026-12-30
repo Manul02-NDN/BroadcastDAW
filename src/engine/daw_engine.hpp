@@ -152,7 +152,10 @@ struct SessionConfig {
     uint32_t sample_rate = 48000u;   /* 48000 / 96000 */
     uint32_t block = 256u;           /* Pure clock block; Hybrid: requested device buffer */
     ClockMode clock = ClockMode::PureEngine;
-    std::string device;              /* Hybrid: device name substring ("" = default output) */
+    std::string device;              /* legacy Hybrid: device name substring ("" = default output) */
+    io::EndpointConfig input_ep{ io::EndpointKind::WasapiCapture, "" };
+    io::EndpointConfig output_ep{ io::EndpointKind::WasapiRender, "" };
+    bool use_split_io = false;       /* Step 2.1C: independent Input & Output interface selection */
     bool crosslink = true;           /* map the CrossLink Direct slot */
     std::string cl_slot = "CrossLink_DAW_Direct";
     uint16_t rec_bits = 24u;         /* 24 | 32 */
@@ -293,6 +296,10 @@ public:
     bool open_asio_control_panel() { return dev_.open_control_panel(); }
     bool audio_device_is_asio() const { return dev_.is_asio(); }
     bool audio_device_is_loopback() const { return dev_.is_loopback(); }
+    bool audio_device_is_loopback_same_as_output() const { return dev_.is_loopback_same_as_output(); }
+    bool audio_device_is_split_duplex() const { return dev_.is_split_duplex(); }
+    std::string device_input_describe() const { return dev_.input_describe(); }
+    std::string device_output_describe() const { return dev_.output_describe(); }
     void set_loopback_anti_feedback(bool on) noexcept { loopback_anti_feedback_.store(on, std::memory_order_release); }
     bool loopback_anti_feedback() const noexcept { return loopback_anti_feedback_.load(std::memory_order_acquire); }
     uint32_t device_inputs() const { return dev_.inputs(); }

@@ -36,6 +36,7 @@ public:
     void fill_rounded(const daw::ui::Rect &, float, daw::ui::Color) override {}
     void stroke_rounded(const daw::ui::Rect &, float, daw::ui::Color, float) override {}
     void line(float, float, float, float, daw::ui::Color, float) override {}
+    void text_angled(float, float, float, const std::string &, daw::ui::Font, daw::ui::Color) override {}
     void text(const daw::ui::Rect &r, const std::string &s, daw::ui::Font, daw::ui::Color, daw::ui::Align) override {
         daw::ui::Rect cr = r;
         for (const auto &cl : clip_stack) {
@@ -57,14 +58,49 @@ bool rects_overlap_strict(const daw::ui::Rect &a, const daw::ui::Rect &b) noexce
            (a.y + kEps < b.y + b.h) && (b.y + kEps < a.y + a.h);
 }
 
-int audit_canvas_text(const char *tag, const std::vector<TextDrawItem> &items) {
+int audit_canvas_text(const char *tag, const std::vector<TextDrawItem> &items,
+                      const std::vector<daw::ui::Control> &controls, bool check_controls) {
     int errs = 0;
-    const char *bad_pfx[4] = { "WASAPI: WASAPI", "ASIO: ASIO", "IN: IN:", "OUT: OUT:" };
+    const char *bad_pfx[5] = { "WASAPI_LOOPBA", "WASAPI: WASAPI", "ASIO: ASIO", "IN: IN:", "OUT: OUT:" };
     for (const auto &it : items) {
         for (const char *bp : bad_pfx) {
             if (it.text.find(bp) != std::string::npos) {
-                std::fprintf(stderr, "[%s] DUP_PREFIX '%s' in '%s'\n", tag, bp, it.text.c_str());
+                std::fprintf(stderr, "[%s] BAD_TEXT '%s' in '%s'\n", tag, bp, it.text.c_str());
                 ++errs;
+            }
+        }
+    }
+    /* Strict check: inside any single non-overlay Control rect on the same Z-layer, >= 2 text draws intersecting on Y = double-rendered button! */
+    if (check_controls) {
+        for (const auto &ctrl : controls) {
+            if (ctrl.overlay || ctrl.rect.w < 4.0f || ctrl.rect.h < 4.0f) continue;
+            daw::ui::Rect cr = ctrl.rect;
+            if (ctrl.clip.w > 0.0f && ctrl.clip.h > 0.0f) {
+                const float x0 = std::max(cr.x, ctrl.clip.x);
+                const float y0 = std::max(cr.y, ctrl.clip.y);
+                const float x1 = std::min(cr.x + cr.w, ctrl.clip.x + ctrl.clip.w);
+                const float y1 = std::min(cr.y + cr.h, ctrl.clip.y + ctrl.clip.h);
+                cr = { x0, y0, std::max(0.0f, x1 - x0), std::max(0.0f, y1 - y0) };
+                if (cr.w < 4.0f || cr.h < 4.0f) continue;
+            }
+            std::vector<const TextDrawItem *> inside;
+            for (const auto &it : items) {
+                const float cx = it.rect.x + it.rect.w * 0.5f;
+                const float cy = it.rect.y + it.rect.h * 0.5f;
+                if (cr.contains(cx, cy)) inside.push_back(&it);
+            }
+            if (inside.size() >= 2u) {
+                for (size_t a = 0; a < inside.size(); ++a) {
+                    for (size_t b = a + 1u; b < inside.size(); ++b) {
+                        const bool y_hit = (inside[a]->rect.y + 1.5f < inside[b]->rect.y + inside[b]->rect.h) &&
+                                           (inside[b]->rect.y + 1.5f < inside[a]->rect.y + inside[a]->rect.h);
+                        if (y_hit) {
+                            std::fprintf(stderr, "[%s] CTRL_DOUBLE_TEXT id='%s' '%s' vs '%s'\n",
+                                         tag, ctrl.id.c_str(), inside[a]->text.c_str(), inside[b]->text.c_str());
+                            ++errs;
+                        }
+                    }
+                }
             }
         }
     }
@@ -168,9 +204,9 @@ int main() {
     }
     eng.set_loopback_anti_feedback(false);
 
-    /* 3. Audit ZERO text duplication & ZERO text bounding-box overlaps across main views at 100%, 125%, 150% DPI */
+    /* 3. Audit ZERO text duplication & ZERO double-rendered controls across ALL 8 tabs, Split modes & Popovers at 100%, 125%, 150% DPI */
     const float scales[3] = { 1.0f, 1.25f, 1.5f };
-    const char *views[4]  = { "nav.mixer", "nav.dsp", "nav.system", "nav.master" };
+    const char *views[8]  = { "nav.mixer", "nav.arrange", "nav.dsp", "nav.automix", "nav.master", "nav.system", "nav.iem", "nav.matrix" };
     int text_errs = 0;
     for (float dpi_sc : scales) {
         ui.layout(1600.0f / dpi_sc, 940.0f / dpi_sc);
@@ -180,8 +216,32 @@ int main() {
             ui.draw(cv);
             char tag[64]{};
             std::snprintf(tag, sizeof(tag), "%s@%.0f%%", v, dpi_sc * 100.0f);
-            text_errs += audit_canvas_text(tag, cv.items);
+            text_errs += audit_canvas_text(tag, cv.items, ui.controls(), true);
         }
+        /* Check Split modes in Mixer */
+        ui.press("nav.mixer");
+        for (const char *g : { "grid.0", "grid.1", "grid.3", "grid.4" }) {
+            ui.press(g);
+            TextAuditCanvas cv;
+            ui.draw(cv);
+            char tag[64]{};
+            std::snprintf(tag, sizeof(tag), "mixer.%s@%.0f%%", g, dpi_sc * 100.0f);
+            text_errs += audit_canvas_text(tag, cv.items, ui.controls(), true);
+        }
+        ui.press("grid.0");
+        /* Check AudioMenu (Split Input/Output popover) for forbidden tokens and clean columns */
+        ui.press("audio.menu");
+        {
+            TextAuditCanvas cv;
+            ui.draw(cv);
+            for (const auto &it : cv.items) {
+                if (it.text.find("WASAPI_LOOPBA") != std::string::npos || it.text.find("WASAPI: WASAPI") != std::string::npos) {
+                    std::fprintf(stderr, "[AudioMenu@%.0f%%] FORBIDDEN '%s'\n", dpi_sc * 100.0f, it.text.c_str());
+                    ++text_errs;
+                }
+            }
+        }
+        ui.key_escape();
     }
     if (text_errs > 0) {
         std::fprintf(stderr, "FAIL: detected %d text duplication/overlap issues across views\n", text_errs);

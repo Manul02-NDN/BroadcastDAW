@@ -116,8 +116,10 @@ public:
     bool init(uint32_t sample_rate, uint32_t max_block_frames, const std::string &plugins_dir = "");
     void load_factory_rigs();
 
-    /* Live OS Audio Device host (STA ASIO / WASAPI, rt_alloc == 0 in callback) */
+    /* Live OS Audio Device host (STA ASIO / WASAPI + Split Duplex Input/Output, rt_alloc == 0 in callback) */
     bool open_audio_device(const std::string &device_name, uint32_t sample_rate, uint32_t block, std::string &err, bool strict_asio = false);
+    bool open_split_audio_devices(const daw::io::EndpointConfig &input_ep, const daw::io::EndpointConfig &output_ep,
+                                  uint32_t sample_rate, uint32_t block, std::string &err, bool strict_asio = false);
     void stop_audio_device();
     bool open_asio_control_panel();
     bool audio_device_running() const;

@@ -176,7 +176,7 @@ void DawMatrixView::layout(const Rect &bounds) {
     }
 }
 
-void DawMatrixView::draw(Canvas &c) {
+void DawMatrixView::draw(Canvas &c, bool draw_controls) {
     const Color bg_canvas = dark_theme_ ? Color{ 0.122f, 0.122f, 0.122f, 1.0f } : Color{ 0.953f, 0.953f, 0.965f, 1.0f };
     const Color bg_card   = dark_theme_ ? Color{ 0.149f, 0.149f, 0.149f, 1.0f } : Color{ 1.0f, 1.0f, 1.0f, 1.0f };
     const Color bg_inset  = dark_theme_ ? Color{ 0.098f, 0.098f, 0.106f, 1.0f } : Color{ 0.925f, 0.925f, 0.937f, 1.0f };
@@ -191,12 +191,14 @@ void DawMatrixView::draw(Canvas &c) {
 
     c.fill(bounds_, bg_canvas);
 
-    /* 1. Toolbar & Inspector Controls */
-    for (const auto &ctrl : controls_) {
-        const bool act = ctrl.active && ctrl.active();
-        c.fill_rounded(ctrl.rect, 6.0f, act ? c_blue : bg_card);
-        c.stroke_rounded(ctrl.rect, 6.0f, brd, 1.0f);
-        c.text(ctrl.rect, ctrl.label, Font::Small, act ? Color{ 1, 1, 1, 1 } : txt, Align::Center);
+    /* 1. Toolbar & Inspector Controls (skipped when hosted inside DawUi, which renders controls_ once via draw_control!) */
+    if (draw_controls) {
+        for (const auto &ctrl : controls_) {
+            const bool act = ctrl.active && ctrl.active();
+            c.fill_rounded(ctrl.rect, 6.0f, act ? c_blue : bg_card);
+            c.stroke_rounded(ctrl.rect, 6.0f, brd, 1.0f);
+            c.text(ctrl.rect, ctrl.label, Font::Small, act ? Color{ 1, 1, 1, 1 } : txt, Align::Center);
+        }
     }
 
     /* 2. Top-Left Corner Interactive Mini-Map Radar */

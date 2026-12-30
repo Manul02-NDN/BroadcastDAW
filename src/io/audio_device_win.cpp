@@ -69,6 +69,17 @@ std::string friendly(IMMDevice *d) {
     return n;
 }
 
+std::string endpoint_id_str(IMMDevice *d) {
+    if (!d) return {};
+    LPWSTR wid = nullptr;
+    std::string out;
+    if (SUCCEEDED(d->GetId(&wid)) && wid) {
+        out = narrow(wid);
+        CoTaskMemFree(wid);
+    }
+    return out;
+}
+
 struct Com {
     bool ok;
     Com() : ok(SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {}
@@ -402,17 +413,25 @@ long asio_handle_message(long selector, long value, void * /*message*/, double *
 struct AudioDevice::Impl {
     DeviceCallback cb;
     std::string name, out_name, in_name;
+    std::string out_endpoint_id, in_endpoint_id;
     uint32_t in_ch = 0u, out_ch = 0u, block = 0u, rate = 0u;
     bool out_float = true, in_float = true;
     uint32_t out_bits = 32u, in_bits = 32u;
     bool using_asio = false;
     bool using_loopback = false;
+    bool loopback_same_as_output = false;
+    bool split_duplex = false;
     bool asio_fallback = false;
+    bool asio_uses_split_in = false;
     std::vector<std::string> in_ch_names;
     std::vector<std::string> out_ch_names;
     std::vector<int32_t> in_buf, out_buf;
     std::vector<const int32_t *> in_ptr;
+    std::vector<int32_t *> in_mut_ptr;
     std::vector<int32_t *> out_ptr;
+    SpscAudioRing split_in_ring;
+    std::atomic<bool> cap_run{false}, cap_ready{false}, cap_failed{false};
+    std::thread cap_th;
     std::atomic<bool> run{false}, running{false};
     std::atomic<bool> req_control_panel{false};
     std::atomic<uint64_t> xruns{0u}, calls{0u};
@@ -446,21 +465,27 @@ struct AudioDevice::Impl {
         const uint32_t n = std::min<uint32_t>(self->asio_buf_size, kMaxBlock);
         const long bi = (db_idx != 0) ? 1 : 0;
 
-        /* Convert ASIO input buffers -> planar s24 (strictly rt_alloc == 0) */
-        for (uint32_t c = 0u; c < self->in_ch; ++c) {
-            int32_t *dst = self->in_buf.data() + static_cast<size_t>(c) * kMaxBlock;
-            const void *src = self->asio_bufs[c].buffers[bi];
-            if (!src || !asio_unpack_to_s24(self->asio_in_types[c], src, dst, n)) {
-                std::memset(dst, 0, n * sizeof(int32_t));
+        if (self->asio_uses_split_in) {
+            /* Split Duplex (e.g. WASAPI/Loopback In -> ASIO Out): read lock-free SPSC ring (rt_alloc == 0) */
+            self->split_in_ring.pop_planar_asrc(self->in_mut_ptr.data(), self->in_ch, n);
+        } else {
+            /* Synchronous Fast-Path: convert ASIO input buffers -> planar s24 (strictly rt_alloc == 0) */
+            for (uint32_t c = 0u; c < self->in_ch; ++c) {
+                int32_t *dst = self->in_buf.data() + static_cast<size_t>(c) * kMaxBlock;
+                const void *src = self->asio_bufs[c].buffers[bi];
+                if (!src || !asio_unpack_to_s24(self->asio_in_types[c], src, dst, n)) {
+                    std::memset(dst, 0, n * sizeof(int32_t));
+                }
             }
         }
 
         self->cb(self->in_ptr.data(), self->in_ch, self->out_ptr.data(), self->out_ch, n, mono_ns());
 
         /* Convert planar s24 -> ASIO output buffers (strictly rt_alloc == 0) */
+        const uint32_t asio_in_offset = self->asio_uses_split_in ? 0u : self->in_ch;
         for (uint32_t c = 0u; c < self->out_ch; ++c) {
             const int32_t *src = self->out_buf.data() + static_cast<size_t>(c) * kMaxBlock;
-            void *dst = self->asio_bufs[self->in_ch + c].buffers[bi];
+            void *dst = self->asio_bufs[asio_in_offset + c].buffers[bi];
             if (dst) {
                 (void)asio_pack_from_s24(self->asio_out_types[c], src, dst, n);
             }
@@ -482,7 +507,135 @@ struct AudioDevice::Impl {
         return nullptr;
     }
 
-    bool try_run_asio_loop(const std::string &drv_name) {
+    void stop_capture_worker() {
+        cap_run.store(false, std::memory_order_release);
+        if (cap_th.joinable()) cap_th.join();
+        cap_ready.store(false, std::memory_order_release);
+        cap_failed.store(false, std::memory_order_release);
+    }
+
+    /* Independent WASAPI Capture / Loopback worker thread pushing planar s24 into lock-free SPSC ring */
+    bool start_wasapi_capture_worker(const EndpointConfig &in_ep, uint32_t target_rate, uint32_t master_block) {
+        stop_capture_worker();
+        if (in_ep.kind != EndpointKind::WasapiCapture && in_ep.kind != EndpointKind::WasapiLoopback) return false;
+        cap_run.store(true, std::memory_order_release);
+        cap_ready.store(false, std::memory_order_release);
+        cap_failed.store(false, std::memory_order_release);
+        cap_th = std::thread([this, in_ep, target_rate, master_block]() {
+            Com com;
+            IMMDeviceEnumerator *en = nullptr;
+            IMMDevice *dev = nullptr;
+            IAudioClient *cc = nullptr;
+            IAudioCaptureClient *cap = nullptr;
+            WAVEFORMATEX *cf = nullptr;
+            const bool is_lb = (in_ep.kind == EndpointKind::WasapiLoopback);
+            do {
+                if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&en)))) break;
+                dev = find_endpoint(en, is_lb ? eRender : eCapture, in_ep.id, true);
+                if (!dev) break;
+                in_endpoint_id = endpoint_id_str(dev);
+                const std::string fn = friendly(dev);
+                in_name = is_lb ? ("Loopback: " + fn) : fn;
+                if (FAILED(dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&cc))) ||
+                    FAILED(cc->GetMixFormat(&cf))) break;
+                const uint32_t want_ch = std::max<uint32_t>(1u, cf->nChannels);
+                WAVEFORMATEXTENSIBLE req{};
+                req.Format.wFormatTag      = WAVE_FORMAT_EXTENSIBLE;
+                req.Format.nChannels       = static_cast<WORD>(want_ch);
+                req.Format.nSamplesPerSec  = target_rate;
+                req.Format.wBitsPerSample  = 32u;
+                req.Format.nBlockAlign     = static_cast<WORD>(want_ch * 4u);
+                req.Format.nAvgBytesPerSec = target_rate * req.Format.nBlockAlign;
+                req.Format.cbSize          = 22u;
+                req.Samples.wValidBitsPerSample = 32u;
+                req.dwChannelMask = (cf->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+                    ? reinterpret_cast<const WAVEFORMATEXTENSIBLE *>(cf)->dwChannelMask
+                    : (want_ch == 1u ? SPEAKER_FRONT_CENTER : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT));
+                req.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+                const DWORD lb_flag = is_lb ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0u;
+                const DWORD flags = lb_flag | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                bool cap_float = true;
+                uint32_t cap_bits = 32u;
+                uint32_t cap_nch = want_ch;
+                HRESULT hr = cc->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 10000000, 0, &req.Format, nullptr);
+                if (FAILED(hr)) {
+                    hr = cc->Initialize(AUDCLNT_SHAREMODE_SHARED, lb_flag, 10000000, 0, cf, nullptr);
+                    if (FAILED(hr)) break;
+                    cap_float = is_float(cf);
+                    cap_bits  = cf->wBitsPerSample;
+                    cap_nch   = cf->nChannels;
+                }
+                if (FAILED(cc->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&cap)))) break;
+                in_ch = std::min<uint32_t>(cap_nch, kMaxIo);
+                in_ch_names.clear();
+                for (uint32_t c = 0u; c < in_ch; ++c) {
+                    in_ch_names.push_back((is_lb ? "Loopback " : "HW In ") + std::to_string(c + 1u));
+                }
+                split_in_ring.reset(in_ch, std::max<uint32_t>(1024u, master_block * 2u + 480u));
+                std::vector<int32_t> tmp(static_cast<size_t>(in_ch) * kMaxBlock, 0);
+                std::vector<const int32_t *> tmp_ptrs(in_ch, nullptr);
+                for (uint32_t c = 0u; c < in_ch; ++c) tmp_ptrs[c] = tmp.data() + static_cast<size_t>(c) * kMaxBlock;
+                cap_ready.store(true, std::memory_order_release);
+
+                DWORD task = 0;
+                HANDLE mm = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task);
+                enable_ftz();
+                cc->Start();
+                while (cap_run.load(std::memory_order_acquire)) {
+                    UINT32 pk = 0u;
+                    bool had_pkt = false;
+                    while (cap_run.load(std::memory_order_acquire) && SUCCEEDED(cap->GetNextPacketSize(&pk)) && pk > 0u) {
+                        had_pkt = true;
+                        BYTE *data = nullptr;
+                        UINT32 fr = 0u;
+                        DWORD fl = 0u;
+                        if (FAILED(cap->GetBuffer(&data, &fr, &fl, nullptr, nullptr))) break;
+                        uint32_t off = 0u;
+                        while (off < fr) {
+                            const uint32_t take = std::min<uint32_t>(fr - off, kMaxBlock);
+                            for (uint32_t c = 0u; c < in_ch; ++c) {
+                                int32_t *d = tmp.data() + static_cast<size_t>(c) * kMaxBlock;
+                                for (uint32_t i = 0u; i < take; ++i) {
+                                    if ((fl & AUDCLNT_BUFFERFLAGS_SILENT) != 0u) { d[i] = 0; continue; }
+                                    const size_t k = static_cast<size_t>(off + i) * cap_nch + c;
+                                    if (cap_float) d[i] = f_to_s24(reinterpret_cast<const float *>(data)[k]);
+                                    else if (cap_bits == 16u) d[i] = static_cast<int32_t>(reinterpret_cast<const int16_t *>(data)[k]) << 8;
+                                    else if (cap_bits == 24u) {
+                                        const uint8_t *b = data + k * 3u;
+                                        uint32_t u = static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8u) | (static_cast<uint32_t>(b[2]) << 16u);
+                                        if ((u & 0x00800000u) != 0u) u |= 0xFF000000u;
+                                        d[i] = static_cast<int32_t>(u);
+                                    } else d[i] = reinterpret_cast<const int32_t *>(data)[k] >> 8;
+                                }
+                            }
+                            split_in_ring.push_planar(tmp_ptrs.data(), in_ch, take);
+                            off += take;
+                        }
+                        cap->ReleaseBuffer(fr);
+                    }
+                    if (!had_pkt) Sleep(2);
+                }
+                cc->Stop();
+                if (mm) AvRevertMmThreadCharacteristics(mm);
+                if (cf) CoTaskMemFree(cf);
+                rel(cap); rel(cc); rel(dev); rel(en);
+                return;
+            } while (false);
+            if (cf) CoTaskMemFree(cf);
+            rel(cap); rel(cc); rel(dev); rel(en);
+            cap_failed.store(true, std::memory_order_release);
+        });
+        for (int i = 0; i < 1500 && !cap_ready.load(std::memory_order_acquire) && !cap_failed.load(std::memory_order_acquire); ++i) {
+            Sleep(1);
+        }
+        if (cap_failed.load(std::memory_order_acquire) || !cap_ready.load(std::memory_order_acquire)) {
+            stop_capture_worker();
+            return false;
+        }
+        return true;
+    }
+
+    bool try_run_asio_loop(const std::string &drv_name, bool use_split_in = false, bool disable_asio_in = false) {
         /* Dedicated STA COM apartment + hidden HWND for all ASIO COM lifecycle calls */
         StaCom sta_com;
         if (!sta_com.ok) return false;
@@ -546,21 +699,28 @@ struct AudioDevice::Impl {
         }
 
         out_name = matched_name;
-        in_name  = matched_name;
-        in_ch    = std::min<uint32_t>(static_cast<uint32_t>(std::max<long>(0, ni)), kMaxIo);
+        if (!use_split_in && !disable_asio_in) {
+            in_name = matched_name;
+            in_ch   = std::min<uint32_t>(static_cast<uint32_t>(std::max<long>(0, ni)), kMaxIo);
+        } else if (disable_asio_in) {
+            in_name.clear();
+            in_ch = 0u;
+        }
         out_ch   = std::min<uint32_t>(static_cast<uint32_t>(std::max<long>(0, no)), kMaxIo);
         rate     = static_cast<uint32_t>(cur_sr);
         block    = static_cast<uint32_t>(req_blk);
         asio_buf_size = block;
+        asio_uses_split_in = use_split_in;
 
+        const uint32_t asio_in_ch = (use_split_in || disable_asio_in) ? 0u : in_ch;
         asio_bufs.clear();
-        asio_bufs.reserve(static_cast<size_t>(in_ch) + static_cast<size_t>(out_ch));
-        asio_in_types.assign(in_ch, kAsioSampleTypeInt32LSB);
+        asio_bufs.reserve(static_cast<size_t>(asio_in_ch) + static_cast<size_t>(out_ch));
+        asio_in_types.assign(asio_in_ch, kAsioSampleTypeInt32LSB);
         asio_out_types.assign(out_ch, kAsioSampleTypeInt32LSB);
-        in_ch_names.assign(in_ch, {});
+        if (!use_split_in) in_ch_names.assign(asio_in_ch, {});
         out_ch_names.assign(out_ch, {});
 
-        for (uint32_t c = 0u; c < in_ch; ++c) {
+        for (uint32_t c = 0u; c < asio_in_ch; ++c) {
             SovereignAsioBufInfo bi{};
             bi.isInput = 1;
             bi.channelNum = static_cast<long>(c);
@@ -602,8 +762,12 @@ struct AudioDevice::Impl {
         in_buf.assign(static_cast<size_t>(std::max<uint32_t>(in_ch, 1u)) * kMaxBlock, 0);
         out_buf.assign(static_cast<size_t>(std::max<uint32_t>(out_ch, 1u)) * kMaxBlock, 0);
         in_ptr.resize(std::max<uint32_t>(in_ch, 1u));
+        in_mut_ptr.resize(std::max<uint32_t>(in_ch, 1u));
         out_ptr.resize(std::max<uint32_t>(out_ch, 1u));
-        for (size_t c = 0; c < in_ptr.size(); ++c) in_ptr[c] = in_buf.data() + c * kMaxBlock;
+        for (size_t c = 0; c < in_ptr.size(); ++c) {
+            in_mut_ptr[c] = in_buf.data() + c * kMaxBlock;
+            in_ptr[c]     = in_mut_ptr[c];
+        }
         for (size_t c = 0; c < out_ptr.size(); ++c) out_ptr[c] = out_buf.data() + c * kMaxBlock;
 
         SovereignAsioCallbacks cbs{};
@@ -660,28 +824,86 @@ struct AudioDevice::Impl {
     void thread_main() {
         using_asio = false;
         using_loopback = cfg.wasapi_loopback;
+        loopback_same_as_output = false;
+        split_duplex = false;
         asio_fallback = false;
+        asio_uses_split_in = false;
+        in_name.clear();
+        out_name.clear();
+        in_endpoint_id.clear();
+        out_endpoint_id.clear();
         in_ch_names.clear();
         out_ch_names.clear();
+
+        /* Resolve effective input/output endpoints (Split Duplex vs legacy single-name config) */
+        EndpointConfig eff_in  = cfg.input;
+        EndpointConfig eff_out = cfg.output;
         std::string target_name = cfg.name;
         bool asio_requested = false;
-        if (target_name.rfind("WASAPI_LOOPBACK", 0) == 0) {
-            using_loopback = true;
-            target_name = (target_name.size() > 16u && target_name[15] == ':') ? target_name.substr(16) : std::string();
-        } else if (target_name.rfind("ASIO:", 0) == 0) {
-            asio_requested = true;
-            const std::string drv = target_name.substr(5);
-            if (try_run_asio_loop(drv)) {
-                return;
+
+        if (cfg.use_split_endpoints) {
+            if (eff_out.kind == EndpointKind::Asio) {
+                asio_requested = true;
+                const bool same_asio = (eff_in.kind == EndpointKind::Asio && eff_in.id == eff_out.id);
+                const bool has_split_wasapi_in = (eff_in.kind == EndpointKind::WasapiCapture || eff_in.kind == EndpointKind::WasapiLoopback);
+                const bool disable_in = (eff_in.kind == EndpointKind::Disabled || eff_in.kind == EndpointKind::CrossLink);
+                bool cap_started = false;
+                if (has_split_wasapi_in) {
+                    cap_started = start_wasapi_capture_worker(eff_in, cfg.sample_rate, cfg.block);
+                    using_loopback = (eff_in.kind == EndpointKind::WasapiLoopback) && cap_started;
+                    loopback_same_as_output = false; /* Output is ASIO, Input is WASAPI Loopback -> distinct interfaces */
+                    split_duplex = cap_started;
+                }
+                const bool ok_asio = try_run_asio_loop(eff_out.id, cap_started, disable_in || (!same_asio && !cap_started));
+                stop_capture_worker();
+                if (ok_asio) {
+                    return;
+                }
+                if (cfg.strict_asio || g_custom_asio_factory.load(std::memory_order_acquire) != nullptr) {
+                    err = "ASIO driver '" + eff_out.id + "' failed to initialize";
+                    status.store(-1, std::memory_order_release);
+                    return;
+                }
+                /* Fallback to default WASAPI render while preserving user's chosen Input endpoint */
+                asio_fallback = true;
+                eff_out.kind = EndpointKind::WasapiRender;
+                eff_out.id.clear();
+            } else if ((eff_out.kind == EndpointKind::Disabled || eff_out.kind == EndpointKind::CrossLink) &&
+                       eff_in.kind == EndpointKind::Asio) {
+                asio_requested = true;
+                if (try_run_asio_loop(eff_in.id, false, false)) {
+                    return;
+                }
+                if (cfg.strict_asio || g_custom_asio_factory.load(std::memory_order_acquire) != nullptr) {
+                    err = "ASIO input driver '" + eff_in.id + "' failed to initialize";
+                    status.store(-1, std::memory_order_release);
+                    return;
+                }
+                asio_fallback = true;
+                eff_in.kind = EndpointKind::WasapiCapture;
+                eff_in.id.clear();
             }
-            if (cfg.strict_asio || g_custom_asio_factory.load(std::memory_order_acquire) != nullptr) {
-                err = "ASIO driver '" + drv + "' failed to initialize";
-                status.store(-1, std::memory_order_release);
-                return;
+            target_name = eff_out.id;
+            using_loopback = (eff_in.kind == EndpointKind::WasapiLoopback);
+        } else {
+            if (target_name.rfind("WASAPI_LOOPBACK", 0) == 0) {
+                using_loopback = true;
+                target_name = (target_name.size() > 16u && target_name[15] == ':') ? target_name.substr(16) : std::string();
+            } else if (target_name.rfind("ASIO:", 0) == 0) {
+                asio_requested = true;
+                const std::string drv = target_name.substr(5);
+                if (try_run_asio_loop(drv, false, false)) {
+                    return;
+                }
+                if (cfg.strict_asio || g_custom_asio_factory.load(std::memory_order_acquire) != nullptr) {
+                    err = "ASIO driver '" + drv + "' failed to initialize";
+                    status.store(-1, std::memory_order_release);
+                    return;
+                }
+                /* Hardware ASIO driver refused open/exclusive lock or unsupported format -> fall back cleanly to WASAPI */
+                asio_fallback = true;
+                target_name = drv;
             }
-            /* Hardware ASIO driver refused open/exclusive lock or unsupported format -> fall back cleanly to WASAPI */
-            asio_fallback = true;
-            target_name = drv;
         }
         Com com;
         IMMDeviceEnumerator *en = nullptr;
@@ -694,16 +916,48 @@ struct AudioDevice::Impl {
         auto fail = [&](const char *m) { err = m; status.store(-1, std::memory_order_release); };
         do {
             if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&en)))) { fail("MMDeviceEnumerator failed"); break; }
-            rdev = find_endpoint(en, eRender, target_name, true);
+            const bool render_disabled = cfg.use_split_endpoints &&
+                (eff_out.kind == EndpointKind::Disabled || eff_out.kind == EndpointKind::CrossLink);
+            rdev = find_endpoint(en, eRender, render_disabled ? "" : target_name, true);
             if (rdev == nullptr && asio_requested) {
                 rdev = find_endpoint(en, eRender, "", true);
             }
             if (rdev == nullptr) { fail("render endpoint not found"); break; }
-            out_name = friendly(rdev);
-            if (!using_loopback) {
-                const std::string cap_q = !cfg.capture_name.empty() ? cfg.capture_name : target_name;
-                cdev = find_endpoint(en, eCapture, cap_q, true);
-                if (cdev == nullptr) cdev = find_endpoint(en, eCapture, "", true);
+            out_endpoint_id = endpoint_id_str(rdev);
+            out_name = render_disabled ? "Вимкнено" : friendly(rdev);
+
+            IMMDevice *cap_src_dev = nullptr;
+            if (cfg.use_split_endpoints) {
+                if (eff_in.kind == EndpointKind::WasapiLoopback) {
+                    cdev = find_endpoint(en, eRender, eff_in.id, true);
+                    if (cdev == nullptr) cdev = find_endpoint(en, eRender, "", true);
+                    cap_src_dev = cdev;
+                    in_endpoint_id = endpoint_id_str(cdev);
+                    using_loopback = (cdev != nullptr);
+                    loopback_same_as_output = (!render_disabled && using_loopback && !in_endpoint_id.empty() && in_endpoint_id == out_endpoint_id);
+                    split_duplex = (!loopback_same_as_output);
+                } else if (eff_in.kind == EndpointKind::WasapiCapture) {
+                    cdev = find_endpoint(en, eCapture, eff_in.id, true);
+                    if (cdev == nullptr) cdev = find_endpoint(en, eCapture, "", true);
+                    cap_src_dev = cdev;
+                    in_endpoint_id = endpoint_id_str(cdev);
+                    using_loopback = false;
+                    loopback_same_as_output = false;
+                    split_duplex = true;
+                } else {
+                    cap_src_dev = nullptr;
+                    using_loopback = false;
+                    loopback_same_as_output = false;
+                }
+            } else {
+                if (!using_loopback) {
+                    const std::string cap_q = !cfg.capture_name.empty() ? cfg.capture_name : target_name;
+                    cdev = find_endpoint(en, eCapture, cap_q, true);
+                    if (cdev == nullptr) cdev = find_endpoint(en, eCapture, "", true);
+                }
+                cap_src_dev = using_loopback ? rdev : cdev;
+                in_endpoint_id = endpoint_id_str(cap_src_dev);
+                loopback_same_as_output = using_loopback;
             }
             if (FAILED(rdev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&rc))) || FAILED(rc->GetMixFormat(&rf))) { fail("render client failed"); break; }
 
@@ -748,7 +1002,6 @@ struct AudioDevice::Impl {
             block = cap;
 
             uint32_t active_in_nch = 0u;
-            IMMDevice *cap_src_dev = using_loopback ? rdev : cdev;
             if (cap_src_dev != nullptr && SUCCEEDED(cap_src_dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&cc))) &&
                 SUCCEEDED(cc->GetMixFormat(&cf))) {
                 WAVEFORMATEXTENSIBLE req_cf{};
@@ -770,8 +1023,9 @@ struct AudioDevice::Impl {
                 const DWORD cap_auto_flags = lb_flag | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
                 HRESULT hr_cap = cc->Initialize(AUDCLNT_SHAREMODE_SHARED, cap_auto_flags, 10000000, 0, &req_cf.Format, nullptr);
                 bool cap_ok = false;
+                const std::string cap_friendly = friendly(cap_src_dev);
                 if (SUCCEEDED(hr_cap) && SUCCEEDED(cc->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&capture)))) {
-                    in_name       = using_loopback ? ("Loopback: " + out_name) : friendly(cap_src_dev);
+                    in_name       = using_loopback ? ("Loopback: " + cap_friendly) : cap_friendly;
                     in_ch         = std::min<uint32_t>(want_in_ch, kMaxIo);
                     in_float      = true;
                     in_bits       = 32u;
@@ -780,7 +1034,7 @@ struct AudioDevice::Impl {
                 } else if (cf->nSamplesPerSec == rate &&
                            SUCCEEDED(cc->Initialize(AUDCLNT_SHAREMODE_SHARED, lb_flag, 10000000, 0, cf, nullptr)) &&
                            SUCCEEDED(cc->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&capture)))) {
-                    in_name       = using_loopback ? ("Loopback: " + out_name) : friendly(cap_src_dev);
+                    in_name       = using_loopback ? ("Loopback: " + cap_friendly) : cap_friendly;
                     in_ch         = std::min<uint32_t>(cf->nChannels, kMaxIo);
                     in_float      = is_float(cf);
                     in_bits       = cf->wBitsPerSample;
@@ -864,21 +1118,25 @@ struct AudioDevice::Impl {
                 cb(in_ptr.data(), in_ch, out_ptr.data(), out_ch, n, mono_ns());
                 BYTE *dst = nullptr;
                 if (SUCCEEDED(render->GetBuffer(n, &dst))) {
-                    for (uint32_t i = 0; i < n; ++i)
-                        for (uint32_t c = 0; c < active_out_nch; ++c) {
-                            const int32_t v = c < out_ch ? out_buf[static_cast<size_t>(c) * kMaxBlock + i] : 0;
-                            const size_t k = static_cast<size_t>(i) * active_out_nch + c;
-                            if (out_float) reinterpret_cast<float *>(dst)[k] = s24_to_f(v);
-                            else if (out_bits == 16u) reinterpret_cast<int16_t *>(dst)[k] = static_cast<int16_t>(v >> 8);
-                            else if (out_bits == 24u) {
-                                uint8_t *b = dst + k * 3u;
-                                const uint32_t u = static_cast<uint32_t>(std::clamp<int32_t>(v, kS24Min, kS24Max));
-                                b[0] = static_cast<uint8_t>(u & 0xFFu);
-                                b[1] = static_cast<uint8_t>((u >> 8u) & 0xFFu);
-                                b[2] = static_cast<uint8_t>((u >> 16u) & 0xFFu);
-                            } else reinterpret_cast<int32_t *>(dst)[k] = v * 256;
-                        }
-                    render->ReleaseBuffer(n, 0);
+                    if (render_disabled) {
+                        render->ReleaseBuffer(n, AUDCLNT_BUFFERFLAGS_SILENT);
+                    } else {
+                        for (uint32_t i = 0; i < n; ++i)
+                            for (uint32_t c = 0; c < active_out_nch; ++c) {
+                                const int32_t v = c < out_ch ? out_buf[static_cast<size_t>(c) * kMaxBlock + i] : 0;
+                                const size_t k = static_cast<size_t>(i) * active_out_nch + c;
+                                if (out_float) reinterpret_cast<float *>(dst)[k] = s24_to_f(v);
+                                else if (out_bits == 16u) reinterpret_cast<int16_t *>(dst)[k] = static_cast<int16_t>(v >> 8);
+                                else if (out_bits == 24u) {
+                                    uint8_t *b = dst + k * 3u;
+                                    const uint32_t u = static_cast<uint32_t>(std::clamp<int32_t>(v, kS24Min, kS24Max));
+                                    b[0] = static_cast<uint8_t>(u & 0xFFu);
+                                    b[1] = static_cast<uint8_t>((u >> 8u) & 0xFFu);
+                                    b[2] = static_cast<uint8_t>((u >> 16u) & 0xFFu);
+                                } else reinterpret_cast<int32_t *>(dst)[k] = v * 256;
+                            }
+                        render->ReleaseBuffer(n, 0);
+                    }
                 }
                 calls.fetch_add(1u, std::memory_order_relaxed);
             }
@@ -1015,6 +1273,116 @@ std::vector<DeviceInfo> AudioDevice::list_asio_drivers() {
     return out;
 }
 
+std::vector<DeviceInfo> AudioDevice::list_input_endpoints() {
+    std::vector<DeviceInfo> out;
+    {
+        DeviceInfo dis{};
+        dis.name          = "Вимкнено";
+        dis.driver_type   = "Disabled";
+        dis.endpoint_kind = EndpointKind::Disabled;
+        dis.inputs        = 0u;
+        out.push_back(std::move(dis));
+    }
+    {
+        DeviceInfo lb{};
+        lb.name          = "Loopback (Звук ПК)";
+        lb.driver_type   = "LOOPBACK";
+        lb.endpoint_kind = EndpointKind::WasapiLoopback;
+        lb.endpoint_id   = "";
+        lb.inputs        = 2u;
+        lb.sample_rate   = 48000.0;
+        out.push_back(std::move(lb));
+    }
+    for (auto &rd : list()) {
+        DeviceInfo lbd{};
+        lbd.name          = "Loopback: " + rd.name;
+        lbd.driver_type   = "LOOPBACK";
+        lbd.endpoint_kind = EndpointKind::WasapiLoopback;
+        lbd.endpoint_id   = rd.name;
+        lbd.inputs        = std::max<uint32_t>(2u, rd.outputs);
+        lbd.sample_rate   = rd.sample_rate;
+        out.push_back(std::move(lbd));
+    }
+    Com com;
+    IMMDeviceEnumerator *en = nullptr;
+    if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&en))) && en) {
+        IMMDeviceCollection *col = nullptr;
+        if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col)) && col) {
+            UINT n = 0u;
+            col->GetCount(&n);
+            for (UINT i = 0u; i < n; ++i) {
+                IMMDevice *d = nullptr;
+                if (FAILED(col->Item(i, &d)) || !d) continue;
+                DeviceInfo info{};
+                info.name          = friendly(d);
+                info.driver_type   = "WASAPI-IN";
+                info.endpoint_kind = EndpointKind::WasapiCapture;
+                info.endpoint_id   = info.name;
+                IAudioClient *c = nullptr;
+                WAVEFORMATEX *f = nullptr;
+                if (SUCCEEDED(d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&c))) && SUCCEEDED(c->GetMixFormat(&f))) {
+                    info.inputs      = f->nChannels;
+                    info.sample_rate = f->nSamplesPerSec;
+                    CoTaskMemFree(f);
+                }
+                rel(c);
+                d->Release();
+                out.push_back(std::move(info));
+            }
+            col->Release();
+        }
+        en->Release();
+    }
+    for (auto &ad : list_asio_drivers()) {
+        ad.endpoint_kind = EndpointKind::Asio;
+        ad.endpoint_id   = ad.name;
+        out.push_back(std::move(ad));
+    }
+    {
+        DeviceInfo cl{};
+        cl.name          = "CrossLink Direct SHM";
+        cl.driver_type   = "CrossLink";
+        cl.endpoint_kind = EndpointKind::CrossLink;
+        cl.inputs        = 256u;
+        cl.sample_rate   = 48000.0;
+        out.push_back(std::move(cl));
+    }
+    return out;
+}
+
+std::vector<DeviceInfo> AudioDevice::list_output_endpoints() {
+    std::vector<DeviceInfo> out;
+    {
+        DeviceInfo dis{};
+        dis.name          = "Вимкнено";
+        dis.driver_type   = "Disabled";
+        dis.endpoint_kind = EndpointKind::Disabled;
+        dis.outputs       = 0u;
+        out.push_back(std::move(dis));
+    }
+    for (auto &rd : list()) {
+        rd.driver_type   = "WASAPI";
+        rd.endpoint_kind = EndpointKind::WasapiRender;
+        rd.endpoint_id   = rd.name;
+        out.push_back(std::move(rd));
+    }
+    for (auto &ad : list_asio_drivers()) {
+        ad.endpoint_kind = EndpointKind::Asio;
+        ad.endpoint_id   = ad.name;
+        out.push_back(std::move(ad));
+    }
+    {
+        DeviceInfo cl{};
+        cl.name          = "CrossLink Direct SHM";
+        cl.driver_type   = "CrossLink";
+        cl.endpoint_kind = EndpointKind::CrossLink;
+        cl.outputs       = 256u;
+        cl.sample_rate   = 48000.0;
+        out.push_back(std::move(cl));
+    }
+    return out;
+}
+
 std::vector<DeviceInfo> AudioDevice::list_all_os_devices() {
     std::vector<DeviceInfo> out;
     {
@@ -1087,8 +1455,12 @@ void AudioDevice::close() {
     I.status.store(3, std::memory_order_release); /* releases a thread still waiting for start() */
     if (I.wake_ev) SetEvent(I.wake_ev);
     if (I.th.joinable()) I.th.join();
+    I.stop_capture_worker();
     I.in_ch = I.out_ch = 0u;
     I.using_asio = false;
+    I.using_loopback = false;
+    I.loopback_same_as_output = false;
+    I.split_duplex = false;
 }
 
 bool AudioDevice::open_control_panel() {
@@ -1103,27 +1475,43 @@ bool AudioDevice::is_open() const { return impl_->opened; }
 bool AudioDevice::running() const { return impl_->running.load(std::memory_order_acquire); }
 bool AudioDevice::is_asio() const { return impl_->opened && impl_->using_asio; }
 bool AudioDevice::is_loopback() const { return impl_->opened && impl_->using_loopback; }
+bool AudioDevice::is_loopback_same_as_output() const { return impl_->opened && impl_->loopback_same_as_output; }
+bool AudioDevice::is_split_duplex() const { return impl_->opened && impl_->split_duplex; }
 uint32_t AudioDevice::inputs() const { return impl_->in_ch; }
 uint32_t AudioDevice::outputs() const { return impl_->out_ch; }
 uint32_t AudioDevice::block() const { return impl_->block; }
 uint32_t AudioDevice::sample_rate() const { return impl_->rate; }
 std::vector<std::string> AudioDevice::input_channel_names() const { return impl_->in_ch_names; }
 std::vector<std::string> AudioDevice::output_channel_names() const { return impl_->out_ch_names; }
+std::string AudioDevice::input_describe() const {
+    const Impl &I = *impl_;
+    if (!I.opened) return "Вимкнено";
+    return I.in_name.empty() ? "Вимкнено" : I.in_name;
+}
+std::string AudioDevice::output_describe() const {
+    const Impl &I = *impl_;
+    if (!I.opened) return "Вимкнено";
+    return I.out_name.empty() ? "Вимкнено" : I.out_name;
+}
 std::string AudioDevice::last_error() const { return impl_->err; }
 uint64_t AudioDevice::xruns() const { return impl_->xruns.load(std::memory_order_relaxed); }
 uint64_t AudioDevice::callbacks() const { return impl_->calls.load(std::memory_order_relaxed); }
 std::string AudioDevice::describe() const {
     const Impl &I = *impl_;
-    if (!I.opened) return "no device";
-    char b[280];
-    if (I.using_asio) {
-        std::snprintf(b, sizeof(b), "ASIO '%s' %u out / %u in %u Hz buffer %u",
+    if (!I.opened) return "немає пристрою";
+    char b[320];
+    if (I.using_asio && !I.split_duplex) {
+        std::snprintf(b, sizeof(b), "ASIO: %s (%u вих / %u вх, %u Гц, %u smp)",
                       I.out_name.c_str(), I.out_ch, I.in_ch, I.rate, I.block);
+    } else if (I.split_duplex) {
+        std::snprintf(b, sizeof(b), "Вхід: %s · Вихід: %s (%u Гц, %u smp)",
+                      I.in_name.empty() ? "Вимкнено" : I.in_name.c_str(),
+                      I.out_name.empty() ? "Вимкнено" : I.out_name.c_str(),
+                      I.rate, I.block);
     } else {
-        std::snprintf(b, sizeof(b), "WASAPI shared%s '%s' %u out / %u in%s%s %u Hz buffer %u",
-                      I.asio_fallback ? " (ASIO fallback)" : "",
-                      I.out_name.c_str(), I.out_ch, I.in_ch, I.in_ch ? " '" : "",
-                      I.in_ch ? (I.in_name + "'").c_str() : "", I.rate, I.block);
+        std::snprintf(b, sizeof(b), "%s%s (%u вих / %u вх, %u Гц, %u smp)",
+                      I.asio_fallback ? "WASAPI (резерв ASIO): " : "WASAPI: ",
+                      I.out_name.c_str(), I.out_ch, I.in_ch, I.rate, I.block);
     }
     return b;
 }
