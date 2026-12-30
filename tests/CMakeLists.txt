@@ -88,6 +88,12 @@ target_compile_options(test_daw_builtin_card_scroll_and_log_metering PRIVATE ${D
 add_test(NAME test_daw_builtin_card_scroll_and_log_metering COMMAND test_daw_builtin_card_scroll_and_log_metering)
 set_tests_properties(test_daw_builtin_card_scroll_and_log_metering PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 
+add_executable(test_daw_delete_all_tracks_silences_output test_daw_delete_all_tracks_silences_output.cpp)
+target_link_libraries(test_daw_delete_all_tracks_silences_output PRIVATE daw_engine)
+target_compile_options(test_daw_delete_all_tracks_silences_output PRIVATE ${DAW_WARN})
+add_test(NAME test_daw_delete_all_tracks_silences_output COMMAND test_daw_delete_all_tracks_silences_output)
+set_tests_properties(test_daw_delete_all_tracks_silences_output PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance

@@ -178,6 +178,10 @@ void DawUi::init_default_strips() {
         e_.track(i).aux_db[0].store(-6.0f, std::memory_order_relaxed);
         e_.track(i).aux_db[12].store(-8.0f, std::memory_order_relaxed);
         strips_.push_back({ StripType::Channel, i, 0u, true });
+        e_.track(i).exists.store(true, std::memory_order_release);
+    }
+    for (uint32_t i = active_ch_count_; i < kMaxTracks; ++i) {
+        e_.track(i).exists.store(false, std::memory_order_release);
     }
     e_.edit([this](RoutingPlan &p) {
         for (uint32_t i = 0; i < active_ch_count_; ++i) {
@@ -458,8 +462,12 @@ void DawUi::add_new_channel(bool stereo) {
     }
     popover_ = PopoverKind::None;
     if (chosen < kMaxTracks) {
+        e_.activate_track(chosen);
+        ch_base_fader_[chosen] = 0.0f;
+        ch_user_mute_[chosen] = false;
         ch_stereo_[chosen] = stereo;
         ch_pan_[chosen] = 0.0f;
+        sel_ = chosen;
         ++view_epoch_;
         say(stereo ? "Додано Стерео канал (ST)" : "Додано Моно канал (M)");
         build();
@@ -510,6 +518,23 @@ void DawUi::remove_strip(StripType type, uint32_t index) {
     for (auto &it : strips_) {
         if (it.type == type && it.index == index && it.visible) {
             it.visible = false;
+            if (type == StripType::Channel && index < kMaxTracks) {
+                e_.deactivate_track(index);
+                meters_[index] = 0.0f;
+                peaks_[index] = 0.0f;
+                const auto vis = visible_tracks();
+                if (vis.empty()) {
+                    sel_ = 0u;
+                    master_m_[0] = master_m_[1] = 0.0f;
+                    for (uint32_t b = 0; b < kBusCount; ++b) {
+                        bus_m_[b][0] = bus_m_[b][1] = 0.0f;
+                        bus_pk_[b][0] = bus_pk_[b][1] = 0.0f;
+                    }
+                } else if (sel_ == index) {
+                    sel_ = vis.front();
+                }
+            }
+            plan_ = e_.plan_copy();
             ++view_epoch_;
             build();
             return;
@@ -1151,6 +1176,13 @@ void DawUi::build_mixer_view() {
             if (sx + sw < clip_r.x - 4.0f || sx > clip_r.x + clip_r.w + 4.0f) continue; /* 60 FPS viewport culling */
             const Rect sr{ sx, clip_r.y + 2.0f, sw, clip_r.h - 4.0f };
             build_strip_controls(strips_[idxs[k]], sr, clip_r, fader_top_y);
+        }
+        if (p == 0u && idxs.empty() && visible_tracks().empty()) {
+            const float bw = 188.0f, bh = 34.0f;
+            add("mixer.empty.add_ch", "+ Додати доріжку", Kind::Primary,
+                { pr.x + (pr.w - bw) * 0.5f, pr.y + (pr.h - bh) * 0.5f, bw, bh },
+                [this] { add_new_channel(false); },
+                nullptr, P.blue, 8.0f);
         }
     }
 

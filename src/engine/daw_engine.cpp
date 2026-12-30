@@ -300,6 +300,60 @@ RoutingPlan Engine::plan_copy() const {
     return edit_;
 }
 
+void Engine::deactivate_track(uint32_t t) {
+    if (t >= kMaxTracks) return;
+    Track &tr = *tracks_[t];
+    tr.exists.store(false, std::memory_order_release);
+    tr.input_monitor.store(false, std::memory_order_relaxed);
+    tr.arm.store(false, std::memory_order_relaxed);
+    tr.p.solo.store(false, std::memory_order_relaxed);
+    tr.p.mute.store(false, std::memory_order_relaxed);
+    tr.pfl.store(false, std::memory_order_relaxed);
+    tr.afl.store(false, std::memory_order_relaxed);
+    tr.test_gen_mode.store(0u, std::memory_order_relaxed);
+    tr.dca.store(0u, std::memory_order_relaxed);
+    (void)tr.meter.take_peak();
+    edit([t](RoutingPlan &p) {
+        p.ch[t] = ChanRoute{};
+        p.ch[t].pgm = false;
+    });
+    flush_routing();
+    touch();
+}
+
+void Engine::activate_track(uint32_t t) {
+    if (t >= kMaxTracks) return;
+    Track &tr = *tracks_[t];
+    tr.p.fader_db.store(0.0f, std::memory_order_relaxed);
+    tr.p.trim_db.store(0.0f, std::memory_order_relaxed);
+    tr.p.pan.store(0.0f, std::memory_order_relaxed);
+    tr.p.mute.store(false, std::memory_order_relaxed);
+    tr.p.solo.store(false, std::memory_order_relaxed);
+    tr.arm.store(false, std::memory_order_relaxed);
+    tr.pfl.store(false, std::memory_order_relaxed);
+    tr.afl.store(false, std::memory_order_relaxed);
+    tr.input_monitor.store(true, std::memory_order_relaxed);
+    tr.test_gen_mode.store(0u, std::memory_order_relaxed);
+    tr.dca.store(0u, std::memory_order_relaxed);
+    (void)tr.meter.take_peak();
+    edit([t](RoutingPlan &p) {
+        p.ch[t] = ChanRoute{};
+        p.ch[t].in_kind = static_cast<uint8_t>(InKind::None);
+        p.ch[t].pgm = true;
+    });
+    tr.exists.store(true, std::memory_order_release);
+    flush_routing();
+    touch();
+}
+
+uint32_t Engine::active_track_count() const {
+    uint32_t c = 0u;
+    for (uint32_t i = 0u; i < kMaxTracks; ++i) {
+        if (tracks_[i]->exists.load(std::memory_order_acquire)) ++c;
+    }
+    return c;
+}
+
 void Engine::set_input(uint32_t t, InKind k, uint16_t ch) {
     if (t >= kMaxTracks) return;
     edit([&](RoutingPlan &p) { p.ch[t].in_kind = static_cast<uint8_t>(k); p.ch[t].in_ch = static_cast<uint16_t>(std::min<uint32_t>(ch, kMaxIo - 1u)); });
@@ -1790,7 +1844,14 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
 
     const bool onair = on_air_.load(std::memory_order_relaxed);
     bool any_solo = false;
-    if (!onair) for (uint32_t i = 0; i < kMaxTracks && !any_solo; ++i) any_solo = tracks_[i]->p.solo.load(std::memory_order_relaxed);
+    if (!onair) {
+        for (uint32_t i = 0; i < kMaxTracks && !any_solo; ++i) {
+            if (tracks_[i]->exists.load(std::memory_order_relaxed) &&
+                tracks_[i]->p.solo.load(std::memory_order_relaxed)) {
+                any_solo = true;
+            }
+        }
+    }
     bool cue_any = false;
 
     /* ================================ channels (Pass A: Input, Hot-Spare A/B, Pre-Fader DSP) ================================ */
@@ -1819,6 +1880,15 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
 
     for (uint32_t ti = 0; ti < kMaxTracks; ++ti) {
         Track &t = *tracks_[ti];
+        if (!t.exists.load(std::memory_order_relaxed)) {
+            ch_mode_[ti] = 0u;
+            ch_amx_grp_[ti] = 0u;
+            ch_dsp_ptr_[ti] = nullptr;
+            if (t.has_clip.load(std::memory_order_relaxed) && rolling) {
+                (void)t.play.read(clipbuf_.data(), n);
+            }
+            continue;
+        }
         const ChanRoute &r = P.ch[ti];
         const bool cx = xf && chg_[ti] != 0u;
         const ChanRoute &ro = cx ? PO.ch[ti] : r;

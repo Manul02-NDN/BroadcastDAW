@@ -187,6 +187,7 @@ struct DcaParams {
 
 struct Track {
     dsp::StripParams p;
+    std::atomic<bool> exists{true};                /* Step 2.1E: strictly false for deleted tracks (0 ghost audio) */
     std::atomic<bool> arm{false};
     std::atomic<bool> input_monitor{true};         /* MON: live input monitoring to bus/out */
     std::atomic<uint8_t> test_gen_mode{0u};        /* 0=Off, 1=Sine 1kHz -18dBFS, 2=Pink -20dBFS (disabled ON AIR) */
@@ -431,6 +432,9 @@ public:
     bool patch_cl_outputs(uint32_t n);
     bool patch_hw_inputs(uint32_t n);
     bool reset_tracks();
+    void deactivate_track(uint32_t t); /* Step 2.1E: hard deactivate & reset deleted track slot */
+    void activate_track(uint32_t t);   /* Step 2.1E: clean initialize newly created track slot */
+    uint32_t active_track_count() const;
     void update_routing();           /* republish the Silent-Skip mask */
     std::array<uint64_t, 4> active_cl_mask() const;
     bool flush_routing();            /* publishes a plan that found no free slot */
