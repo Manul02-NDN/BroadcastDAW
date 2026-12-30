@@ -145,7 +145,7 @@ int main() {
     CHECK(ui.grid_layout() == daw::ui::GridLayout::One, "grid layout reset to One");
     CHECK(ui.nle_timeline().audio_clips().empty(), "NLE clips cleared on new project");
     CHECK(ui.cartwall_pads().empty(), "Cartwall pads cleared on new project");
-    CHECK(std::fabs(eng->track(11).p.fader_db.load() - (-3.0f)) < 0.01f, "track 12 reset to default");
+    CHECK(std::fabs(eng->track(11).p.fader_db.load() - 0.0f) < 0.01f, "track 12 reset to default");
 
     /* 7. Reload saved Cyrillic .bdshow and verify 100% state restoration */
     CHECK(ui.load_project_from(show_dir, err), ("load_project_from failed: " + err).c_str());

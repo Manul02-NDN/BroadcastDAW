@@ -339,7 +339,10 @@ int main() {
         rcfg.rec_dir     = rec_dir.string();
         rcfg.preroll_sec = 0.0;
         e.set_low_disk_limit_bytes(64ull << 20);
-        for (uint32_t c = 0; c < kMaxTracks; ++c) e.track(c).arm = (c < 8u);
+        for (uint32_t c = 0; c < kMaxTracks; ++c) {
+            if (c < 8u) e.activate_track(c);
+            e.track(c).arm = (c < 8u);
+        }
         if (!e.start(rcfg, err) || !e.record()) {
             std::printf("FAIL disk-guard record start: %s\n", err.c_str());
             return 1;

@@ -312,6 +312,13 @@ void Engine::deactivate_track(uint32_t t) {
     tr.afl.store(false, std::memory_order_relaxed);
     tr.test_gen_mode.store(0u, std::memory_order_relaxed);
     tr.dca.store(0u, std::memory_order_relaxed);
+    tr.p.eq_on.store(false, std::memory_order_relaxed);
+    tr.p.gate_on.store(false, std::memory_order_relaxed);
+    tr.p.comp_on.store(false, std::memory_order_relaxed);
+    tr.p.clean.denoise_on.store(false, std::memory_order_relaxed);
+    tr.p.clean.dehum_on.store(false, std::memory_order_relaxed);
+    for (uint32_t a = 0u; a < kAux; ++a) tr.aux_db[a].store(-60.0f, std::memory_order_relaxed);
+    ch_chain_fx_[t].clear(fx_arena_);
     (void)tr.meter.take_peak();
     edit([t](RoutingPlan &p) {
         p.ch[t] = ChanRoute{};
@@ -335,6 +342,13 @@ void Engine::activate_track(uint32_t t) {
     tr.input_monitor.store(true, std::memory_order_relaxed);
     tr.test_gen_mode.store(0u, std::memory_order_relaxed);
     tr.dca.store(0u, std::memory_order_relaxed);
+    tr.p.eq_on.store(false, std::memory_order_relaxed);
+    tr.p.gate_on.store(false, std::memory_order_relaxed);
+    tr.p.comp_on.store(false, std::memory_order_relaxed);
+    tr.p.clean.denoise_on.store(false, std::memory_order_relaxed);
+    tr.p.clean.dehum_on.store(false, std::memory_order_relaxed);
+    for (uint32_t a = 0u; a < kAux; ++a) tr.aux_db[a].store(-60.0f, std::memory_order_relaxed);
+    ch_chain_fx_[t].clear(fx_arena_);
     (void)tr.meter.take_peak();
     edit([t](RoutingPlan &p) {
         p.ch[t] = ChanRoute{};
@@ -2021,7 +2035,8 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         const bool tand_unity = (tand_db == 0.0f && tandem_g_[ti] == 1.0f);
         const bool afv_unity = (ti >= lanvid::audio::AfvTallyController::kMaxGroups) ||
             (!afv_tally_.is_afv_active_for_group(ti) && afv_tally_.group_gain(ti) >= 0.999999f);
-        const bool unity = !cx && hs_clean_a && tand_unity && afv_unity && (imat == InputMatrix::Mono) && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
+        const bool has_chain_fx = (ch_chain_fx_[ti].count() > 0u);
+        const bool unity = !has_chain_fx && !cx && hs_clean_a && tand_unity && afv_unity && (imat == InputMatrix::Mono) && t.p.unity() && t.strip.gains_at_unity() && dca_db == 0.0f && !dca_mute;
 
         if (unity) {
             cap_track(ti, s);
@@ -2144,6 +2159,11 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         /* Pre-fader Broadcast DSP chain */
         bool sib_written = false;
         t.strip.process_pre(t.p, x, n, sib_buf_.data(), &sib_written);
+        if (has_chain_fx) {
+            float *r_tmp = pre_.data();
+            std::memcpy(r_tmp, x, static_cast<size_t>(n) * sizeof(float));
+            ch_chain_fx_[ti].process_stereo_rt(fx_arena_, x, r_tmp, n);
+        }
         if (sib_written) {
             acc(kAccCue, sib_buf_.data(), 1.0f, nullptr);
             acc(kAccCue + 1u, sib_buf_.data(), 1.0f, nullptr);

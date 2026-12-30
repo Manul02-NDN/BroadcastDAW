@@ -158,7 +158,32 @@ enum class PopoverKind : uint8_t {
     AudioMenu      = 7, /* Вибір аудіопристрою ASIO / WASAPI / CrossLink */
     TrackInMenu    = 8, /* Вибір входу доріжки (IN ▾) */
     TrackOutMenu   = 9, /* Вибір виходу доріжки (OUT ▾) */
-    MasterOutMenu  = 10 /* Вибір фізичного виходу Майстра (HW OUT ▾) */
+    MasterOutMenu  = 10, /* Вибір фізичного виходу Майстра (HW OUT ▾) */
+    AddFxMenu      = 11, /* Додати плагін на доріжку (+ Плагін ▾) */
+    AddSendMenu    = 12, /* Додати посил на доріжку (+ Посил ▾) */
+    TrackModMenu   = 13  /* Додати/прибрати модулі каналу (+ Модуль) */
+};
+
+enum class SendTargetKind : uint8_t {
+    Aux      = 0, /* Aux 1..16 */
+    MixMinus = 1, /* Mix-Minus 1..8 */
+    Stem     = 2, /* Sub / Stem 1..8 */
+    Iem      = 3  /* IEM 1..16 (maps to Aux 0..15) */
+};
+
+struct TrackFxSlot {
+    std::string name;
+    bool is_cfx = true;
+    dsp::ChainFxType chain_type = dsp::ChainFxType::TiltToneEQ;
+    int32_t chain_rack_idx = -1; /* index in e_.chain_fx(track) */
+    bool bypassed = false;
+};
+
+struct TrackSendSlot {
+    SendTargetKind kind = SendTargetKind::Aux;
+    uint32_t bus_idx = 0u;
+    bool pre_fader = false;
+    float level_db = -6.0f;
 };
 
 struct StripItem {
@@ -258,6 +283,25 @@ public:
     std::string pill_text() const;
     uint32_t pill_state() const { return st_.link.engine_state; }
     std::vector<uint32_t> visible_tracks() const;
+
+    /* Per-track clean naming, dynamic FX, Sends & Modules API */
+    std::string track_name(uint32_t idx) const;
+    void set_track_name(uint32_t idx, const std::string &utf8_name);
+    void begin_rename_track(uint32_t idx);
+    bool is_renaming_track(uint32_t idx) const { return focus_ == "rename.ch" && rename_track_idx_ == static_cast<int32_t>(idx); }
+    size_t track_fx_count(uint32_t idx) const { return (idx < kMaxTracks) ? track_fx_[idx].size() : 0u; }
+    size_t track_send_count(uint32_t idx) const { return (idx < kMaxTracks) ? track_sends_[idx].size() : 0u; }
+    const std::vector<TrackFxSlot> &track_fx_slots(uint32_t idx) const { return track_fx_[idx % kMaxTracks]; }
+    const std::vector<TrackSendSlot> &track_send_slots(uint32_t idx) const { return track_sends_[idx % kMaxTracks]; }
+    bool add_track_fx_cfx(uint32_t idx, const std::string &cfx_name);
+    bool add_track_fx_chain(uint32_t idx, dsp::ChainFxType fx_type);
+    bool remove_track_fx(uint32_t idx, size_t slot_idx);
+    bool toggle_track_fx_bypass(uint32_t idx, size_t slot_idx);
+    bool add_track_send(uint32_t idx, SendTargetKind kind, uint32_t bus_idx, float db = -6.0f, bool pre = false);
+    bool remove_track_send(uint32_t idx, size_t slot_idx);
+    void adjust_track_send_db(uint32_t idx, size_t slot_idx, float delta_db);
+    void toggle_track_send_pre(uint32_t idx, size_t slot_idx);
+    void reset_track_to_empty(uint32_t idx);
 
 private:
     struct FaderZone {
@@ -398,13 +442,32 @@ private:
 
     /* Strip registry, VCA & Mute Group state */
     std::vector<StripItem> strips_;
-    uint32_t active_ch_count_ = 20u;
+    uint32_t active_ch_count_ = 2u;
     uint32_t active_stem_count_ = 4u;
     uint32_t active_dca_count_ = 2u;
     uint32_t active_vca_count_ = 2u;
     uint32_t active_aux_count_ = 3u;
     uint32_t active_ret_count_ = 3u;
     uint32_t active_mm_count_ = 2u;
+
+    std::array<std::string, kMaxTracks> ch_names_{};
+    std::array<std::vector<TrackFxSlot>, kMaxTracks> track_fx_{};
+    std::array<std::vector<TrackSendSlot>, kMaxTracks> track_sends_{};
+    std::array<bool, kMaxTracks> ch_mod_eq_{};
+    std::array<bool, kMaxTracks> ch_mod_dyn_{};
+    std::array<bool, kMaxTracks> ch_mod_trim_{};
+    int32_t rename_track_idx_ = -1;
+    std::string rename_buf_;
+    uint32_t fx_menu_track_ = 0u;
+    size_t fx_menu_scroll_ = 0u;
+    bool fx_menu_tab_chain_ = false;
+    uint32_t send_menu_track_ = 0u;
+    size_t send_menu_scroll_ = 0u;
+    uint32_t mod_menu_track_ = 0u;
+    void sync_track_name_across_views(uint32_t idx);
+    void rebuild_track_chain_fx(uint32_t idx);
+    void save_track_ui_state(const std::string &show_dir) const;
+    void load_track_ui_state(const std::string &show_dir);
 
     std::array<float, kMaxTracks> ch_base_fader_{};
     std::array<bool, kMaxTracks> ch_stereo_{};

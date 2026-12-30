@@ -94,6 +94,12 @@ target_compile_options(test_daw_delete_all_tracks_silences_output PRIVATE ${DAW_
 add_test(NAME test_daw_delete_all_tracks_silences_output COMMAND test_daw_delete_all_tracks_silences_output)
 set_tests_properties(test_daw_delete_all_tracks_silences_output PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 
+add_executable(test_daw_clean_empty_tracks_dynamic_fx_sends_rename test_daw_clean_empty_tracks_dynamic_fx_sends_rename.cpp)
+target_link_libraries(test_daw_clean_empty_tracks_dynamic_fx_sends_rename PRIVATE daw_engine)
+target_compile_options(test_daw_clean_empty_tracks_dynamic_fx_sends_rename PRIVATE ${DAW_WARN})
+add_test(NAME test_daw_clean_empty_tracks_dynamic_fx_sends_rename COMMAND test_daw_clean_empty_tracks_dynamic_fx_sends_rename)
+set_tests_properties(test_daw_clean_empty_tracks_dynamic_fx_sends_rename PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance

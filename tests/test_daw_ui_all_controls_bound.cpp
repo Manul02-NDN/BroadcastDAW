@@ -208,9 +208,13 @@ int main() {
         if (u.active_modal() != ui::ModalKind::None || u.view() != ui::View::Mastering) dead.insert("modal.fullscreen");
         u.press("nav.mixer"); ++presses;
 
-        /* Plugin slot -> Modal -> Esc close */
-        u.press("st.0.0.peq"); ++presses; pressed.insert("st.0.0.peq");
-        if (u.active_modal() != ui::ModalKind::Dsp) dead.insert("st.0.0.peq");
+        /* Dynamic FX picker on clean empty channel + Bus plugin slot -> Modal -> Esc close */
+        u.press("st.0.0.fx.empty_add"); ++presses; pressed.insert("st.0.0.fx.empty_add");
+        if (u.active_popover() != ui::PopoverKind::AddFxMenu) dead.insert("st.0.0.fx.empty_add");
+        u.key_escape();
+        if (u.active_popover() != ui::PopoverKind::None) dead.insert("popover.close");
+        u.press("st.1.0.peq"); ++presses; pressed.insert("st.1.0.peq");
+        if (u.active_modal() != ui::ModalKind::Dsp) dead.insert("st.1.0.peq");
         u.key_escape();
         if (u.active_modal() != ui::ModalKind::None) dead.insert("modal.close");
 

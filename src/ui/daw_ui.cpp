@@ -96,14 +96,42 @@ constexpr float kTopBarH = 46.0f;
 constexpr float kSubBarH = 34.0f;
 constexpr double kPreroll[] = { 0.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0 };
 
-const char *kDefaultChNames[20] = {
-    "Ведучий 1", "Ведучий 2", "Гість 1", "Гість 2", "Гість 3", "Гість 4",
-    "Вокал Lead", "Бек-вокал 1", "Клавіші L", "Клавіші R",
-    "Гітара Ел.", "Гітара Ак.", "Бас-гітара", "Бочка (Kick)", "Малий (Snare)", "Хай-хет",
-    "Оверхед L", "Оверхед R", "Зал L", "Зал R"
-};
 const char *kStemNames[kStems] = { "Голоси", "Гурт", "Ударні", "Зал", "Стем 5", "Стем 6", "Стем 7", "Стем 8" };
 const char *kFxShort[4] = { "Plate", "Hall", "Room", "Delay" };
+
+dsp::ChainFxType cfx_name_to_chain_type(const std::string &name) {
+    if (name.find("Q-24") != std::string::npos || name.find("EQ") != std::string::npos) return dsp::ChainFxType::TiltToneEQ;
+    if (name.find("Voice") != std::string::npos || name.find("Room") != std::string::npos) return dsp::ChainFxType::VoiceSpectralCleaner;
+    if (name.find("Esser") != std::string::npos) return dsp::ChainFxType::DeEsserSplit;
+    if (name.find("Hum") != std::string::npos) return dsp::ChainFxType::DeHum50_60;
+    if (name.find("Plosive") != std::string::npos) return dsp::ChainFxType::PlosiveTamer;
+    if (name.find("Comp") != std::string::npos || name.find("VariMu") != std::string::npos || name.find("Multiband") != std::string::npos)
+        return dsp::ChainFxType::MultibandCompressor_4Band;
+    if (name.find("Limit") != std::string::npos || name.find("Maximizer") != std::string::npos)
+        return dsp::ChainFxType::BroadcastBrickwallLimiter;
+    if (name.find("Tape") != std::string::npos || name.find("Tube") != std::string::npos || name.find("Decap") != std::string::npos)
+        return dsp::ChainFxType::TapeWarmthSaturation;
+    if (name.find("Space") != std::string::npos || name.find("Chambers") != std::string::npos || name.find("Cloud") != std::string::npos)
+        return dsp::ChainFxType::VocalLushPlateReverb;
+    if (name.find("Echo") != std::string::npos || name.find("Delay") != std::string::npos)
+        return dsp::ChainFxType::TapStereoPingPongDelay;
+    if (name.find("Chorus") != std::string::npos || name.find("Dimension") != std::string::npos)
+        return dsp::ChainFxType::StereoChorus;
+    if (name.find("Sub") != std::string::npos || name.find("Bass") != std::string::npos)
+        return dsp::ChainFxType::SubharmonicEnhancer;
+    return dsp::ChainFxType::AirPresenceExciter;
+}
+
+std::string send_slot_label(const TrackSendSlot &s) {
+    const uint32_t n = s.bus_idx + 1u;
+    switch (s.kind) {
+    case SendTargetKind::Aux:      return "Aux " + std::to_string(n);
+    case SendTargetKind::MixMinus: return "N-1 " + std::to_string(n);
+    case SendTargetKind::Stem:     return "Sub " + std::to_string(n);
+    case SendTargetKind::Iem:      return "IEM " + std::to_string(n);
+    }
+    return "Aux " + std::to_string(n);
+}
 
 std::string f1(const char *fmt, double v) {
     char b[64];
@@ -166,31 +194,51 @@ DawUi::DawUi(Engine &e) : e_(e) {
 
 void DawUi::init_default_strips() {
     strips_.clear();
-    for (uint32_t i = 0; i < active_ch_count_; ++i) {
-        ch_base_fader_[i] = (i < 6u) ? 0.0f : (i < 14u ? -3.0f : -6.0f);
-        ch_stereo_[i] = (i >= 6u && i < 18u);
+    for (uint32_t i = 0u; i < kMaxTracks; ++i) {
+        ch_names_[i] = "Доріжка " + std::to_string(i + 1u);
+        track_fx_[i].clear();
+        track_sends_[i].clear();
+        ch_mod_eq_[i] = false;
+        ch_mod_dyn_[i] = false;
+        ch_mod_trim_[i] = false;
+        ch_base_fader_[i] = 0.0f;
+        ch_stereo_[i] = false;
         ch_pan_[i] = 0.0f;
-        ch_vca_group_[i] = (i < 6u) ? 0 : (i < 14u ? 1 : -1);
-        ch_mg_group_[i] = (i < 2u) ? 0 : (i < 6u ? 2 : (i < 18u ? 1 : 3));
-        e_.track(i).p.fader_db.store(ch_base_fader_[i], std::memory_order_relaxed);
-        e_.track(i).arm.store(i < 16u, std::memory_order_relaxed);
-        e_.track(i).dca.store(static_cast<uint16_t>(i < 8u ? 1u : (i < 16u ? 2u : 0u)), std::memory_order_relaxed);
-        e_.track(i).aux_db[0].store(-6.0f, std::memory_order_relaxed);
-        e_.track(i).aux_db[12].store(-8.0f, std::memory_order_relaxed);
-        strips_.push_back({ StripType::Channel, i, 0u, true });
-        e_.track(i).exists.store(true, std::memory_order_release);
-    }
-    for (uint32_t i = active_ch_count_; i < kMaxTracks; ++i) {
-        e_.track(i).exists.store(false, std::memory_order_release);
+        ch_vca_group_[i] = -1;
+        ch_mg_group_[i] = -1;
+        ch_user_mute_[i] = false;
+        auto &tr = e_.track(i);
+        tr.p.fader_db.store(0.0f, std::memory_order_relaxed);
+        tr.p.trim_db.store(0.0f, std::memory_order_relaxed);
+        tr.p.pan.store(0.0f, std::memory_order_relaxed);
+        tr.p.mute.store(false, std::memory_order_relaxed);
+        tr.p.solo.store(false, std::memory_order_relaxed);
+        tr.p.eq_on.store(false, std::memory_order_relaxed);
+        tr.p.gate_on.store(false, std::memory_order_relaxed);
+        tr.p.comp_on.store(false, std::memory_order_relaxed);
+        tr.p.clean.denoise_on.store(false, std::memory_order_relaxed);
+        tr.p.clean.dehum_on.store(false, std::memory_order_relaxed);
+        tr.arm.store(false, std::memory_order_relaxed);
+        tr.dca.store(0u, std::memory_order_relaxed);
+        for (uint32_t a = 0u; a < kAux; ++a) tr.aux_db[a].store(-60.0f, std::memory_order_relaxed);
+        e_.chain_fx(i).clear(e_.fx_arena());
+        const bool is_active = (i < active_ch_count_);
+        tr.exists.store(is_active, std::memory_order_release);
+        if (is_active) strips_.push_back({ StripType::Channel, i, 0u, true });
     }
     e_.edit([this](RoutingPlan &p) {
-        for (uint32_t i = 0; i < active_ch_count_; ++i) {
-            p.ch[i].pgm = true;
-            p.ch[i].clean = (i >= 6u);
-            p.ch[i].stem = static_cast<uint8_t>(i < 6u ? 1u : (i < 13u ? 2u : (i < 18u ? 3u : 4u)));
-            p.ch[i].aux_on = static_cast<uint16_t>((1u << (i < 2u ? 0u : (i < 6u ? 1u : 2u))) | (1u << 12u));
+        for (uint32_t i = 0u; i < kMaxTracks; ++i) {
+            p.ch[i] = ChanRoute{};
+            p.ch[i].pgm = (i < active_ch_count_);
+            p.ch[i].clean = false;
+            p.ch[i].stem = 0u;
+            p.ch[i].aux_on = 0u;
+            p.ch[i].aux_pre = 0u;
+            p.ch[i].nm1 = 0u;
+            p.ch[i].in_kind = static_cast<uint8_t>(InKind::None);
         }
     });
+    e_.flush_routing();
     for (uint32_t i = 0; i < active_stem_count_; ++i) strips_.push_back({ StripType::Stem, i, 1u, true });
     for (uint32_t i = 0; i < active_dca_count_; ++i) strips_.push_back({ StripType::Dca, i, 1u, true });
     for (uint32_t i = 0; i < active_vca_count_; ++i) strips_.push_back({ StripType::Vca, i, 1u, true });
@@ -463,17 +511,270 @@ void DawUi::add_new_channel(bool stereo) {
     popover_ = PopoverKind::None;
     if (chosen < kMaxTracks) {
         e_.activate_track(chosen);
+        ch_names_[chosen] = "Доріжка " + std::to_string(chosen + 1u);
+        track_fx_[chosen].clear();
+        track_sends_[chosen].clear();
+        ch_mod_eq_[chosen] = false;
+        ch_mod_dyn_[chosen] = false;
+        ch_mod_trim_[chosen] = false;
         ch_base_fader_[chosen] = 0.0f;
         ch_user_mute_[chosen] = false;
         ch_stereo_[chosen] = stereo;
         ch_pan_[chosen] = 0.0f;
+        ch_vca_group_[chosen] = -1;
+        ch_mg_group_[chosen] = -1;
+        if (chosen + 1u > active_ch_count_) active_ch_count_ = chosen + 1u;
         sel_ = chosen;
+        project_dirty_ = true;
+        plan_ = e_.plan_copy();
+        sync_track_name_across_views(chosen);
         ++view_epoch_;
-        say(stereo ? "Додано Стерео канал (ST)" : "Додано Моно канал (M)");
+        say(stereo ? ("Додано чисту Стерео доріжку: " + ch_names_[chosen]) : ("Додано чисту Моно доріжку: " + ch_names_[chosen]));
         build();
     } else {
         say("Досягнуто максимум каналів");
     }
+}
+
+std::string DawUi::track_name(uint32_t idx) const {
+    if (idx < kMaxTracks && !ch_names_[idx].empty()) return ch_names_[idx];
+    return "Доріжка " + std::to_string(idx + 1u);
+}
+
+void DawUi::sync_track_name_across_views(uint32_t idx) {
+    if (idx >= kMaxTracks) return;
+    if (patch_matrix_) {
+        /* Keep matrix view refreshed on next build */
+    }
+    if (nle_timeline_) {
+        /* Timeline reads track_name() dynamically when rendering */
+    }
+}
+
+void DawUi::set_track_name(uint32_t idx, const std::string &utf8_name) {
+    if (idx >= kMaxTracks) return;
+    std::string trimmed = utf8_name;
+    while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(trimmed.begin());
+    while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) trimmed.pop_back();
+    ch_names_[idx] = trimmed.empty() ? ("Доріжка " + std::to_string(idx + 1u)) : trimmed;
+    project_dirty_ = true;
+    sync_track_name_across_views(idx);
+    ++view_epoch_;
+    build();
+}
+
+void DawUi::begin_rename_track(uint32_t idx) {
+    if (idx >= kMaxTracks) return;
+    sel_ = idx;
+    rename_track_idx_ = static_cast<int32_t>(idx);
+    rename_buf_ = track_name(idx);
+    focus_ = "rename.ch";
+    popover_ = PopoverKind::None;
+    ++view_epoch_;
+    say("Введіть назву доріжки (Enter — зберегти, Esc — скасувати)");
+    build();
+}
+
+void DawUi::rebuild_track_chain_fx(uint32_t idx) {
+    if (idx >= kMaxTracks) return;
+    auto &rack = e_.chain_fx(idx);
+    rack.clear(e_.fx_arena());
+    for (size_t i = 0u; i < track_fx_[idx].size(); ++i) {
+        auto &sl = track_fx_[idx][i];
+        const dsp::ChainFxType tp = sl.is_cfx ? cfx_name_to_chain_type(sl.name) : sl.chain_type;
+        const int32_t arena_slot = rack.add_effect(e_.fx_arena(), tp, 1.0f, 0.72f);
+        sl.chain_rack_idx = (arena_slot >= 0) ? static_cast<int32_t>(rack.count() - 1u) : -1;
+        if (sl.chain_rack_idx >= 0) {
+            rack.set_bypass(static_cast<uint32_t>(sl.chain_rack_idx), sl.bypassed);
+        }
+    }
+    e_.touch();
+}
+
+bool DawUi::add_track_fx_cfx(uint32_t idx, const std::string &cfx_name) {
+    if (idx >= kMaxTracks || cfx_name.empty()) return false;
+    if (track_fx_[idx].size() >= dsp::kMaxChainFxPerChan) {
+        say("Досягнуто ліміт плагінів на доріжці (24)");
+        return false;
+    }
+    TrackFxSlot sl{};
+    sl.name = cfx_name;
+    sl.is_cfx = true;
+    sl.chain_type = cfx_name_to_chain_type(cfx_name);
+    sl.bypassed = false;
+    track_fx_[idx].push_back(std::move(sl));
+    rebuild_track_chain_fx(idx);
+    project_dirty_ = true;
+    ++view_epoch_;
+    say("Додано плагін " + cfx_name + " на " + track_name(idx));
+    build();
+    return true;
+}
+
+bool DawUi::add_track_fx_chain(uint32_t idx, dsp::ChainFxType fx_type) {
+    if (idx >= kMaxTracks) return false;
+    if (track_fx_[idx].size() >= dsp::kMaxChainFxPerChan) {
+        say("Досягнуто ліміт плагінів на доріжці (24)");
+        return false;
+    }
+    TrackFxSlot sl{};
+    sl.name = dsp::chain_fx_name(fx_type);
+    sl.is_cfx = false;
+    sl.chain_type = fx_type;
+    sl.bypassed = false;
+    track_fx_[idx].push_back(sl);
+    rebuild_track_chain_fx(idx);
+    project_dirty_ = true;
+    ++view_epoch_;
+    say("Додано ефект " + sl.name + " на " + track_name(idx));
+    build();
+    return true;
+}
+
+bool DawUi::remove_track_fx(uint32_t idx, size_t slot_idx) {
+    if (idx >= kMaxTracks || slot_idx >= track_fx_[idx].size()) return false;
+    const std::string removed = track_fx_[idx][slot_idx].name;
+    track_fx_[idx].erase(track_fx_[idx].begin() + static_cast<ptrdiff_t>(slot_idx));
+    rebuild_track_chain_fx(idx);
+    project_dirty_ = true;
+    ++view_epoch_;
+    say("Вилучено плагін " + removed);
+    build();
+    return true;
+}
+
+bool DawUi::toggle_track_fx_bypass(uint32_t idx, size_t slot_idx) {
+    if (idx >= kMaxTracks || slot_idx >= track_fx_[idx].size()) return false;
+    auto &sl = track_fx_[idx][slot_idx];
+    sl.bypassed = !sl.bypassed;
+    if (sl.chain_rack_idx >= 0) {
+        e_.chain_fx(idx).set_bypass(static_cast<uint32_t>(sl.chain_rack_idx), sl.bypassed);
+    }
+    e_.touch();
+    project_dirty_ = true;
+    ++view_epoch_;
+    build();
+    return true;
+}
+
+bool DawUi::add_track_send(uint32_t idx, SendTargetKind kind, uint32_t bus_idx, float db, bool pre) {
+    if (idx >= kMaxTracks) return false;
+    for (const auto &s : track_sends_[idx]) {
+        if (s.kind == kind && s.bus_idx == bus_idx) {
+            say("Посил " + send_slot_label(s) + " вже додано");
+            return false;
+        }
+    }
+    TrackSendSlot sl{};
+    sl.kind = kind;
+    sl.bus_idx = bus_idx;
+    sl.pre_fader = pre;
+    sl.level_db = std::clamp(db, -60.0f, 12.0f);
+    track_sends_[idx].push_back(sl);
+
+    if (kind == SendTargetKind::Aux || kind == SendTargetKind::Iem) {
+        const uint32_t a = bus_idx % kAux;
+        e_.track(idx).aux_db[a].store(sl.level_db, std::memory_order_relaxed);
+        e_.set_aux(idx, a, true, pre);
+    } else if (kind == SendTargetKind::MixMinus) {
+        e_.set_nm1(idx, static_cast<uint8_t>((bus_idx % kMixMinus) + 1u));
+    } else if (kind == SendTargetKind::Stem) {
+        e_.set_stem(idx, static_cast<uint8_t>((bus_idx % kStems) + 1u));
+    }
+    e_.flush_routing();
+    plan_ = e_.plan_copy();
+    project_dirty_ = true;
+    ++view_epoch_;
+    say("Додано посил " + send_slot_label(sl) + " на " + track_name(idx));
+    build();
+    return true;
+}
+
+bool DawUi::remove_track_send(uint32_t idx, size_t slot_idx) {
+    if (idx >= kMaxTracks || slot_idx >= track_sends_[idx].size()) return false;
+    const TrackSendSlot old = track_sends_[idx][slot_idx];
+    track_sends_[idx].erase(track_sends_[idx].begin() + static_cast<ptrdiff_t>(slot_idx));
+
+    if (old.kind == SendTargetKind::Aux || old.kind == SendTargetKind::Iem) {
+        const uint32_t a = old.bus_idx % kAux;
+        bool still_used = false;
+        for (const auto &s : track_sends_[idx]) {
+            if ((s.kind == SendTargetKind::Aux || s.kind == SendTargetKind::Iem) && (s.bus_idx % kAux) == a) {
+                still_used = true; break;
+            }
+        }
+        if (!still_used) {
+            e_.track(idx).aux_db[a].store(-60.0f, std::memory_order_relaxed);
+            e_.set_aux(idx, a, false, false);
+        }
+    } else if (old.kind == SendTargetKind::MixMinus) {
+        uint8_t next_nm1 = 0u;
+        for (const auto &s : track_sends_[idx]) {
+            if (s.kind == SendTargetKind::MixMinus) { next_nm1 = static_cast<uint8_t>((s.bus_idx % kMixMinus) + 1u); break; }
+        }
+        e_.set_nm1(idx, next_nm1);
+    } else if (old.kind == SendTargetKind::Stem) {
+        uint8_t next_stem = 0u;
+        for (const auto &s : track_sends_[idx]) {
+            if (s.kind == SendTargetKind::Stem) { next_stem = static_cast<uint8_t>((s.bus_idx % kStems) + 1u); break; }
+        }
+        e_.set_stem(idx, next_stem);
+    }
+    e_.flush_routing();
+    plan_ = e_.plan_copy();
+    project_dirty_ = true;
+    ++view_epoch_;
+    say("Вилучено посил " + send_slot_label(old));
+    build();
+    return true;
+}
+
+void DawUi::adjust_track_send_db(uint32_t idx, size_t slot_idx, float delta_db) {
+    if (idx >= kMaxTracks || slot_idx >= track_sends_[idx].size()) return;
+    auto &sl = track_sends_[idx][slot_idx];
+    sl.level_db = std::clamp(sl.level_db + delta_db, -60.0f, 12.0f);
+    if (sl.kind == SendTargetKind::Aux || sl.kind == SendTargetKind::Iem) {
+        e_.track(idx).aux_db[sl.bus_idx % kAux].store(sl.level_db, std::memory_order_relaxed);
+    }
+    e_.touch();
+    project_dirty_ = true;
+    ++view_epoch_;
+    build();
+}
+
+void DawUi::toggle_track_send_pre(uint32_t idx, size_t slot_idx) {
+    if (idx >= kMaxTracks || slot_idx >= track_sends_[idx].size()) return;
+    auto &sl = track_sends_[idx][slot_idx];
+    sl.pre_fader = !sl.pre_fader;
+    if (sl.kind == SendTargetKind::Aux || sl.kind == SendTargetKind::Iem) {
+        e_.set_aux(idx, sl.bus_idx % kAux, true, sl.pre_fader);
+        e_.flush_routing();
+        plan_ = e_.plan_copy();
+    }
+    project_dirty_ = true;
+    ++view_epoch_;
+    build();
+}
+
+void DawUi::reset_track_to_empty(uint32_t idx) {
+    if (idx >= kMaxTracks) return;
+    track_fx_[idx].clear();
+    track_sends_[idx].clear();
+    ch_mod_eq_[idx] = false;
+    ch_mod_dyn_[idx] = false;
+    ch_mod_trim_[idx] = false;
+    ch_base_fader_[idx] = 0.0f;
+    ch_pan_[idx] = 0.0f;
+    ch_user_mute_[idx] = false;
+    ch_vca_group_[idx] = -1;
+    ch_mg_group_[idx] = -1;
+    ch_names_[idx] = "Доріжка " + std::to_string(idx + 1u);
+    e_.activate_track(idx);
+    plan_ = e_.plan_copy();
+    project_dirty_ = true;
+    ++view_epoch_;
+    say("Канал скинуто до чистого стану: " + ch_names_[idx]);
+    build();
 }
 
 void DawUi::add_new_strip(StripType type) {
@@ -674,9 +975,10 @@ Color DawUi::strip_type_color(StripType t) const {
 std::string DawUi::strip_title(const StripItem &it) const {
     switch (it.type) {
     case StripType::Channel:
+        if (is_renaming_track(it.index)) return rename_buf_ + "|";
         if (it.index < kMaxTracks && st_.tandem.ch_names[it.index][0] != '\0')
             return std::string(st_.tandem.ch_names[it.index]);
-        return (it.index < 20u) ? std::string(kDefaultChNames[it.index]) : ("Канал " + std::to_string(it.index + 1u));
+        return track_name(it.index);
     case StripType::Stem:
         return std::string("Bus · ") + kStemNames[it.index % kStems];
     case StripType::Dca:
@@ -999,32 +1301,36 @@ void DawUi::build_topbar() {
 }
 
 float DawUi::strip_upper_height(const StripItem &it, bool compact_v) const {
+    const float row_step = compact_v ? 18.0f : 27.0f;
+    const float sec_hdr_h = compact_v ? 15.0f : 22.0f;
+    const bool is_ch = (it.type == StripType::Channel);
+    const bool show_eq_curve = is_ch && !compact_v && (ch_mod_eq_[it.index] || e_.track(it.index).p.eq_on.load());
+    const bool show_trim = is_ch && (strip_show_trim_ || ch_mod_trim_[it.index]);
+    const size_t fx_rows = is_ch ? std::clamp<size_t>(track_fx_[it.index].size(), 1u, 4u) : 2u;
+    const size_t snd_rows = is_ch ? std::clamp<size_t>(track_sends_[it.index].size(), 1u, 4u) : 0u;
+
     if (compact_v) {
-        float h = 42.0f; /* compact 2-row header: accent + #01/ST + title */
-        if (strip_show_trim_ && it.type == StripType::Channel) h += 19.0f;
-        if (strip_show_plugins_) {
-            h += 15.0f + (it.type == StripType::Channel ? 54.0f : 36.0f) + 2.0f;
-        }
-        if (strip_show_sends_ && it.type == StripType::Channel) h += 15.0f + 38.0f;
+        float h = is_ch ? 58.0f : 42.0f;
+        if (show_trim) h += 19.0f;
+        if (strip_show_plugins_) h += sec_hdr_h + static_cast<float>(fx_rows) * row_step + 2.0f;
+        if (strip_show_sends_ && is_ch) h += sec_hdr_h + static_cast<float>(snd_rows) * row_step + 2.0f;
         if (strip_show_routing_) {
-            if (it.type == StripType::Channel) h += (15.0f + 19.0f) + (15.0f + 20.0f);
-            else h += 15.0f + 20.0f;
+            if (is_ch) h += (sec_hdr_h + 19.0f) + (sec_hdr_h + 20.0f);
+            else h += sec_hdr_h + 20.0f;
         }
-        if (it.type == StripType::Channel) h += 18.0f;
+        if (is_ch) h += 18.0f;
         return h;
     }
-    float h = 72.0f; /* spacious header: accent + #01/ST + bold title + source badge */
-    if (it.type == StripType::Channel) h += 44.0f; /* Mini EQ Curve preview + 10px gap */
-    if (strip_show_trim_ && it.type == StripType::Channel) h += 30.0f;
-    if (strip_show_plugins_) {
-        h += 22.0f + (it.type == StripType::Channel ? 87.0f : 60.0f);
-    }
-    if (strip_show_sends_ && it.type == StripType::Channel) h += 22.0f + 60.0f;
+    float h = 72.0f; /* spacious header: accent + #01/ST + bold title + IN/MON */
+    if (show_eq_curve) h += 44.0f; /* Mini EQ Curve preview + 10px gap */
+    if (show_trim) h += 30.0f;
+    if (strip_show_plugins_) h += sec_hdr_h + static_cast<float>(fx_rows) * row_step + 6.0f;
+    if (strip_show_sends_ && is_ch) h += sec_hdr_h + static_cast<float>(snd_rows) * row_step + 6.0f;
     if (strip_show_routing_) {
-        if (it.type == StripType::Channel) h += (22.0f + 31.0f) + (22.0f + 33.0f); /* ГРУПИ + ВИХІД */
-        else h += 22.0f + 33.0f; /* ВИХІД */
+        if (is_ch) h += (sec_hdr_h + 31.0f) + (sec_hdr_h + 33.0f); /* ГРУПИ + ВИХІД */
+        else h += sec_hdr_h + 33.0f; /* ВИХІД */
     }
-    if (it.type == StripType::Channel) h += 36.0f; /* Clean spacious Pan / Stereo Balance bay */
+    if (is_ch) h += 36.0f; /* Clean spacious Pan / Stereo Balance bay */
     return h;
 }
 
@@ -1381,11 +1687,13 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
             [this, idx = it.index] { return e_.track(idx).input_monitor.load(); }, P.amber, 4.0f);
     }
 
-    /* 2. Mini EQ Curve bay (44px for Channel — drawn in draw_strip when full height) */
-    if (!compact_v && it.type == StripType::Channel) y += 44.0f;
+    /* 2. Mini EQ Curve bay (shown only when EQ module is added or EQ is active) */
+    const bool show_eq_curve = (!compact_v && it.type == StripType::Channel &&
+                                (ch_mod_eq_[it.index] || e_.track(it.index).p.eq_on.load()));
+    if (show_eq_curve) y += 44.0f;
 
     /* 3. Optional Trim */
-    if (strip_show_trim_ && it.type == StripType::Channel) {
+    if ((strip_show_trim_ || (it.type == StripType::Channel && ch_mod_trim_[it.index])) && it.type == StripType::Channel) {
         const float hw = (iw - 6.0f) * 0.5f;
         const float th = compact_v ? 16.0f : 22.0f;
         add(pfx + "trim.m", "Tr−", Kind::Button, { ix, y, hw, th },
@@ -1397,88 +1705,165 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
         y += compact_v ? 19.0f : 30.0f;
     }
 
-    /* 4. FX (3) + REAL CLICKABLE [+] BUTTON (23px rows, 4px vertical gap) */
+    /* 4. DYNAMIC FX SLOTS + CLICKABLE [+] / [+ Плагін ▾] + [●] Bypass + [×] Delete */
     if (strip_show_plugins_) {
-        add(pfx + "fx.add", "", Kind::Button, { sr.x + sr.w - 28.0f, y + plus_y_off, 18.0f, plus_h },
-            [this, it] {
-                if (it.type == StripType::Channel) { sel_ = it.index; dsp_bus_mode_ = false; }
-                modal_ = ModalKind::Dsp;
-                popover_ = PopoverKind::None;
-                ++view_epoch_;
-                say("Додавання / налаштування FX плагіна");
-                build();
-            }, nullptr, P.blue, 5.0f);
-        controls_.back().icon = Icon::Plus;
-        y += sec_hdr_h;
         const bool is_ch = (it.type == StripType::Channel);
-        const bool eq_on = is_ch ? e_.track(it.index).p.eq_on.load() : true;
-        const bool cln_on = is_ch ? (e_.track(it.index).p.gate_on.load() || e_.track(it.index).p.clean.denoise_on.load()) : false;
-        const bool cmp_on = is_ch ? e_.track(it.index).p.comp_on.load()
-                          : (it.type == StripType::Stem ? e_.bus(kBusStem0 + it.index).comp.on.load() : false);
-
-        auto add_plug_row = [&](const char *pid, const char *lbl, bool on, Color col, std::function<void()> on_bypass, ModalKind mk) {
-            add(pfx + pid + ".b", "●", Kind::Slot, { ix, y, 20.0f, row_h }, std::move(on_bypass), [on] { return on; }, col, 5.0f);
-            add(pfx + pid, lbl, Kind::Slot, { ix + 24.0f, y, iw - 24.0f, row_h },
-                [this, it, mk] {
-                    if (it.type == StripType::Channel) { sel_ = it.index; dsp_bus_mode_ = false; }
-                    else if (it.type == StripType::Stem) { dsp_bus_mode_ = true; dsp_bus_idx_ = 2u + (it.index % kStems); }
-                    modal_ = mk;
+        if (is_ch) {
+            add(pfx + "mod", "⚙", Kind::Button, { sr.x + sr.w - 50.0f, y + plus_y_off, 18.0f, plus_h },
+                [this, idx = it.index] {
+                    const bool same = (popover_ == PopoverKind::TrackModMenu && mod_menu_track_ == idx);
+                    mod_menu_track_ = idx;
+                    popover_ = same ? PopoverKind::None : PopoverKind::TrackModMenu;
+                    ++view_epoch_;
+                    build();
+                }, nullptr, P.cyan, 5.0f);
+        }
+        add(pfx + "fx.add", "", Kind::Button, { sr.x + sr.w - 28.0f, y + plus_y_off, 18.0f, plus_h },
+            [this, it, is_ch] {
+                if (is_ch) {
+                    const bool same = (popover_ == PopoverKind::AddFxMenu && fx_menu_track_ == it.index);
+                    fx_menu_track_ = it.index;
+                    fx_menu_scroll_ = 0u;
+                    popover_ = same ? PopoverKind::None : PopoverKind::AddFxMenu;
+                    ++view_epoch_;
+                    build();
+                } else {
+                    if (it.type == StripType::Stem) { dsp_bus_mode_ = true; dsp_bus_idx_ = 2u + (it.index % kStems); }
+                    modal_ = ModalKind::Dsp;
                     popover_ = PopoverKind::None;
                     ++view_epoch_;
                     build();
-                },
-                [on] { return on; }, col, 5.0f);
-            y += row_step;
-        };
+                }
+            }, nullptr, P.blue, 5.0f);
+        controls_.back().icon = Icon::Plus;
+        y += sec_hdr_h;
 
         if (is_ch) {
-            add_plug_row("pcln", "VoicePure-RXLive", cln_on, P.green,
-                [this, idx = it.index] { auto &f = e_.track(idx).p.gate_on; f.store(!f.load()); e_.touch(); build(); },
-                ModalKind::Clean);
+            const auto &fxs = track_fx_[it.index];
+            if (fxs.empty()) {
+                add(pfx + "fx.empty_add", "+ Плагін ▾", Kind::Slot, { ix, y, iw, row_h },
+                    [this, idx = it.index] {
+                        fx_menu_track_ = idx;
+                        fx_menu_scroll_ = 0u;
+                        popover_ = PopoverKind::AddFxMenu;
+                        ++view_epoch_;
+                        build();
+                    }, nullptr, P.blue, 5.0f);
+                y += row_step;
+            } else {
+                const size_t vis = std::min<size_t>(fxs.size(), 4u);
+                for (size_t fi = 0u; fi < vis; ++fi) {
+                    const auto &sl = fxs[fi];
+                    const bool on = !sl.bypassed;
+                    const Color col = sl.is_cfx ? P.green : P.blue;
+                    const std::string fpfx = pfx + "fx." + std::to_string(fi);
+                    const float rm_w = 20.0f;
+                    const float byp_w = 20.0f;
+                    const float name_w = std::max(40.0f, iw - byp_w - rm_w - 6.0f);
+                    add(fpfx + ".b", "●", Kind::Slot, { ix, y, byp_w, row_h },
+                        [this, idx = it.index, fi] { toggle_track_fx_bypass(idx, fi); },
+                        [on] { return on; }, col, 5.0f);
+                    add(fpfx, sl.name, Kind::Slot, { ix + byp_w + 3.0f, y, name_w, row_h },
+                        [this, idx = it.index, nm = sl.name, is_cfx = sl.is_cfx] {
+                            sel_ = idx;
+                            dsp_bus_mode_ = false;
+                            popover_ = PopoverKind::None;
+                            if (is_cfx) open_cfx_window(nm);
+                            else { modal_ = ModalKind::Dsp; ++view_epoch_; build(); }
+                        }, [on] { return on; }, col, 5.0f);
+                    add(fpfx + ".rm", "×", Kind::Button, { ix + iw - rm_w, y, rm_w, row_h },
+                        [this, idx = it.index, fi] { remove_track_fx(idx, fi); },
+                        nullptr, P.red, 5.0f);
+                    y += row_step;
+                }
+            }
+        } else if (it.type == StripType::Stem || it.type == StripType::Return) {
+            const bool cmp_on = (it.type == StripType::Stem ? e_.bus(kBusStem0 + it.index).comp.on.load()
+                               : e_.fx_params(it.index).on.load());
+            auto add_bus_plug = [&](const char *pid, const char *lbl, bool on, Color col, std::function<void()> on_byp, ModalKind mk) {
+                add(pfx + pid + ".b", "●", Kind::Slot, { ix, y, 20.0f, row_h }, std::move(on_byp), [on] { return on; }, col, 5.0f);
+                add(pfx + pid, lbl, Kind::Slot, { ix + 24.0f, y, iw - 24.0f, row_h },
+                    [this, it, mk] {
+                        if (it.type == StripType::Stem) { dsp_bus_mode_ = true; dsp_bus_idx_ = 2u + (it.index % kStems); }
+                        modal_ = mk; popover_ = PopoverKind::None; ++view_epoch_; build();
+                    }, [on] { return on; }, col, 5.0f);
+                y += row_step;
+            };
+            add_bus_plug("peq", "ChronoQ-24", true, P.green,
+                [this, it] {
+                    if (it.type == StripType::Stem) {
+                        auto &f = e_.bus(kBusStem0 + it.index).duck_on;
+                        f.store(!f.load());
+                        e_.touch();
+                    } else if (it.type == StripType::Return) {
+                        auto &f = e_.fx_params(it.index).duck_on;
+                        f.store(!f.load());
+                        e_.touch();
+                    }
+                    ++view_epoch_;
+                    build();
+                }, ModalKind::Dsp);
+            add_bus_plug("pcmp", it.type == StripType::Return ? "ChronoSpace-FDN" : "ChronoGlue-Bus",
+                cmp_on, P.blue,
+                [this, it] {
+                    if (it.type == StripType::Stem) { auto &f = e_.bus(kBusStem0 + it.index).comp.on; f.store(!f.load()); e_.touch(); }
+                    else if (it.type == StripType::Return) { auto &f = e_.fx_params(it.index).on; f.store(!f.load()); e_.touch(); }
+                    build();
+                }, it.type == StripType::Return ? ModalKind::Automix : ModalKind::Comp);
         }
-        add_plug_row("peq", "ChronoQ-24", eq_on, P.green,
-            [this, it] {
-                if (it.type == StripType::Channel) { auto &f = e_.track(it.index).p.eq_on; f.store(!f.load()); e_.touch(); }
-                build();
-            }, ModalKind::Dsp);
-        add_plug_row("pcmp", it.type == StripType::Return ? "ChronoSpace-FDN" : (it.type == StripType::Stem ? "ChronoGlue-Bus" : "OptoLA-Smooth"),
-            cmp_on, P.blue,
-            [this, it] {
-                if (it.type == StripType::Channel) { auto &f = e_.track(it.index).p.comp_on; f.store(!f.load()); e_.touch(); }
-                else if (it.type == StripType::Stem) { auto &f = e_.bus(kBusStem0 + it.index).comp.on; f.store(!f.load()); e_.touch(); }
-                else if (it.type == StripType::Return) { auto &f = e_.fx_params(it.index).on; f.store(!f.load()); e_.touch(); }
-                build();
-            }, it.type == StripType::Return ? ModalKind::Automix : ModalKind::Comp);
         y += compact_v ? 2.0f : 6.0f;
     }
 
-    /* 5. ПОСИЛИ (2) + REAL CLICKABLE [+] BUTTON (23px rows, 4px gap) */
+    /* 5. DYNAMIC ПОСИЛИ + CLICKABLE [+] / [+ Посил ▾] + [Pre/Post] + [×] Delete */
     const bool ultra_compact = (sr.h < 270.0f);
     if (!ultra_compact && strip_show_sends_ && it.type == StripType::Channel) {
         add(pfx + "snd.add", "", Kind::Button, { sr.x + sr.w - 28.0f, y + plus_y_off, 18.0f, plus_h },
             [this, idx = it.index] {
-                const uint16_t amask = plan_.ch[idx].aux_on;
-                uint32_t next_aux = (amask & 1u) ? ((amask & 2u) ? 2u : 1u) : 0u;
-                e_.edit([idx, next_aux](RoutingPlan &p) { p.ch[idx].aux_on ^= static_cast<uint16_t>(1u << next_aux); });
-                plan_ = e_.plan_copy();
+                const bool same = (popover_ == PopoverKind::AddSendMenu && send_menu_track_ == idx);
+                send_menu_track_ = idx;
+                send_menu_scroll_ = 0u;
+                popover_ = same ? PopoverKind::None : PopoverKind::AddSendMenu;
                 ++view_epoch_;
-                say("Оновлено Aux " + std::to_string(next_aux + 1u) + " на каналі #" + std::to_string(idx + 1u));
                 build();
             }, nullptr, P.amber, 5.0f);
         controls_.back().icon = Icon::Plus;
         y += sec_hdr_h;
-        const uint16_t amask = plan_.ch[it.index].aux_on;
-        const uint32_t first_aux = (amask & 1u) ? 0u : ((amask & 2u) ? 1u : 2u);
-        const float adb = e_.track(it.index).aux_db[first_aux].load();
-        add(pfx + "aux", "Aux " + std::to_string(first_aux + 1u) + f1("  %.0f dB", adb), Kind::Slot, { ix, y, iw, row_h },
-            [this, first_aux] { jump_to_strip(StripType::Aux, first_aux); },
-            [amask, first_aux] { return (amask & (1u << first_aux)) != 0u; }, P.amber, 5.0f);
-        y += row_step;
-        const float rdb = e_.track(it.index).aux_db[12].load();
-        add(pfx + "ret", "FX 1 Plate" + f1("  %.0f dB", rdb), Kind::Slot, { ix, y, iw, row_h },
-            [this] { jump_to_strip(StripType::Return, 0u); },
-            [amask] { return (amask & (1u << 12u)) != 0u; }, P.purple, 5.0f);
-        y += compact_v ? 20.0f : 33.0f;
+
+        const auto &sends = track_sends_[it.index];
+        if (sends.empty()) {
+            add(pfx + "snd.empty_add", "+ Посил ▾", Kind::Slot, { ix, y, iw, row_h },
+                [this, idx = it.index] {
+                    send_menu_track_ = idx;
+                    send_menu_scroll_ = 0u;
+                    popover_ = PopoverKind::AddSendMenu;
+                    ++view_epoch_;
+                    build();
+                }, nullptr, P.amber, 5.0f);
+            y += row_step;
+        } else {
+            const size_t vis = std::min<size_t>(sends.size(), 4u);
+            for (size_t si = 0u; si < vis; ++si) {
+                const auto &sl = sends[si];
+                const std::string spfx = pfx + "snd." + std::to_string(si);
+                const float rm_w = 20.0f;
+                const float pre_w = 28.0f;
+                const float lbl_w = std::max(44.0f, iw - pre_w - rm_w - 6.0f);
+                const std::string lbl = send_slot_label(sl) + f1(" %.0fdB", sl.level_db);
+                const Color scol = (sl.kind == SendTargetKind::Aux || sl.kind == SendTargetKind::Iem) ? P.amber
+                                 : (sl.kind == SendTargetKind::MixMinus ? P.blue : P.green);
+                add(spfx, lbl, Kind::Slot, { ix, y, lbl_w, row_h },
+                    [this, idx = it.index, si] { adjust_track_send_db(idx, si, (track_sends_[idx][si].level_db >= 0.0f) ? -6.0f : 3.0f); },
+                    [] { return true; }, scol, 5.0f);
+                add(spfx + ".pre", sl.pre_fader ? "Pre" : "Pst", Kind::Slot, { ix + lbl_w + 3.0f, y, pre_w, row_h },
+                    [this, idx = it.index, si] { toggle_track_send_pre(idx, si); },
+                    [pre = sl.pre_fader] { return pre; }, P.cyan, 5.0f);
+                add(spfx + ".rm", "×", Kind::Button, { ix + iw - rm_w, y, rm_w, row_h },
+                    [this, idx = it.index, si] { remove_track_send(idx, si); },
+                    nullptr, P.red, 5.0f);
+                y += row_step;
+            }
+        }
+        y += compact_v ? 2.0f : 6.0f;
     }
 
     /* 6. ГРУПИ & ВИХІД + REAL CLICKABLE [+] BUTTONS (23px chips, generous gaps) */
@@ -1567,7 +1952,7 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
                 [this, idx = it.index] { e_.set_clean(idx, !plan_.ch[idx].clean); plan_ = e_.plan_copy(); build(); },
                 [this, idx = it.index] { return plan_.ch[idx].clean; }, P.green, 5.0f);
             y += compact_v ? 20.0f : 33.0f;
-        } else {
+        } else if (it.type == StripType::Stem || it.type == StripType::Return) {
             const float hw = (iw - 6.0f) * 0.5f;
             add(pfx + "pgm", "PGM", Kind::Toggle, { ix, y, hw, row_h },
                 [this, it] {
@@ -1607,10 +1992,11 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
     const Rect fader_r{ ix + 24.0f, sync_y + 2.0f, iw - 28.0f, fader_h };
     fader_zones_.push_back({ fader_r, it.type, it.index, false, 0u });
 
-    /* 9. Clean Bottom Row: [Vector Headphones] [M] [Pure Visual Record] */
+    /* 9. Clean Bottom Row: [Vector Headphones] [M] [Pure Visual Record (Channel only)] */
+    const bool has_arm = (strip_show_arm_ && it.type == StripType::Channel);
     const float ms_y = sr.y + sr.h - (compact_v ? 24.0f : 32.0f);
     const float ms_h = compact_v ? 20.0f : 25.0f;
-    const float btn_w = strip_show_arm_ ? ((iw - 12.0f) / 3.0f) : ((iw - 6.0f) * 0.5f);
+    const float btn_w = has_arm ? ((iw - 12.0f) / 3.0f) : ((iw - 6.0f) * 0.5f);
     add(pfx + "s", "", Kind::Toggle, { ix, ms_y, btn_w, ms_h },
         [this, it] {
             if (it.type == StripType::Channel) { auto &s = e_.track(it.index).p.solo; s.store(!s.load()); e_.touch(); }
@@ -1660,7 +2046,7 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
             return e_.bus(b).mute.load();
         }, P.red, 6.0f);
 
-    if (strip_show_arm_) {
+    if (has_arm) {
         const bool is_ch_arm = (it.type == StripType::Channel);
         const bool armed = is_ch_arm ? e_.track(it.index).arm.load() : (it.type == StripType::Stem);
         const bool rec_now = armed && (st_.transport == TransportState::Recording);
@@ -1846,20 +2232,36 @@ void DawUi::build_dsp_view(const Rect &r, bool modal_mode) {
     const bool ov = modal_mode;
     const float y0 = r.y + (modal_mode ? 46.0f : 8.0f);
 
-    /* Top selector bar: Channel vs Bus Glue + Presets + Copy/Paste */
-    add("dsp.mode.ch", "Канал " + std::to_string(sel_ + 1u), Kind::Segment, { r.x + 12.0f, y0, 104.0f, 28.0f },
+    /* Top selector bar: Channel vs Bus Glue + Rename + Presets + Copy/Paste */
+    add("dsp.mode.ch", track_name(sel_), Kind::Segment, { r.x + 12.0f, y0, 118.0f, 28.0f },
         [this] { dsp_bus_mode_ = false; ++view_epoch_; build(); },
         [this] { return !dsp_bus_mode_; }, { 0, 0, 0, 0 }, 7.0f, ov);
-    add("dsp.mode.bus", "Bus Glue", Kind::Segment, { r.x + 118.0f, y0, 92.0f, 28.0f },
+    add("dsp.mode.bus", "Bus Glue", Kind::Segment, { r.x + 132.0f, y0, 82.0f, 28.0f },
         [this] { dsp_bus_mode_ = true; ++view_epoch_; build(); },
         [this] { return dsp_bus_mode_; }, { 0, 0, 0, 0 }, 7.0f, ov);
     add("dsp.ch.prev", "◀", Kind::Button, { r.x + 218.0f, y0, 28.0f, 28.0f },
-        [this] { sel_ = (sel_ + active_ch_count_ - 1u) % active_ch_count_; ++view_epoch_; build(); }, nullptr, { 0, 0, 0, 0 }, 7.0f, ov);
+        [this] {
+            const auto vis = visible_tracks();
+            if (!vis.empty()) {
+                auto it = std::find(vis.begin(), vis.end(), sel_);
+                sel_ = (it == vis.end() || it == vis.begin()) ? vis.back() : *std::prev(it);
+                ++view_epoch_; build();
+            }
+        }, nullptr, { 0, 0, 0, 0 }, 7.0f, ov);
     add("dsp.ch.next", "▶", Kind::Button, { r.x + 248.0f, y0, 28.0f, 28.0f },
-        [this] { sel_ = (sel_ + 1u) % active_ch_count_; ++view_epoch_; build(); }, nullptr, { 0, 0, 0, 0 }, 7.0f, ov);
+        [this] {
+            const auto vis = visible_tracks();
+            if (!vis.empty()) {
+                auto it = std::find(vis.begin(), vis.end(), sel_);
+                sel_ = (it == vis.end() || std::next(it) == vis.end()) ? vis.front() : *std::next(it);
+                ++view_epoch_; build();
+            }
+        }, nullptr, { 0, 0, 0, 0 }, 7.0f, ov);
+    add("dsp.rename", "✎ Назва", Kind::Button, { r.x + 280.0f, y0, 68.0f, 28.0f },
+        [this] { begin_rename_track(sel_); }, [this] { return is_renaming_track(sel_); }, P.blue, 7.0f, ov);
 
     const char *pnames[6] = { "Host", "Guest", "Crowd", "Music", "News", "Flat" };
-    float px = r.x + 290.0f;
+    float px = r.x + 356.0f;
     for (uint32_t pi = 0; pi < 6u; ++pi) {
         if (px + 54.0f > r.x + r.w - 140.0f) break;
         add("dsp.preset." + std::to_string(pi), pnames[pi], Kind::Button, { px, y0, 52.0f, 28.0f },
@@ -2869,6 +3271,142 @@ void DawUi::build_popover() {
                 [this, sw] { strip_width_ = sw; ++view_epoch_; build(); },
                 [this, sw] { return strip_width_ == sw; }, P.blue, 6.0f, true);
         }
+    } else if (popover_ == PopoverKind::AddFxMenu) {
+        constexpr size_t kVis = 8u;
+        const auto &cfx_all = cfx_ui_all50_plugin_names();
+        const size_t total = fx_menu_tab_chain_ ? static_cast<size_t>(dsp::ChainFxType::Count) : cfx_all.size();
+        const size_t max_sc = (total > kVis) ? (total - kVis) : 0u;
+        if (fx_menu_scroll_ > max_sc) fx_menu_scroll_ = max_sc;
+        const size_t rows = std::min<size_t>(kVis, total);
+        const float ph = 86.0f + static_cast<float>(rows) * 26.0f;
+        popover_rect_ = { std::clamp(w_ * 0.5f - 165.0f, 12.0f, std::max(12.0f, w_ - 342.0f)),
+                          kTopBarH + kSubBarH + 8.0f, 330.0f, ph };
+        const float px = popover_rect_.x + 8.0f;
+        const float pw = popover_rect_.w - 16.0f;
+        float y = popover_rect_.y + 26.0f;
+        const float tw = (pw - 56.0f) * 0.5f;
+        add("fxmenu.tab.cfx", "ChronoFX (" + std::to_string(cfx_all.size()) + ")", Kind::Segment,
+            { px, y, tw, 24.0f },
+            [this] { fx_menu_tab_chain_ = false; fx_menu_scroll_ = 0u; ++view_epoch_; build(); },
+            [this] { return !fx_menu_tab_chain_; }, P.green, 5.0f, true);
+        add("fxmenu.tab.chain", "ChainFX (30)", Kind::Segment,
+            { px + tw + 4.0f, y, tw, 24.0f },
+            [this] { fx_menu_tab_chain_ = true; fx_menu_scroll_ = 0u; ++view_epoch_; build(); },
+            [this] { return fx_menu_tab_chain_; }, P.blue, 5.0f, true);
+        add("fxmenu.up", "▲", Kind::Button, { px + pw - 48.0f, y, 22.0f, 24.0f },
+            [this] { if (fx_menu_scroll_ > 0u) { --fx_menu_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 4.0f, true);
+        add("fxmenu.dn", "▼", Kind::Button, { px + pw - 24.0f, y, 22.0f, 24.0f },
+            [this, max_sc] { if (fx_menu_scroll_ < max_sc) { ++fx_menu_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 4.0f, true);
+        y += 30.0f;
+        for (size_t i = 0u; i < rows; ++i) {
+            const size_t item_idx = fx_menu_scroll_ + i;
+            if (!fx_menu_tab_chain_) {
+                const std::string nm = cfx_all[item_idx];
+                add("fxmenu.item." + std::to_string(i), nm, Kind::Slot, { px, y, pw, 24.0f },
+                    [this, nm] {
+                        popover_ = PopoverKind::None;
+                        add_track_fx_cfx(fx_menu_track_, nm);
+                    }, nullptr, P.green, 5.0f, true);
+            } else {
+                const auto tp = static_cast<dsp::ChainFxType>(item_idx);
+                const std::string nm = std::string(dsp::chain_fx_name(tp)) + " · " + dsp::chain_fx_category(tp);
+                add("fxmenu.item." + std::to_string(i), nm, Kind::Slot, { px, y, pw, 24.0f },
+                    [this, tp] {
+                        popover_ = PopoverKind::None;
+                        add_track_fx_chain(fx_menu_track_, tp);
+                    }, nullptr, P.blue, 5.0f, true);
+            }
+            y += 26.0f;
+        }
+        add("fxmenu.close", "Закрити", Kind::Button, { px, y + 2.0f, pw, 22.0f },
+            [this] { popover_ = PopoverKind::None; ++view_epoch_; build(); }, nullptr, { 0, 0, 0, 0 }, 5.0f, true);
+    } else if (popover_ == PopoverKind::AddSendMenu) {
+        constexpr size_t kVis = 8u;
+        constexpr size_t kTotalSends = kAux + kMixMinus + kStems + kAux; /* 16 + 8 + 8 + 16 = 48 */
+        const size_t max_sc = kTotalSends - kVis;
+        if (send_menu_scroll_ > max_sc) send_menu_scroll_ = max_sc;
+        const float ph = 86.0f + static_cast<float>(kVis) * 26.0f;
+        popover_rect_ = { std::clamp(w_ * 0.5f - 150.0f, 12.0f, std::max(12.0f, w_ - 312.0f)),
+                          kTopBarH + kSubBarH + 8.0f, 300.0f, ph };
+        const float px = popover_rect_.x + 8.0f;
+        const float pw = popover_rect_.w - 16.0f;
+        float y = popover_rect_.y + 26.0f;
+        add("sndmenu.up", "▲ Вгору", Kind::Button, { px, y, (pw - 6.0f) * 0.5f, 24.0f },
+            [this] { if (send_menu_scroll_ > 0u) { --send_menu_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 5.0f, true);
+        add("sndmenu.dn", "▼ Вниз", Kind::Button, { px + (pw + 6.0f) * 0.5f, y, (pw - 6.0f) * 0.5f, 24.0f },
+            [this, max_sc] { if (send_menu_scroll_ < max_sc) { ++send_menu_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 5.0f, true);
+        y += 30.0f;
+        for (size_t i = 0u; i < kVis; ++i) {
+            const size_t g = send_menu_scroll_ + i;
+            SendTargetKind sk = SendTargetKind::Aux;
+            uint32_t bidx = 0u;
+            std::string lbl;
+            Color scol = P.amber;
+            if (g < kAux) {
+                sk = SendTargetKind::Aux; bidx = static_cast<uint32_t>(g);
+                lbl = "Aux " + std::to_string(bidx + 1u);
+                scol = P.amber;
+            } else if (g < kAux + kMixMinus) {
+                sk = SendTargetKind::MixMinus; bidx = static_cast<uint32_t>(g - kAux);
+                lbl = "Mix-Minus " + std::to_string(bidx + 1u);
+                scol = P.blue;
+            } else if (g < kAux + kMixMinus + kStems) {
+                sk = SendTargetKind::Stem; bidx = static_cast<uint32_t>(g - kAux - kMixMinus);
+                lbl = "Sub / Стем " + std::to_string(bidx + 1u);
+                scol = P.green;
+            } else {
+                sk = SendTargetKind::Iem; bidx = static_cast<uint32_t>(g - kAux - kMixMinus - kStems);
+                lbl = "IEM " + std::to_string(bidx + 1u);
+                scol = P.purple;
+            }
+            add("sndmenu.item." + std::to_string(i), lbl, Kind::Slot, { px, y, pw, 24.0f },
+                [this, sk, bidx] {
+                    popover_ = PopoverKind::None;
+                    add_track_send(send_menu_track_, sk, bidx, -6.0f, false);
+                }, nullptr, scol, 5.0f, true);
+            y += 26.0f;
+        }
+        add("sndmenu.close", "Закрити", Kind::Button, { px, y + 2.0f, pw, 22.0f },
+            [this] { popover_ = PopoverKind::None; ++view_epoch_; build(); }, nullptr, { 0, 0, 0, 0 }, 5.0f, true);
+    } else if (popover_ == PopoverKind::TrackModMenu) {
+        const uint32_t t = mod_menu_track_ % kMaxTracks;
+        popover_rect_ = { std::clamp(w_ * 0.5f - 135.0f, 12.0f, std::max(12.0f, w_ - 282.0f)),
+                          kTopBarH + kSubBarH + 8.0f, 270.0f, 174.0f };
+        const float px = popover_rect_.x + 8.0f;
+        const float pw = popover_rect_.w - 16.0f;
+        float y = popover_rect_.y + 26.0f;
+        add("modmenu.eq", (ch_mod_eq_[t] ? "☑ " : "☐ ") + std::string("Модуль EQ (Крива + 8-смуг)"), Kind::Slot,
+            { px, y, pw, 26.0f },
+            [this, t] {
+                ch_mod_eq_[t] = !ch_mod_eq_[t];
+                e_.track(t).p.eq_on.store(ch_mod_eq_[t], std::memory_order_relaxed);
+                e_.touch(); project_dirty_ = true; ++view_epoch_; build();
+            }, [this, t] { return ch_mod_eq_[t]; }, P.blue, 5.0f, true);
+        y += 28.0f;
+        add("modmenu.dyn", (ch_mod_dyn_[t] ? "☑ " : "☐ ") + std::string("Модуль Динаміки (Gate/Comp)"), Kind::Slot,
+            { px, y, pw, 26.0f },
+            [this, t] {
+                ch_mod_dyn_[t] = !ch_mod_dyn_[t];
+                e_.track(t).p.comp_on.store(ch_mod_dyn_[t], std::memory_order_relaxed);
+                e_.touch(); project_dirty_ = true; ++view_epoch_; build();
+            }, [this, t] { return ch_mod_dyn_[t]; }, P.green, 5.0f, true);
+        y += 28.0f;
+        add("modmenu.trim", (ch_mod_trim_[t] ? "☑ " : "☐ ") + std::string("Модуль Trim / HPF"), Kind::Slot,
+            { px, y, pw, 26.0f },
+            [this, t] {
+                ch_mod_trim_[t] = !ch_mod_trim_[t];
+                project_dirty_ = true; ++view_epoch_; build();
+            }, [this, t] { return ch_mod_trim_[t]; }, P.cyan, 5.0f, true);
+        y += 28.0f;
+        add("modmenu.rename", "✎ Перейменувати доріжку…", Kind::Slot, { px, y, pw, 26.0f },
+            [this, t] { begin_rename_track(t); }, nullptr, P.blue, 5.0f, true);
+        y += 28.0f;
+        add("modmenu.reset", "↺ Скинути канал до чистого", Kind::Danger, { px, y, pw, 26.0f },
+            [this, t] { popover_ = PopoverKind::None; reset_track_to_empty(t); }, nullptr, P.red, 5.0f, true);
     }
 }
 
@@ -3385,8 +3923,10 @@ void DawUi::draw_strip(Canvas &c, const StripItem &it, const Rect &sr, float fad
 
     float y = sr.y + (compact_v ? (it.type == StripType::Channel ? 58.0f : 42.0f) : 72.0f);
 
-    /* Mini EQ Curve preview (34px + 10px bottom breathing room) */
-    if (!compact_v && it.type == StripType::Channel) {
+    /* Mini EQ Curve preview (only when EQ module is enabled or EQ is active) */
+    const bool show_eq_curve = (!compact_v && it.type == StripType::Channel &&
+                                (ch_mod_eq_[it.index] || e_.track(it.index).p.eq_on.load()));
+    if (show_eq_curve) {
         const Rect eqr{ sr.x + 10.0f, y, sr.w - 20.0f, 34.0f };
         c.fill_rounded(eqr, 6.0f, P.bg_inset);
         c.stroke_rounded(eqr, 6.0f, { 1.0f, 1.0f, 1.0f, dark_theme_ ? 0.05f : 0.08f }, 0.8f);
@@ -3417,19 +3957,24 @@ void DawUi::draw_strip(Canvas &c, const StripItem &it, const Rect &sr, float fad
         y += 44.0f;
     }
 
-    if (strip_show_trim_ && it.type == StripType::Channel) y += (compact_v ? 19.0f : 30.0f);
+    if ((strip_show_trim_ || (it.type == StripType::Channel && ch_mod_trim_[it.index])) && it.type == StripType::Channel) y += (compact_v ? 19.0f : 30.0f);
 
     /* Section labels aligned 1:1 with build_strip_controls (spacious rhythm) */
     const float sec_hdr_h = compact_v ? 15.0f : 22.0f;
+    const float row_step = compact_v ? 18.0f : 27.0f;
     const float lbl_y_off = compact_v ? 1.0f : 3.0f;
-    if (strip_show_plugins_) {
-        c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, it.type == StripType::Channel ? "FX (3)" : "FX (2)", Font::Small, P.text_muted);
-        y += sec_hdr_h + (compact_v ? (it.type == StripType::Channel ? 56.0f : 38.0f) : (it.type == StripType::Channel ? 87.0f : 60.0f));
+    if (strip_show_plugins_ && (it.type == StripType::Channel || it.type == StripType::Stem || it.type == StripType::Return)) {
+        const size_t fx_cnt = (it.type == StripType::Channel) ? track_fx_[it.index].size() : 2u;
+        const size_t fx_rows = (it.type == StripType::Channel) ? std::clamp<size_t>(fx_cnt, 1u, 4u) : 2u;
+        c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 64.0f, 14.0f }, "FX (" + std::to_string(fx_cnt) + ")", Font::Small, P.text_muted);
+        y += sec_hdr_h + static_cast<float>(fx_rows) * row_step + (compact_v ? 2.0f : 6.0f);
     }
     const bool ultra_compact = (sr.h < 270.0f);
     if (!ultra_compact && strip_show_sends_ && it.type == StripType::Channel) {
-        c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, "ПОСИЛИ (2)", Font::Small, P.text_muted);
-        y += sec_hdr_h + (compact_v ? 38.0f : 60.0f);
+        const size_t snd_cnt = track_sends_[it.index].size();
+        const size_t snd_rows = std::clamp<size_t>(snd_cnt, 1u, 4u);
+        c.text({ sr.x + 10.0f, y + lbl_y_off, sr.w - 44.0f, 14.0f }, "ПОСИЛИ (" + std::to_string(snd_cnt) + ")", Font::Small, P.text_muted);
+        y += sec_hdr_h + static_cast<float>(snd_rows) * row_step + (compact_v ? 2.0f : 6.0f);
     }
     if (!ultra_compact && strip_show_routing_) {
         if (it.type == StripType::Channel) {
@@ -3957,6 +4502,9 @@ void DawUi::draw_popover(Canvas &c) {
                             : (popover_ == PopoverKind::TrackInMenu) ? ("ВХІД ДОРІЖКИ #" + std::to_string(io_menu_track_ + 1u))
                             : (popover_ == PopoverKind::TrackOutMenu) ? ("ВИХІД ДОРІЖКИ #" + std::to_string(io_menu_track_ + 1u))
                             : (popover_ == PopoverKind::MasterOutMenu) ? std::string("ФІЗИЧНИЙ ВИХІД МАЙСТРА")
+                            : (popover_ == PopoverKind::AddFxMenu) ? ("ДОДАТИ ПЛАГІН · " + track_name(fx_menu_track_))
+                            : (popover_ == PopoverKind::AddSendMenu) ? ("ДОДАТИ ПОСИЛ · " + track_name(send_menu_track_))
+                            : (popover_ == PopoverKind::TrackModMenu) ? ("МОДУЛІ ДОРІЖКИ · " + track_name(mod_menu_track_))
                             : std::string("КОНСТРУКТОР ПАНЕЛЕЙ");
     c.text({ popover_rect_.x + 10.0f, popover_rect_.y + 6.0f, popover_rect_.w - 20.0f, 16.0f }, title, Font::Small, P.text_muted);
     if (popover_ == PopoverKind::AudioMenu) {
@@ -4258,6 +4806,16 @@ bool DawUi::pointer_down(float x, float y, int click_count) {
             ripples_.push_back({ lx, ly, 1.0f, ctrl.accent.a > 0.0f ? ctrl.accent : P.blue });
             if (ripples_.size() > 8u) ripples_.erase(ripples_.begin());
             if (click_count >= 2 && ctrl.id.rfind(".sel") != std::string::npos) {
+                if (ctrl.id.rfind("st.0.", 0) == 0) {
+                    const size_t dot = ctrl.id.find('.', 5u);
+                    if (dot != std::string::npos) {
+                        const uint32_t ch_idx = static_cast<uint32_t>(std::atoi(ctrl.id.substr(5u, dot - 5u).c_str()));
+                        if (ch_idx < kMaxTracks) {
+                            begin_rename_track(ch_idx);
+                            return true;
+                        }
+                    }
+                }
                 modal_ = ModalKind::Dsp;
                 ++view_epoch_;
                 build();
@@ -4593,6 +5151,26 @@ void DawUi::scroll(float x, float y, float dx, float dy) {
         build();
         return;
     }
+    if (popover_ == PopoverKind::AddFxMenu && popover_rect_.contains(lx, ly)) {
+        constexpr size_t kVis = 8u;
+        const size_t tot = fx_menu_tab_chain_ ? static_cast<size_t>(dsp::ChainFxType::Count) : cfx_ui_all50_plugin_names().size();
+        const size_t max_sc = (tot > kVis) ? (tot - kVis) : 0u;
+        if (dy > 0.0f && fx_menu_scroll_ > 0u) --fx_menu_scroll_;
+        else if (dy < 0.0f && fx_menu_scroll_ < max_sc) ++fx_menu_scroll_;
+        ++view_epoch_;
+        build();
+        return;
+    }
+    if (popover_ == PopoverKind::AddSendMenu && popover_rect_.contains(lx, ly)) {
+        constexpr size_t kVis = 8u;
+        constexpr size_t tot = kAux + kMixMinus + kStems + kAux;
+        const size_t max_sc = (tot > kVis) ? (tot - kVis) : 0u;
+        if (dy > 0.0f && send_menu_scroll_ > 0u) --send_menu_scroll_;
+        else if (dy < 0.0f && send_menu_scroll_ < max_sc) ++send_menu_scroll_;
+        ++view_epoch_;
+        build();
+        return;
+    }
     if (!cfx_windows_.empty() && cfx_windows_.back() && cfx_windows_.back()->bounds.contains(lx, ly)) {
         cfx_windows_.back()->scroll(lx, ly, dy, false);
         return;
@@ -4636,6 +5214,17 @@ void DawUi::key_text(const std::string &utf8) {
         cfx_windows_.back()->key_text(utf8);
         return;
     }
+    if (focus_ == "rename.ch" && rename_track_idx_ >= 0) {
+        for (unsigned char ch : utf8) {
+            if (ch < 0x20u) return;
+        }
+        if (rename_buf_.size() + utf8.size() <= 64u) {
+            rename_buf_ += utf8;
+            ++view_epoch_;
+            build();
+        }
+        return;
+    }
     if (focus_ == "cl.peer") { peer_text_ += utf8; ++view_epoch_; build(); }
     else if (focus_ == "tandem.ip") { tandem_ip_text_ += utf8; ++view_epoch_; build(); }
 }
@@ -4644,12 +5233,30 @@ void DawUi::key_backspace() {
         cfx_windows_.back()->key_backspace();
         return;
     }
+    if (focus_ == "rename.ch" && rename_track_idx_ >= 0) {
+        while (!rename_buf_.empty() && (static_cast<uint8_t>(rename_buf_.back()) & 0xC0u) == 0x80u) {
+            rename_buf_.pop_back();
+        }
+        if (!rename_buf_.empty()) rename_buf_.pop_back();
+        ++view_epoch_;
+        build();
+        return;
+    }
     if (focus_ == "cl.peer" && !peer_text_.empty()) { peer_text_.pop_back(); ++view_epoch_; build(); }
     else if (focus_ == "tandem.ip" && !tandem_ip_text_.empty()) { tandem_ip_text_.pop_back(); ++view_epoch_; build(); }
 }
 void DawUi::key_enter() {
     if (!cfx_windows_.empty() && cfx_windows_.back() && cfx_windows_.back()->editing_knob >= 0) {
         cfx_windows_.back()->key_enter();
+        return;
+    }
+    if (focus_ == "rename.ch" && rename_track_idx_ >= 0) {
+        const uint32_t idx = static_cast<uint32_t>(rename_track_idx_);
+        const std::string committed = rename_buf_;
+        focus_.clear();
+        rename_track_idx_ = -1;
+        set_track_name(idx, committed);
+        say("Назву доріжки збережено: " + track_name(idx));
         return;
     }
     if (focus_ == "tandem.ip") { e_.tandem_client().set_stagebox_target(tandem_ip_text_); }
@@ -4664,6 +5271,14 @@ void DawUi::key_escape() {
             ++view_epoch_;
             build();
         }
+        return;
+    }
+    if (focus_ == "rename.ch") {
+        focus_.clear();
+        rename_track_idx_ = -1;
+        rename_buf_.clear();
+        ++view_epoch_;
+        build();
         return;
     }
     if (modal_ != ModalKind::None) { modal_ = ModalKind::None; ++view_epoch_; build(); }
@@ -4778,6 +5393,26 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_str(focus_);
     put_str(peer_text_);
     put_str(tandem_ip_text_);
+    put_i32(rename_track_idx_);
+    put_str(rename_buf_);
+    put_u32(static_cast<uint32_t>(fx_menu_scroll_));
+    put_u32(static_cast<uint32_t>(send_menu_scroll_));
+    put_b(fx_menu_tab_chain_);
+    for (uint32_t t = 0u; t < active_ch_count_ && t < kMaxTracks; ++t) {
+        put_str(ch_names_[t]);
+        put_b(ch_mod_eq_[t]);
+        put_b(ch_mod_dyn_[t]);
+        put_b(ch_mod_trim_[t]);
+        put_u32(static_cast<uint32_t>(track_fx_[t].size()));
+        for (const auto &fx : track_fx_[t]) { put_str(fx.name); put_b(fx.bypassed); }
+        put_u32(static_cast<uint32_t>(track_sends_[t].size()));
+        for (const auto &sn : track_sends_[t]) {
+            put_u32(static_cast<uint32_t>(sn.kind));
+            put_u32(sn.bus_idx);
+            put_b(sn.pre_fader);
+            put_f32(sn.level_db);
+        }
+    }
     put_b(e_.tandem_running());
     put_b(e_.tandem_auto_gain());
     put_u32(e_.tandem_ref_lock_gen());
@@ -4879,6 +5514,7 @@ std::string DawUi::fingerprint(bool with_epochs) const {
         put_b(e_.bus(b).mute.load());
         put_b(e_.bus(b).afl.load());
         put_b(e_.bus(b).comp.on.load());
+        put_b(e_.bus(b).duck_on.load());
         put_b(pl.bus[b].to_pgm);
         put_b(pl.bus[b].to_clean);
     }
@@ -5252,6 +5888,10 @@ void DawUi::new_project_reset() {
     vca_mute_.fill(false);
     vca_solo_.fill(false);
     mg_active_.fill(false);
+    active_ch_count_ = 2u;
+    rename_track_idx_ = -1;
+    rename_buf_.clear();
+    focus_.clear();
     init_default_strips();
 
     if (patch_matrix_) {
@@ -5323,12 +5963,152 @@ bool DawUi::save_project_to(const std::string &show_dir, std::string &err) {
         err = res.error;
         return false;
     }
+    save_track_ui_state(target_dir);
     project_path_ = target_dir;
     project_name_ = show_name.empty() ? "Show" : show_name;
     project_dirty_ = false;
     push_recent_project(project_path_);
     ++view_epoch_;
     return true;
+}
+
+void DawUi::save_track_ui_state(const std::string &show_dir) const {
+    const std::string cfg_path = show_dir + "/track_ui_state.cfg";
+    std::ofstream f = lanvid::fs::open_ofstream_utf8(cfg_path, std::ios::binary | std::ios::trunc);
+    if (!f.is_open()) return;
+    f << "V1\n";
+    const auto vis = visible_tracks();
+    f << "VIS";
+    for (uint32_t t : vis) f << ' ' << t;
+    f << '\n';
+    for (uint32_t t : vis) {
+        std::string safe_name = track_name(t);
+        for (char &ch : safe_name) if (ch == '\n' || ch == '\r' || ch == '|') ch = ' ';
+        f << "TRK|" << t << "|" << (ch_stereo_[t] ? 1 : 0) << "|" << ch_pan_[t] << "|"
+          << (ch_mod_eq_[t] ? 1 : 0) << "|" << (ch_mod_dyn_[t] ? 1 : 0) << "|" << (ch_mod_trim_[t] ? 1 : 0)
+          << "|" << safe_name << "\n";
+        for (const auto &fx : track_fx_[t]) {
+            std::string fn = fx.name;
+            for (char &ch : fn) if (ch == '\n' || ch == '\r' || ch == '|') ch = ' ';
+            f << "FX|" << t << "|" << (fx.is_cfx ? 1 : 0) << "|" << static_cast<uint32_t>(fx.chain_type)
+              << "|" << (fx.bypassed ? 1 : 0) << "|" << fn << "\n";
+        }
+        for (const auto &sn : track_sends_[t]) {
+            f << "SND|" << t << "|" << static_cast<uint32_t>(sn.kind) << "|" << sn.bus_idx
+              << "|" << (sn.pre_fader ? 1 : 0) << "|" << sn.level_db << "\n";
+        }
+    }
+}
+
+void DawUi::load_track_ui_state(const std::string &show_dir) {
+    const std::string cfg_path = show_dir + "/track_ui_state.cfg";
+    std::ifstream f = lanvid::fs::open_ifstream_utf8(cfg_path, std::ios::binary);
+    if (!f.is_open()) return;
+    std::string line;
+    if (!std::getline(f, line) || line.rfind("V1", 0) != 0) return;
+
+    for (uint32_t i = 0u; i < kMaxTracks; ++i) {
+        track_fx_[i].clear();
+        track_sends_[i].clear();
+        ch_mod_eq_[i] = false;
+        ch_mod_dyn_[i] = false;
+        ch_mod_trim_[i] = false;
+        e_.chain_fx(i).clear(e_.fx_arena());
+    }
+
+    auto split_pipe = [](const std::string &s) {
+        std::vector<std::string> out;
+        size_t pos = 0u;
+        while (pos <= s.size()) {
+            const size_t nxt = s.find('|', pos);
+            if (nxt == std::string::npos) { out.push_back(s.substr(pos)); break; }
+            out.push_back(s.substr(pos, nxt - pos));
+            pos = nxt + 1u;
+        }
+        return out;
+    };
+
+    std::vector<uint32_t> vis_tracks;
+    while (std::getline(f, line)) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        if (line.rfind("VIS", 0) == 0) {
+            std::istringstream iss(line.substr(3));
+            uint32_t t = 0u;
+            while (iss >> t) if (t < kMaxTracks) vis_tracks.push_back(t);
+        } else if (line.rfind("TRK|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 8u) {
+                const uint32_t t = static_cast<uint32_t>(std::atoi(tok[1].c_str()));
+                if (t < kMaxTracks) {
+                    ch_stereo_[t] = (std::atoi(tok[2].c_str()) != 0);
+                    ch_pan_[t] = static_cast<float>(std::atof(tok[3].c_str()));
+                    ch_mod_eq_[t] = (std::atoi(tok[4].c_str()) != 0);
+                    ch_mod_dyn_[t] = (std::atoi(tok[5].c_str()) != 0);
+                    ch_mod_trim_[t] = (std::atoi(tok[6].c_str()) != 0);
+                    ch_names_[t] = tok[7].empty() ? ("Доріжка " + std::to_string(t + 1u)) : tok[7];
+                }
+            }
+        } else if (line.rfind("FX|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 6u) {
+                const uint32_t t = static_cast<uint32_t>(std::atoi(tok[1].c_str()));
+                if (t < kMaxTracks && track_fx_[t].size() < dsp::kMaxChainFxPerChan) {
+                    TrackFxSlot sl{};
+                    sl.is_cfx = (std::atoi(tok[2].c_str()) != 0);
+                    sl.chain_type = static_cast<dsp::ChainFxType>(std::min<int>(std::atoi(tok[3].c_str()), static_cast<int>(dsp::ChainFxType::Count) - 1));
+                    sl.bypassed = (std::atoi(tok[4].c_str()) != 0);
+                    sl.name = tok[5];
+                    track_fx_[t].push_back(std::move(sl));
+                }
+            }
+        } else if (line.rfind("SND|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 6u) {
+                const uint32_t t = static_cast<uint32_t>(std::atoi(tok[1].c_str()));
+                if (t < kMaxTracks) {
+                    TrackSendSlot sl{};
+                    sl.kind = static_cast<SendTargetKind>(std::min<int>(std::atoi(tok[2].c_str()), 3));
+                    sl.bus_idx = static_cast<uint32_t>(std::atoi(tok[3].c_str()));
+                    sl.pre_fader = (std::atoi(tok[4].c_str()) != 0);
+                    sl.level_db = static_cast<float>(std::atof(tok[5].c_str()));
+                    track_sends_[t].push_back(sl);
+                }
+            }
+        }
+    }
+
+    if (!vis_tracks.empty()) {
+        /* Rebuild visible Channel strips matching saved visibility */
+        std::vector<StripItem> non_ch;
+        for (const auto &it : strips_) if (it.type != StripType::Channel) non_ch.push_back(it);
+        strips_.clear();
+        for (uint32_t i = 0u; i < kMaxTracks; ++i) e_.track(i).exists.store(false, std::memory_order_release);
+        uint32_t max_t = 0u;
+        for (uint32_t t : vis_tracks) {
+            e_.track(t).exists.store(true, std::memory_order_release);
+            strips_.push_back({ StripType::Channel, t, 0u, true });
+            if (t + 1u > max_t) max_t = t + 1u;
+        }
+        active_ch_count_ = std::max(1u, max_t);
+        for (const auto &it : non_ch) strips_.push_back(it);
+        sel_ = vis_tracks.front();
+    }
+
+    for (uint32_t t = 0u; t < kMaxTracks; ++t) {
+        if (!track_fx_[t].empty()) rebuild_track_chain_fx(t);
+        for (const auto &sn : track_sends_[t]) {
+            if (sn.kind == SendTargetKind::Aux || sn.kind == SendTargetKind::Iem) {
+                const uint32_t a = sn.bus_idx % kAux;
+                e_.track(t).aux_db[a].store(sn.level_db, std::memory_order_relaxed);
+                e_.set_aux(t, a, true, sn.pre_fader);
+            } else if (sn.kind == SendTargetKind::MixMinus) {
+                e_.set_nm1(t, static_cast<uint8_t>((sn.bus_idx % kMixMinus) + 1u));
+            } else if (sn.kind == SendTargetKind::Stem) {
+                e_.set_stem(t, static_cast<uint8_t>((sn.bus_idx % kStems) + 1u));
+            }
+        }
+    }
+    e_.flush_routing();
 }
 
 bool DawUi::load_project_from(const std::string &show_dir_or_manifest, std::string &err) {
@@ -5370,6 +6150,7 @@ bool DawUi::load_project_from(const std::string &show_dir_or_manifest, std::stri
         ch_base_fader_[t] = e_.track(t).p.fader_db.load(std::memory_order_relaxed);
         ch_user_mute_[t]  = e_.track(t).p.mute.load(std::memory_order_relaxed);
     }
+    load_track_ui_state(dir_utf8);
 
     project_path_ = dir_utf8;
     const std::string stem = lanvid::fs::path_to_utf8(p.stem());
