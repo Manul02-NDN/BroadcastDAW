@@ -248,6 +248,15 @@ int run_win32_gui(const std::string &plugins_dir) {
     if (hwnd && h_icon_big) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(h_icon_big));
     if (hwnd && h_icon_sm)  SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(h_icon_sm));
     if (hwnd) {
+        if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll")) {
+            using DwmSetFn = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+            if (auto fn = reinterpret_cast<DwmSetFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
+                BOOL dark = TRUE;
+                fn(hwnd, 20u /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+                fn(hwnd, 19u /* Win10 fallback */, &dark, sizeof(dark));
+            }
+            FreeLibrary(dwm);
+        }
         DragAcceptFiles(hwnd, TRUE);
         st.ui->set_open_file_picker([hwnd, &st](const char *t, const char *fl, const char *fp, const char *id) {
             st.mouse_down = false;

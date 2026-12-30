@@ -2777,8 +2777,23 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
         case io::EndpointKind::WasapiCapture:
         case io::EndpointKind::WasapiRender: s = ep.id.empty() ? fallback : ep.id; break;
         }
-        if (s.size() > 14u) s = s.substr(0u, 13u) + "…";
-        return s;
+        auto utf8_trunc = [](const std::string &in, size_t max_cp) -> std::string {
+            size_t cp = 0u;
+            size_t i = 0u;
+            while (i < in.size()) {
+                const unsigned char b = static_cast<unsigned char>(in[i]);
+                size_t clen = 1u;
+                if ((b & 0xE0u) == 0xC0u) clen = 2u;
+                else if ((b & 0xF0u) == 0xE0u) clen = 3u;
+                else if ((b & 0xF8u) == 0xF0u) clen = 4u;
+                if (i + clen > in.size()) break;
+                if (cp >= max_cp) return in.substr(0u, i) + "…";
+                i += clen;
+                ++cp;
+            }
+            return in;
+        };
+        return utf8_trunc(s, 12u);
     };
     const std::string in_btn_lbl  = "Вхід: "  + ep_short_lbl(session_.input_ep,  "Системний") + " ▾";
     const std::string out_btn_lbl = "Вихід: " + ep_short_lbl(session_.output_ep, "Системний") + " ▾";
@@ -3576,7 +3591,7 @@ void DawUi::draw(Canvas &c) {
     case View::Automix:   draw_automix_view(c, body, false); break;
     case View::Mastering: draw_mastering_view(c, body, false); break;
     case View::System:    draw_system_view(c, body, false); break;
-    case View::Arrange:   break;
+    case View::Arrange:   draw_arrange_view(c, body); break;
     case View::MobileIem: draw_mobile_iem_view(c, body); break;
     case View::Matrix:
         if (matrix_view_) {
@@ -3748,7 +3763,7 @@ void DawUi::draw_mixer_view(Canvas &c) {
     c.stroke_rounded(arm_pill, 11.0f, P.red, 1.0f);
     c.text(arm_pill, "● " + std::to_string(st_.armed) + "/" + std::to_string(active_ch_count_), Font::Small, P.red, Align::Center);
 
-    c.text({ 190.0f, sub_y + 7.0f, 84.0f, 22.0f }, hms(st_.on_air_sec > 0.0 ? st_.on_air_sec : 612.0) + ":00", Font::Mono, P.text_primary);
+    c.text({ 190.0f, sub_y + 7.0f, 84.0f, 22.0f }, hms(st_.on_air_sec) + ":00", Font::Mono, P.text_primary);
     c.text({ 280.0f, sub_y + 8.0f, 52.0f, 20.0f }, "124 BPM", Font::Small, P.text_muted);
 
     /* Scene label — clipped/hidden cleanly so it NEVER overlaps right-side transport controls */
@@ -3763,7 +3778,9 @@ void DawUi::draw_mixer_view(Canvas &c) {
         const Rect scene_r{ 334.0f, sub_y + 7.0f, std::min(180.0f, scene_avail), 22.0f };
         c.fill_rounded(scene_r, 6.0f, P.bg_inset);
         c.stroke_rounded(scene_r, 6.0f, P.border_subtle, 0.8f);
-        c.text(scene_r, scene_avail >= 165.0f ? "01. Відкриття ефіру (Інтро)" : "01. Відкриття ефіру", Font::Small, P.text_secondary, Align::Center);
+        const std::string cue_lbl = (project_name_.empty() || project_name_ == "Без назви")
+            ? "Без міток" : project_name_;
+        c.text(scene_r, cue_lbl, Font::Small, P.text_secondary, Align::Center);
     }
 
     /* 2. Horizontal Meter Bridge (32/64) — gradient card + vector grip + resizable bottom splitter */
@@ -5748,6 +5765,113 @@ void DawUi::build_arrange_view(const Rect &body) {
             }
             ++view_epoch_; build();
         }, nullptr, P.green, 6.0f);
+}
+
+void DawUi::draw_arrange_view(Canvas &c, const Rect &body) {
+    const Palette &P = palette(dark_theme_);
+    const float tl_y = body.y + 82.0f;
+    const float tl_h = std::max(120.0f, body.h - 90.0f);
+    const Rect tl_card{ body.x + 8.0f, tl_y, std::max(240.0f, body.w - 16.0f), tl_h };
+
+    c.fill_rounded(tl_card, 10.0f, P.bg_card);
+    c.stroke_rounded(tl_card, 10.0f, P.border, 1.0f);
+
+    const float hdr_w = 176.0f;
+    const float ruler_h = 28.0f;
+    const Rect ruler_r{ tl_card.x + hdr_w, tl_card.y, tl_card.w - hdr_w, ruler_h };
+    c.fill({ tl_card.x + 1.0f, tl_card.y + 1.0f, tl_card.w - 2.0f, ruler_h }, P.bg_topbar);
+    c.line(tl_card.x, tl_card.y + ruler_h, tl_card.x + tl_card.w, tl_card.y + ruler_h, P.border, 1.0f);
+    c.line(tl_card.x + hdr_w, tl_card.y, tl_card.x + hdr_w, tl_card.y + tl_card.h, P.border, 1.0f);
+    c.text({ tl_card.x + 10.0f, tl_card.y + 5.0f, hdr_w - 20.0f, 18.0f }, "Доріжки таймлайну", Font::Small, P.text_secondary);
+
+    /* Timecode ruler (00:00 .. 01:00+, 24 px/sec) */
+    const float px_per_sec = 22.0f;
+    const int max_sec = std::max(10, static_cast<int>(ruler_r.w / px_per_sec) + 1);
+    for (int s = 0; s <= max_sec; ++s) {
+        const float gx = ruler_r.x + static_cast<float>(s) * px_per_sec;
+        if (gx > tl_card.x + tl_card.w - 2.0f) break;
+        const bool major = (s % 5 == 0);
+        c.line(gx, major ? tl_card.y + 4.0f : tl_card.y + 18.0f, gx, tl_card.y + ruler_h,
+               major ? P.text_muted : P.border_subtle, 1.0f);
+        if (major) {
+            c.line(gx, tl_card.y + ruler_h, gx, tl_card.y + tl_card.h - 2.0f, P.border_subtle, 0.7f);
+            char tb[16];
+            std::snprintf(tb, sizeof(tb), "%02d:%02d", s / 60, s % 60);
+            c.text({ gx + 3.0f, tl_card.y + 5.0f, 44.0f, 16.0f }, tb, Font::Mono, P.text_muted);
+        }
+    }
+
+    const float lane_y0 = tl_card.y + ruler_h + 2.0f;
+    const float lanes_h = tl_card.h - ruler_h - 4.0f;
+
+    if (active_ch_count_ == 0u) {
+        const Rect emp{ tl_card.x + hdr_w + 24.0f, lane_y0 + lanes_h * 0.35f,
+                        std::max(120.0f, tl_card.w - hdr_w - 48.0f), 68.0f };
+        c.fill_rounded(emp, 8.0f, P.bg_inset);
+        c.stroke_rounded(emp, 8.0f, P.border_subtle, 1.0f);
+        c.text({ emp.x + 12.0f, emp.y + 14.0f, emp.w - 24.0f, 20.0f },
+               "Таймлайн порожній — додайте доріжку кнопкою «+ Додати доріжку» або перетягніть .wav файл",
+               Font::Bold, P.text_secondary, Align::Center);
+        c.text({ emp.x + 12.0f, emp.y + 38.0f, emp.w - 24.0f, 18.0f },
+               "Підтримується 24-bit BWF, Ripple/Snap монтаж, автоматизація та Offline Bounce",
+               Font::Small, P.text_muted, Align::Center);
+    } else {
+        const float lane_h = 64.0f;
+        const uint32_t max_vis = static_cast<uint32_t>(std::max(1.0f, lanes_h / lane_h));
+        const uint32_t n_draw = std::min(active_ch_count_, max_vis);
+        const float sr = (nle_timeline_ && nle_timeline_->sample_rate() > 0u)
+            ? static_cast<float>(nle_timeline_->sample_rate()) : 48000.0f;
+
+        for (uint32_t i = 0u; i < n_draw; ++i) {
+            const float ly = lane_y0 + static_cast<float>(i) * lane_h;
+            const Rect hdr_r{ tl_card.x + 2.0f, ly, hdr_w - 4.0f, lane_h - 2.0f };
+            const Rect lane_r{ tl_card.x + hdr_w + 1.0f, ly, tl_card.w - hdr_w - 3.0f, lane_h - 2.0f };
+
+            c.fill(hdr_r, (i == sel_) ? P.bg_card_hover : P.bg_inset);
+            c.fill(lane_r, (i % 2u == 0u) ? P.bg_card : P.bg_inset);
+            c.line(tl_card.x, ly + lane_h - 1.0f, tl_card.x + tl_card.w, ly + lane_h - 1.0f, P.border_subtle, 1.0f);
+
+            const std::string tname = (i < ch_names_.size() && !ch_names_[i].empty())
+                ? ch_names_[i] : ("Доріжка " + std::to_string(i + 1u));
+            c.text({ hdr_r.x + 8.0f, hdr_r.y + 6.0f, hdr_r.w - 16.0f, 18.0f }, tname, Font::Bold, P.text_primary);
+
+            const auto &tr = e_.track(i);
+            const bool is_m = tr.p.mute.load(std::memory_order_relaxed);
+            const bool is_s = tr.p.solo.load(std::memory_order_relaxed);
+            const bool is_r = tr.input_monitor.load(std::memory_order_relaxed);
+            const Rect bm{ hdr_r.x + 8.0f, hdr_r.y + 30.0f, 24.0f, 20.0f };
+            const Rect bs{ hdr_r.x + 36.0f, hdr_r.y + 30.0f, 24.0f, 20.0f };
+            const Rect br{ hdr_r.x + 64.0f, hdr_r.y + 30.0f, 28.0f, 20.0f };
+            c.fill_rounded(bm, 4.0f, is_m ? P.red : P.bg_card);
+            c.text(bm, "M", Font::Small, is_m ? P.bg_canvas : P.text_secondary, Align::Center);
+            c.fill_rounded(bs, 4.0f, is_s ? P.amber : P.bg_card);
+            c.text(bs, "S", Font::Small, is_s ? P.bg_canvas : P.text_secondary, Align::Center);
+            c.fill_rounded(br, 4.0f, is_r ? P.red : P.bg_card);
+            c.text(br, "REC", Font::Small, is_r ? P.bg_canvas : P.text_secondary, Align::Center);
+
+            /* Draw audio clips belonging to this track */
+            if (nle_timeline_) {
+                for (const auto &clip : nle_timeline_->audio_clips()) {
+                    if (clip.track_index != i) continue;
+                    const float cx0 = lane_r.x + (static_cast<float>(clip.timeline_start_smp) / sr) * px_per_sec;
+                    const float cw = std::max(28.0f, (static_cast<float>(clip.length_smp) / sr) * px_per_sec);
+                    if (cx0 > lane_r.x + lane_r.w) continue;
+                    const Rect cr{ cx0, lane_r.y + 4.0f, std::min(cw, lane_r.x + lane_r.w - cx0 - 2.0f), lane_r.h - 8.0f };
+                    c.fill_rounded(cr, 5.0f, P.blue_bg);
+                    c.stroke_rounded(cr, 5.0f, P.blue, 1.2f);
+                    c.text({ cr.x + 6.0f, cr.y + 3.0f, std::max(20.0f, cr.w - 12.0f), 16.0f },
+                           clip.name.empty() ? "Аудіокліп" : clip.name, Font::Small, P.text_primary);
+                    c.line(cr.x + 4.0f, cr.y + cr.h * 0.65f, cr.x + cr.w - 4.0f, cr.y + cr.h * 0.65f, P.cyan, 1.0f);
+                }
+            }
+        }
+    }
+
+    /* Live Playhead cursor */
+    const float ph_x = ruler_r.x + static_cast<float>(st_.on_air_sec) * px_per_sec;
+    if (ph_x >= ruler_r.x && ph_x <= tl_card.x + tl_card.w - 2.0f) {
+        c.line(ph_x, tl_card.y + 2.0f, ph_x, tl_card.y + tl_card.h - 2.0f, P.red, 1.8f);
+    }
 }
 
 void DawUi::handle_dropped_files(const std::vector<std::string> &utf8_paths) {

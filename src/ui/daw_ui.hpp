@@ -376,6 +376,7 @@ private:
     void build_mastering_view(const Rect &r, bool modal_mode);
     void build_system_view(const Rect &r, bool modal_mode);
     void build_arrange_view(const Rect &body);
+    void draw_arrange_view(Canvas &c, const Rect &body);
     void build_matrix_view(const Rect &body);
     void build_mobile_iem_view(const Rect &body);
     void build_popover();

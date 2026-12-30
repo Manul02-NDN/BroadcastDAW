@@ -796,8 +796,8 @@ void ChronoFxRackUi::layout(float w, float h) {
     add_btn("rack.full",  fullscreen_ ? "ExitFS" : "Full", 48.0f, fullscreen_);
     add_btn("rack.rig.save",    lang_ua_ ? "Збер.Рек" : "SaveRig",  60.0f, false);
     add_btn("rack.rig.load",    lang_ua_ ? "Відкр.Рек" : "LoadRig", 60.0f, false);
-    add_btn("rack.preset.save", lang_ua_ ? "Збер.Прес" : "SavePre", 62.0f, false);
-    add_btn("rack.preset.load", lang_ua_ ? "Відкр.Прес" : "LoadPre",62.0f, false);
+    add_btn("rack.preset.save", lang_ua_ ? "Збер.Прес" : "SavePre", 68.0f, false);
+    add_btn("rack.preset.load", lang_ua_ ? "Відкр.Прес" : "LoadPre",76.0f, false);
 
     /* Row 2: 16 Quick Rig Scene buttons */
     const float sc_y = pad + top_h1 + 2.0f;
