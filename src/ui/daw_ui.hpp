@@ -522,7 +522,7 @@ private:
     uint8_t  p1_fx_idx_ = 0u;  /* FxType 0..29 */
     bool     p1_gen_on_ = false;
     uint32_t p1_upd_clicks_ = 0u;
-    lanvid::updater::SuiteAutoUpdater suite_upd_{"BroadcastDAW.exe", "4.2.0"};
+    lanvid::updater::SuiteAutoUpdater suite_upd_{"BroadcastDAW.exe", "5.4.1-local"};
 
     /* v4.6.0 Phase 2 Solo / CR / Studio / Talkback / AFV UI state */
     uint8_t  p2_solo_mode_ = 0u;

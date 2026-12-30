@@ -84,7 +84,7 @@ struct SuiteManifest {
 
 struct UpdaterStatus {
     UpdateState state              = UpdateState::Idle;
-    bool        auto_check_enabled = true;
+    bool        auto_check_enabled = false; /* Local dev guard: never auto-pull GitHub CDN in background */
     bool        update_available   = false;
     bool        ed25519_verified   = false;
     bool        session_dismissed  = false;
