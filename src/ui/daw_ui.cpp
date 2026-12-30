@@ -145,7 +145,7 @@ DawUi::DawUi(Engine &e) : e_(e) {
     session_.rec_bits = 24u;
     session_.rec_format = RecFormat::PolyWav;
     session_.preroll_sec = 15.0;
-    devices_ = io::AudioDevice::list();
+    devices_ = io::AudioDevice::list_all_os_devices();
     open_studio_ = [this](std::string &er) { return e_.open_studio(er); };
 
     ch_base_fader_.fill(0.0f);
@@ -233,6 +233,24 @@ void DawUi::say(const std::string &s) {
     toast_max_ticks_ = 240;
 }
 
+void DawUi::enable_audio_pref_persistence() {
+    persist_audio_pref_ = true;
+    SessionConfig saved = session_;
+    if (Engine::load_audio_device_pref(saved)) {
+        session_.device      = saved.device;
+        session_.sample_rate = saved.sample_rate;
+        session_.block       = saved.block;
+        for (size_t i = 0; i < devices_.size(); ++i) {
+            const std::string key = (devices_[i].driver_type == "ASIO") ? ("ASIO:" + devices_[i].name) : devices_[i].name;
+            if (!session_.device.empty() && key == session_.device) {
+                selected_audio_dev_idx_ = i;
+                break;
+            }
+        }
+        build();
+    }
+}
+
 void DawUi::restart() {
     if (e_.on_air()) {
         say("Заблоковано в ON AIR");
@@ -241,7 +259,14 @@ void DawUi::restart() {
     const bool was = e_.running();
     if (was) e_.stop();
     std::string er;
-    if (was && !e_.start(session_, er)) say(er);
+    if (was && !e_.start(session_, er)) {
+        say(er);
+        if (session_.clock == ClockMode::AudioDevice) {
+            session_.clock = ClockMode::PureEngine;
+            std::string fb_er;
+            (void)e_.start(session_, fb_er);
+        }
+    }
     st_ = e_.status();
     build();
 }
@@ -2066,6 +2091,68 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
             build();
         },
         nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
+
+    /* Step 2.1: Sovereign STA ASIO / WASAPI Live Audio Device Selector + Buffer + ASIO Control Panel */
+    std::string cur_dev_lbl = "CrossLink Direct";
+    if (selected_audio_dev_idx_ < devices_.size()) {
+        const auto &di = devices_[selected_audio_dev_idx_];
+        cur_dev_lbl = di.driver_type + ": " + di.name;
+        if (cur_dev_lbl.size() > 26u) cur_dev_lbl = cur_dev_lbl.substr(0u, 25u) + "…";
+    }
+    add("audio.dev", cur_dev_lbl, Kind::Button, { x2 + 12.0f, y0 + 362.0f, 216.0f, 26.0f },
+        [this] {
+            if (devices_.empty()) devices_ = io::AudioDevice::list_all_os_devices();
+            if (!devices_.empty()) {
+                selected_audio_dev_idx_ = (selected_audio_dev_idx_ + 1u) % devices_.size();
+                const auto &di = devices_[selected_audio_dev_idx_];
+                if (di.driver_type == "CrossLink") {
+                    session_.clock = ClockMode::PureEngine;
+                    session_.device.clear();
+                } else {
+                    session_.clock = ClockMode::AudioDevice;
+                    session_.device = (di.driver_type == "ASIO") ? ("ASIO:" + di.name) : di.name;
+                }
+                if (persist_audio_pref_) {
+                    (void)Engine::save_audio_device_pref(session_);
+                }
+                if (e_.config().clock != ClockMode::Manual) {
+                    restart();
+                }
+                say(std::string("Аудіо: ") + di.driver_type + " — " + di.name);
+            }
+            ++view_epoch_;
+            build();
+        },
+        [this] { return session_.clock == ClockMode::AudioDevice; }, P.green, 6.0f, ov);
+    add("audio.buf", std::to_string(session_.block) + " smp", Kind::Button, { x2 + 234.0f, y0 + 362.0f, 68.0f, 26.0f },
+        [this] {
+            if (session_.block <= 64u) session_.block = 128u;
+            else if (session_.block <= 128u) session_.block = 256u;
+            else if (session_.block <= 256u) session_.block = 512u;
+            else session_.block = 64u;
+            if (persist_audio_pref_) {
+                (void)Engine::save_audio_device_pref(session_);
+            }
+            if (e_.config().clock != ClockMode::Manual) {
+                restart();
+            }
+            ++view_epoch_;
+            build();
+        },
+        nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
+    add("audio.panel", e_.audio_device_is_asio() ? "ASIO Panel" : "Оновити", Kind::Button, { x2 + 308.0f, y0 + 362.0f, 78.0f, 26.0f },
+        [this] {
+            ++audio_panel_clicks_;
+            if (e_.audio_device_is_asio()) {
+                if (!e_.open_asio_control_panel()) say("ASIO панель недоступна");
+            } else {
+                devices_ = io::AudioDevice::list_all_os_devices();
+                say("Список ASIO/WASAPI пристроїв оновлено (" + std::to_string(devices_.size()) + ")");
+            }
+            ++view_epoch_;
+            build();
+        },
+        nullptr, { 0, 0, 0, 0 }, 6.0f, ov);
 }
 
 /* ============================================================================
@@ -3307,6 +3394,8 @@ void DawUi::draw_system_view(Canvas &c, const Rect &r, bool modal_mode) {
            f1(" · Comp %+.1f dB", static_cast<double>(st_.tandem.comp_trim_db_x10[sel_]) * 0.1) +
            " · HMAC Rej " + std::to_string(st_.tandem.auth_rejected),
            Font::Mono, st_.tandem.online ? P.green : P.text_secondary);
+    c.text({ c2.x + 12.0f, c2.y + 392.0f, c2.w - 24.0f, 18.0f },
+           "Audio I/O: " + st_.device, Font::Mono, P.text_secondary);
 }
 
 void DawUi::draw_popover(Canvas &c) {
@@ -4066,6 +4155,9 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u64(dsp_clip_gen_);
     put_u32(studio_opens_);
     put_u32(close_refusals_);
+    put_u32(static_cast<uint32_t>(selected_audio_dev_idx_));
+    put_u32(audio_panel_clicks_);
+    put_str(session_.device);
     put_i32(node_mode_);
     put_u32(hud_disk_clicks_);
     put_b(p1_flip_);

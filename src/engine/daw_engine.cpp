@@ -630,6 +630,53 @@ bool Engine::cue_active() const {
 
 /* ---------------------------------------------------------------------------------------------------- */
 
+std::string Engine::audio_pref_path() {
+    return lanvid::fs::user_appdata_dir("LanVid/BroadcastDAW") + "/audio_device.cfg";
+}
+
+bool Engine::save_audio_device_pref(const SessionConfig &cfg, const std::string &path) {
+    const std::string dst = path.empty() ? audio_pref_path() : path;
+    const std::filesystem::path p = lanvid::fs::utf8_to_path(dst);
+    std::error_code ec;
+    if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+    std::ofstream ofs = lanvid::fs::open_ofstream_utf8(dst, std::ios::out | std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) return false;
+    ofs << "CLOCK=" << static_cast<unsigned>(cfg.clock) << "\n";
+    ofs << "DEVICE=" << cfg.device << "\n";
+    ofs << "RATE=" << cfg.sample_rate << "\n";
+    ofs << "BLOCK=" << cfg.block << "\n";
+    ofs.flush();
+    return ofs.good();
+}
+
+bool Engine::load_audio_device_pref(SessionConfig &cfg, const std::string &path) {
+    const std::string src = path.empty() ? audio_pref_path() : path;
+    std::ifstream ifs = lanvid::fs::open_ifstream_utf8(src, std::ios::in | std::ios::binary);
+    if (!ifs.is_open()) return false;
+    std::string line;
+    bool got_any = false;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("CLOCK=", 0) == 0) {
+            const unsigned v = static_cast<unsigned>(std::strtoul(line.c_str() + 6, nullptr, 10));
+            if (v <= 1u) cfg.clock = static_cast<ClockMode>(v);
+            got_any = true;
+        } else if (line.rfind("DEVICE=", 0) == 0) {
+            cfg.device = line.substr(7);
+            got_any = true;
+        } else if (line.rfind("RATE=", 0) == 0) {
+            const uint32_t r = static_cast<uint32_t>(std::strtoul(line.c_str() + 5, nullptr, 10));
+            if (r == 48000u || r == 96000u) cfg.sample_rate = r;
+            got_any = true;
+        } else if (line.rfind("BLOCK=", 0) == 0) {
+            const uint32_t b = static_cast<uint32_t>(std::strtoul(line.c_str() + 6, nullptr, 10));
+            if (b >= 32u && b <= 2048u) cfg.block = b;
+            got_any = true;
+        }
+    }
+    return got_any;
+}
+
 bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
     stop();
     SessionConfig c = cfg_in;

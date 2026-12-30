@@ -203,6 +203,7 @@ public:
     void handle_dropped_files(const std::vector<std::string> &utf8_paths);
     void set_studio_opener(std::function<bool(std::string &)> f) { open_studio_ = std::move(f); }
     void set_detach_handler(std::function<void(View)> f) { detach_handler_ = std::move(f); }
+    void enable_audio_pref_persistence();
     void open_view(View v) { set_view(v); }
     SessionConfig &session() { return session_; }
 
@@ -562,6 +563,9 @@ private:
 
     /* v6.1.0 Phase A: CTRP1 (:50216) Server Transport Lock & .mid Setlist Sync */
     bool     ctrp_transport_lock_ = false;
+    size_t   selected_audio_dev_idx_ = 0u;
+    uint32_t audio_panel_clicks_ = 0u;
+    bool     persist_audio_pref_ = false;
 
     /* v6.4.0 Integrated Mobile IEM (ChronoIEM CMON2 < 5 ms) UI state */
     uint8_t  iem_selected_bus_ = 0u;

@@ -58,6 +58,12 @@ target_compile_options(test_daw_full_project_file_menu_and_bdshow_roundtrip PRIV
 add_test(NAME test_daw_full_project_file_menu_and_bdshow_roundtrip COMMAND test_daw_full_project_file_menu_and_bdshow_roundtrip)
 set_tests_properties(test_daw_full_project_file_menu_and_bdshow_roundtrip PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 
+add_executable(test_daw_sovereign_sta_asio_and_formats test_daw_sovereign_sta_asio_and_formats.cpp)
+target_link_libraries(test_daw_sovereign_sta_asio_and_formats PRIVATE chronofx_rack_lib daw_engine)
+target_compile_options(test_daw_sovereign_sta_asio_and_formats PRIVATE ${DAW_WARN})
+add_test(NAME test_daw_sovereign_sta_asio_and_formats COMMAND test_daw_sovereign_sta_asio_and_formats)
+set_tests_properties(test_daw_sovereign_sta_asio_and_formats PROPERTIES RUN_SERIAL TRUE TIMEOUT 90)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance

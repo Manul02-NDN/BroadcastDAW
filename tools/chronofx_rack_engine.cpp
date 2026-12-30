@@ -171,6 +171,56 @@ ChronoFxRackEngine::ChronoFxRackEngine() {
     load_factory_rigs();
 }
 
+ChronoFxRackEngine::~ChronoFxRackEngine() {
+    stop_audio_device();
+}
+
+bool ChronoFxRackEngine::open_audio_device(const std::string &device_name, uint32_t sample_rate, uint32_t block, std::string &err, bool strict_asio) {
+    stop_audio_device();
+    daw::io::DeviceConfig cfg{};
+    cfg.name        = device_name;
+    cfg.sample_rate = sample_rate > 0u ? sample_rate : sr_;
+    cfg.block       = block > 0u ? block : 256u;
+    cfg.strict_asio = strict_asio;
+    auto cb = [this](const int32_t *const *in, uint32_t in_ch, int32_t *const *out, uint32_t out_ch, uint32_t n, int64_t) {
+        const uint32_t frames = (n <= kRackMaxBlock) ? n : kRackMaxBlock;
+        for (uint32_t i = 0u; i < frames; ++i) {
+            dev_in_l_[i] = (in && in_ch > 0u && in[0]) ? daw::s24_to_f(in[0][i]) : 0.0f;
+            dev_in_r_[i] = (in && in_ch > 1u && in[1]) ? daw::s24_to_f(in[1][i]) : dev_in_l_[i];
+        }
+        process_rt(dev_in_l_.data(), dev_in_r_.data(), dev_out_l_.data(), dev_out_r_.data(), frames);
+        if (out && out_ch > 0u) {
+            for (uint32_t i = 0u; i < frames; ++i) {
+                if (out[0]) out[0][i] = daw::f_to_s24(dev_out_l_[i]);
+                if (out_ch > 1u && out[1]) out[1][i] = daw::f_to_s24(dev_out_r_[i]);
+            }
+        }
+    };
+    if (!audio_dev_.open(cfg, std::move(cb), err)) return false;
+    if (!audio_dev_.start(err)) {
+        audio_dev_.close();
+        return false;
+    }
+    return true;
+}
+
+void ChronoFxRackEngine::stop_audio_device() {
+    audio_dev_.stop();
+    audio_dev_.close();
+}
+
+bool ChronoFxRackEngine::open_asio_control_panel() {
+    return audio_dev_.open_control_panel();
+}
+
+bool ChronoFxRackEngine::audio_device_running() const {
+    return audio_dev_.running();
+}
+
+std::string ChronoFxRackEngine::audio_device_describe() const {
+    return audio_dev_.describe();
+}
+
 bool ChronoFxRackEngine::init(uint32_t sample_rate, uint32_t max_block_frames, const std::string &plugins_dir) {
     sr_ = (sample_rate >= 44100u && sample_rate <= 192000u) ? sample_rate : 48000u;
     max_blk_ = std::clamp(max_block_frames, 32u, kRackMaxBlock);
@@ -678,7 +728,8 @@ void ChronoFxRackUi::layout(float w, float h) {
         x += bw + 4.0f;
     };
 
-    const char *aud_lbl = (audio_dev_idx_ == 0) ? "WASAPI" : (audio_dev_idx_ == 1 ? "CrossLink" : "VirtSys");
+    const char *aud_lbl = (audio_dev_idx_ == 0) ? "WASAPI"
+                        : (audio_dev_idx_ == 1 ? "ASIO" : (audio_dev_idx_ == 2 ? "CrossLink" : "VirtSys"));
     const char *mid_lbl = (midi_dev_idx_ == 0) ? "MIDI+LAN" : "LAN:50215";
     add_btn("rack.audio.dev", aud_lbl, 80.0f, true);
     add_btn("rack.midi.dev",  mid_lbl, 76.0f, true);
@@ -836,7 +887,7 @@ void ChronoFxRackUi::pointer_up(float x, float y) {
 
 bool ChronoFxRackUi::press(const std::string &id) {
     if (id == "rack.audio.dev") {
-        audio_dev_idx_ = (audio_dev_idx_ + 1) % 3;
+        audio_dev_idx_ = (audio_dev_idx_ + 1) % 4;
         return true;
     }
     if (id == "rack.midi.dev") {

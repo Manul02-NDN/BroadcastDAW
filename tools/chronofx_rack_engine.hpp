@@ -10,6 +10,7 @@
 #include "cfx/cfx_host.hpp"
 #include "cfx/cfx_stage_runner.hpp"
 #include "cfx/cfx_tandem_net.h"
+#include "io/audio_device.hpp"
 #include "ui/cfx_ui_shell.hpp"
 
 #include <array>
@@ -110,10 +111,17 @@ struct ChromaticTuner {
 class ChronoFxRackEngine {
 public:
     ChronoFxRackEngine();
-    ~ChronoFxRackEngine() = default;
+    ~ChronoFxRackEngine();
 
     bool init(uint32_t sample_rate, uint32_t max_block_frames, const std::string &plugins_dir = "");
     void load_factory_rigs();
+
+    /* Live OS Audio Device host (STA ASIO / WASAPI, rt_alloc == 0 in callback) */
+    bool open_audio_device(const std::string &device_name, uint32_t sample_rate, uint32_t block, std::string &err, bool strict_asio = false);
+    void stop_audio_device();
+    bool open_asio_control_panel();
+    bool audio_device_running() const;
+    std::string audio_device_describe() const;
 
     /* Non-RT configuration */
     bool load_slot_plugin(uint32_t slot_idx, const std::string &plugin_name);
@@ -193,6 +201,11 @@ private:
     std::array<float, kRackMaxBlock> prev_scene_r_{};
     std::array<float, kRackMaxBlock> slot_tmp_l_{};
     std::array<float, kRackMaxBlock> slot_tmp_r_{};
+    std::array<float, kRackMaxBlock> dev_in_l_{};
+    std::array<float, kRackMaxBlock> dev_in_r_{};
+    std::array<float, kRackMaxBlock> dev_out_l_{};
+    std::array<float, kRackMaxBlock> dev_out_r_{};
+    daw::io::AudioDevice             audio_dev_;
 
     /* 5 ms cosine scene crossfade state */
     uint32_t xfade_total_   = 240u;

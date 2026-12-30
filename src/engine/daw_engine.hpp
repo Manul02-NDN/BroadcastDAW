@@ -84,7 +84,7 @@ enum class OutKind : uint8_t { Master = 0, Hw = 1, CrossLink = 2, None = 3 };
 enum class DestKind : uint8_t { None = 0, Hw = 1, CrossLink = 2 };
 enum class InputMatrix : uint8_t { Mono = 0, StereoLR = 1, MonoSum = 2, Mid = 3, Side = 4 };
 enum class FailoverMode : uint8_t { Off = 0, ManualB = 1, Auto = 2 };
-enum class ClockMode : uint8_t { PureEngine = 0, Hybrid = 1, Manual = 2 /* tests: the caller drives process() */ };
+enum class ClockMode : uint8_t { PureEngine = 0, Hybrid = 1, AudioDevice = 1, Manual = 2 /* tests: the caller drives process() */ };
 enum class TransportState : uint8_t { Stopped = 0, Playing = 1, Recording = 2 };
 enum class RecFormat : uint8_t { PolyWav = 0, MonoPerTrack = 1 };
 
@@ -285,6 +285,11 @@ public:
     void stop();                     /* unconditional (shutdown) */
     bool power_off(std::string &why);/* the UI's stop: refused while ON AIR */
     bool running() const { return running_.load(std::memory_order_acquire); }
+    bool open_asio_control_panel() { return dev_.open_control_panel(); }
+    bool audio_device_is_asio() const { return dev_.is_asio(); }
+    static std::string audio_pref_path();
+    static bool save_audio_device_pref(const SessionConfig &cfg, const std::string &path = {});
+    static bool load_audio_device_pref(SessionConfig &cfg, const std::string &path = {});
     SessionConfig config() const;
     void set_record_dir(const std::string &dir);
     void set_mirror_dir(const std::string &dir);
