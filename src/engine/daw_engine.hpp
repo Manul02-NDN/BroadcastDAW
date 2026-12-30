@@ -185,6 +185,8 @@ struct DcaParams {
 struct Track {
     dsp::StripParams p;
     std::atomic<bool> arm{false};
+    std::atomic<bool> input_monitor{true};         /* MON: live input monitoring to bus/out */
+    std::atomic<uint8_t> test_gen_mode{0u};        /* 0=Off, 1=Sine 1kHz -18dBFS, 2=Pink -20dBFS (disabled ON AIR) */
     std::atomic<bool> pfl{false}, afl{false};
     std::atomic<uint16_t> dca{0u};                 /* DCA membership bits */
     std::array<std::atomic<float>, kAux> aux_db{}; /* send levels */
@@ -197,6 +199,9 @@ struct Track {
     std::atomic<bool> failover_alert{false};
     std::atomic<uint32_t> failover_reset_gen{0u};
     /* engine-owned */
+    float test_gen_phase = 0.0f;
+    uint32_t test_gen_rng = 0x12345678u;
+    float test_gen_pink = 0.0f;
     dsp::ChannelStrip strip;
     SampleRing play, rec;
     std::string clip_path;           /* guarded by Engine::files_m_ */
@@ -287,6 +292,13 @@ public:
     bool running() const { return running_.load(std::memory_order_acquire); }
     bool open_asio_control_panel() { return dev_.open_control_panel(); }
     bool audio_device_is_asio() const { return dev_.is_asio(); }
+    bool audio_device_is_loopback() const { return dev_.is_loopback(); }
+    void set_loopback_anti_feedback(bool on) noexcept { loopback_anti_feedback_.store(on, std::memory_order_release); }
+    bool loopback_anti_feedback() const noexcept { return loopback_anti_feedback_.load(std::memory_order_acquire); }
+    uint32_t device_inputs() const { return dev_.inputs(); }
+    uint32_t device_outputs() const { return dev_.outputs(); }
+    std::vector<std::string> device_input_names() const { return dev_.input_channel_names(); }
+    std::vector<std::string> device_output_names() const { return dev_.output_channel_names(); }
     static std::string audio_pref_path();
     static bool save_audio_device_pref(const SessionConfig &cfg, const std::string &path = {});
     static bool load_audio_device_pref(SessionConfig &cfg, const std::string &path = {});
@@ -585,6 +597,7 @@ private:
 
     io::CrossLinkDirect cl_;
     io::AudioDevice dev_;
+    std::atomic<bool> loopback_anti_feedback_{false};
     io::NodeLauncher node_;
     std::string node_args_;
     std::thread disk_th_, clock_th_;

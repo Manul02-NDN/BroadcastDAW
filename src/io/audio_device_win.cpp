@@ -406,7 +406,10 @@ struct AudioDevice::Impl {
     bool out_float = true, in_float = true;
     uint32_t out_bits = 32u, in_bits = 32u;
     bool using_asio = false;
+    bool using_loopback = false;
     bool asio_fallback = false;
+    std::vector<std::string> in_ch_names;
+    std::vector<std::string> out_ch_names;
     std::vector<int32_t> in_buf, out_buf;
     std::vector<const int32_t *> in_ptr;
     std::vector<int32_t *> out_ptr;
@@ -554,6 +557,8 @@ struct AudioDevice::Impl {
         asio_bufs.reserve(static_cast<size_t>(in_ch) + static_cast<size_t>(out_ch));
         asio_in_types.assign(in_ch, kAsioSampleTypeInt32LSB);
         asio_out_types.assign(out_ch, kAsioSampleTypeInt32LSB);
+        in_ch_names.assign(in_ch, {});
+        out_ch_names.assign(out_ch, {});
 
         for (uint32_t c = 0u; c < in_ch; ++c) {
             SovereignAsioBufInfo bi{};
@@ -569,6 +574,9 @@ struct AudioDevice::Impl {
                     return false;
                 }
                 asio_in_types[c] = ci.type;
+                in_ch_names[c] = ci.name[0] ? std::string(ci.name) : ("ASIO In " + std::to_string(c + 1u));
+            } else {
+                in_ch_names[c] = "ASIO In " + std::to_string(c + 1u);
             }
         }
         for (uint32_t c = 0u; c < out_ch; ++c) {
@@ -585,6 +593,9 @@ struct AudioDevice::Impl {
                     return false;
                 }
                 asio_out_types[c] = ci.type;
+                out_ch_names[c] = ci.name[0] ? std::string(ci.name) : ("ASIO Out " + std::to_string(c + 1u));
+            } else {
+                out_ch_names[c] = "ASIO Out " + std::to_string(c + 1u);
             }
         }
 
@@ -648,10 +659,16 @@ struct AudioDevice::Impl {
 
     void thread_main() {
         using_asio = false;
+        using_loopback = cfg.wasapi_loopback;
         asio_fallback = false;
+        in_ch_names.clear();
+        out_ch_names.clear();
         std::string target_name = cfg.name;
         bool asio_requested = false;
-        if (target_name.rfind("ASIO:", 0) == 0) {
+        if (target_name.rfind("WASAPI_LOOPBACK", 0) == 0) {
+            using_loopback = true;
+            target_name = (target_name.size() > 16u && target_name[15] == ':') ? target_name.substr(16) : std::string();
+        } else if (target_name.rfind("ASIO:", 0) == 0) {
             asio_requested = true;
             const std::string drv = target_name.substr(5);
             if (try_run_asio_loop(drv)) {
@@ -683,7 +700,11 @@ struct AudioDevice::Impl {
             }
             if (rdev == nullptr) { fail("render endpoint not found"); break; }
             out_name = friendly(rdev);
-            cdev = find_endpoint(en, eCapture, target_name, true);
+            if (!using_loopback) {
+                const std::string cap_q = !cfg.capture_name.empty() ? cfg.capture_name : target_name;
+                cdev = find_endpoint(en, eCapture, cap_q, true);
+                if (cdev == nullptr) cdev = find_endpoint(en, eCapture, "", true);
+            }
             if (FAILED(rdev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&rc))) || FAILED(rc->GetMixFormat(&rf))) { fail("render client failed"); break; }
 
             /* Try AUTOCONVERTPCM float32 at session rate first so 44.1 / 48 / 96 / 192 kHz Windows devices always open cleanly! */
@@ -727,7 +748,8 @@ struct AudioDevice::Impl {
             block = cap;
 
             uint32_t active_in_nch = 0u;
-            if (cdev != nullptr && SUCCEEDED(cdev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&cc))) &&
+            IMMDevice *cap_src_dev = using_loopback ? rdev : cdev;
+            if (cap_src_dev != nullptr && SUCCEEDED(cap_src_dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&cc))) &&
                 SUCCEEDED(cc->GetMixFormat(&cf))) {
                 WAVEFORMATEXTENSIBLE req_cf{};
                 const uint32_t want_in_ch = std::max<uint32_t>(1u, cf->nChannels);
@@ -744,20 +766,21 @@ struct AudioDevice::Impl {
                     : (want_in_ch == 1u ? SPEAKER_FRONT_CENTER : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT));
                 req_cf.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
 
-                const DWORD cap_auto_flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                const DWORD lb_flag = using_loopback ? AUDCLNT_STREAMFLAGS_LOOPBACK : 0u;
+                const DWORD cap_auto_flags = lb_flag | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
                 HRESULT hr_cap = cc->Initialize(AUDCLNT_SHAREMODE_SHARED, cap_auto_flags, 10000000, 0, &req_cf.Format, nullptr);
                 bool cap_ok = false;
                 if (SUCCEEDED(hr_cap) && SUCCEEDED(cc->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&capture)))) {
-                    in_name       = friendly(cdev);
+                    in_name       = using_loopback ? ("Loopback: " + out_name) : friendly(cap_src_dev);
                     in_ch         = std::min<uint32_t>(want_in_ch, kMaxIo);
                     in_float      = true;
                     in_bits       = 32u;
                     active_in_nch = want_in_ch;
                     cap_ok        = true;
                 } else if (cf->nSamplesPerSec == rate &&
-                           SUCCEEDED(cc->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0, cf, nullptr)) &&
+                           SUCCEEDED(cc->Initialize(AUDCLNT_SHAREMODE_SHARED, lb_flag, 10000000, 0, cf, nullptr)) &&
                            SUCCEEDED(cc->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&capture)))) {
-                    in_name       = friendly(cdev);
+                    in_name       = using_loopback ? ("Loopback: " + out_name) : friendly(cap_src_dev);
                     in_ch         = std::min<uint32_t>(cf->nChannels, kMaxIo);
                     in_float      = is_float(cf);
                     in_bits       = cf->wBitsPerSample;
@@ -773,6 +796,12 @@ struct AudioDevice::Impl {
                 rel(capture);
                 rel(cc);
                 in_ch = 0u;
+            }
+            for (uint32_t c = 0u; c < in_ch; ++c) {
+                in_ch_names.push_back((using_loopback ? "Loopback " : "HW In ") + std::to_string(c + 1u));
+            }
+            for (uint32_t c = 0u; c < out_ch; ++c) {
+                out_ch_names.push_back("HW Out " + std::to_string(c + 1u));
             }
             in_buf.assign(static_cast<size_t>(std::max<uint32_t>(in_ch, 1u)) * kMaxBlock, 0);
             out_buf.assign(static_cast<size_t>(std::max<uint32_t>(out_ch, 1u)) * kMaxBlock, 0);
@@ -906,6 +935,47 @@ std::vector<DeviceInfo> AudioDevice::list() {
     return v;
 }
 
+std::vector<DeviceInfo> AudioDevice::list_capture_devices() {
+    std::vector<DeviceInfo> v;
+    {
+        DeviceInfo lb{};
+        lb.name        = "Системний звук ПК (WASAPI Loopback L+R)";
+        lb.driver_type = "LOOPBACK";
+        lb.inputs      = 2u;
+        lb.outputs     = 2u;
+        lb.sample_rate = 48000.0;
+        v.push_back(std::move(lb));
+    }
+    Com com;
+    IMMDeviceEnumerator *en = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&en)))) return v;
+    IMMDeviceCollection *col = nullptr;
+    if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col))) {
+        UINT n = 0;
+        col->GetCount(&n);
+        for (UINT i = 0; i < n; ++i) {
+            IMMDevice *d = nullptr;
+            if (FAILED(col->Item(i, &d))) continue;
+            DeviceInfo info;
+            info.name = friendly(d);
+            info.driver_type = "WASAPI-IN";
+            IAudioClient *c = nullptr;
+            WAVEFORMATEX *f = nullptr;
+            if (SUCCEEDED(d->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&c))) && SUCCEEDED(c->GetMixFormat(&f))) {
+                info.inputs = f->nChannels;
+                info.sample_rate = f->nSamplesPerSec;
+                CoTaskMemFree(f);
+            }
+            rel(c);
+            v.push_back(info);
+            d->Release();
+        }
+        col->Release();
+    }
+    en->Release();
+    return v;
+}
+
 std::vector<DeviceInfo> AudioDevice::list_asio_drivers() {
     std::vector<DeviceInfo> out;
     HKEY hAsio = nullptr;
@@ -958,6 +1028,15 @@ std::vector<DeviceInfo> AudioDevice::list_all_os_devices() {
     }
     for (auto &d : list_asio_drivers()) {
         out.push_back(std::move(d));
+    }
+    {
+        DeviceInfo lb{};
+        lb.name        = "Системний звук ПК (WASAPI Loopback L+R)";
+        lb.driver_type = "LOOPBACK";
+        lb.inputs      = 2u;
+        lb.outputs     = 2u;
+        lb.sample_rate = 48000.0;
+        out.push_back(std::move(lb));
     }
     for (auto &d : list()) {
         d.driver_type = "WASAPI";
@@ -1023,10 +1102,13 @@ bool AudioDevice::open_control_panel() {
 bool AudioDevice::is_open() const { return impl_->opened; }
 bool AudioDevice::running() const { return impl_->running.load(std::memory_order_acquire); }
 bool AudioDevice::is_asio() const { return impl_->opened && impl_->using_asio; }
+bool AudioDevice::is_loopback() const { return impl_->opened && impl_->using_loopback; }
 uint32_t AudioDevice::inputs() const { return impl_->in_ch; }
 uint32_t AudioDevice::outputs() const { return impl_->out_ch; }
 uint32_t AudioDevice::block() const { return impl_->block; }
 uint32_t AudioDevice::sample_rate() const { return impl_->rate; }
+std::vector<std::string> AudioDevice::input_channel_names() const { return impl_->in_ch_names; }
+std::vector<std::string> AudioDevice::output_channel_names() const { return impl_->out_ch_names; }
 std::string AudioDevice::last_error() const { return impl_->err; }
 uint64_t AudioDevice::xruns() const { return impl_->xruns.load(std::memory_order_relaxed); }
 uint64_t AudioDevice::callbacks() const { return impl_->calls.load(std::memory_order_relaxed); }

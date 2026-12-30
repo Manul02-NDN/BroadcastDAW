@@ -37,10 +37,12 @@ struct DeviceInfo {
 };
 
 struct DeviceConfig {
-    std::string name;            /* "ASIO:<driver>" or substring of WASAPI endpoint name, "" = default output */
+    std::string name;            /* "ASIO:<driver>", "WASAPI_LOOPBACK", or WASAPI endpoint substring, "" = default */
+    std::string capture_name;    /* optional explicit Windows eCapture endpoint substring */
     uint32_t sample_rate = 48000u;
     uint32_t block = 256u;       /* requested IO buffer size */
     bool strict_asio = false;    /* if true, do not silently fall back to WASAPI when ASIO open fails */
+    bool wasapi_loopback = false;/* capture PC system audio via AUDCLNT_STREAMFLAGS_LOOPBACK */
 };
 
 /* in[c] / out[c]: planar lanes of n frames (in_ch / out_ch lanes) */
@@ -139,20 +141,25 @@ public:
 #endif
     bool is_open() const;
     bool running() const;
+    bool is_loopback() const;
     uint32_t inputs() const;
     uint32_t outputs() const;
     uint32_t block() const;
     uint32_t sample_rate() const;
+    std::vector<std::string> input_channel_names() const;
+    std::vector<std::string> output_channel_names() const;
     std::string describe() const;
     std::string last_error() const;
     uint64_t xruns() const;
     uint64_t callbacks() const;
     static std::vector<DeviceInfo> list();
 #ifdef _WIN32
+    static std::vector<DeviceInfo> list_capture_devices();
     static std::vector<DeviceInfo> list_asio_drivers();
     static std::vector<DeviceInfo> list_all_os_devices();
     static void set_custom_asio_factory_for_test(CustomAsioFactory fn) noexcept;
 #else
+    static std::vector<DeviceInfo> list_capture_devices() { return {}; }
     static std::vector<DeviceInfo> list_asio_drivers() { return {}; }
     static std::vector<DeviceInfo> list_all_os_devices() { return list(); }
 #endif

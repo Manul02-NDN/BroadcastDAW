@@ -357,7 +357,8 @@ public:
         tf->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         const std::wstring w = widen(s);
         color(c);
-        rt->DrawText(w.c_str(), static_cast<UINT32>(w.size()), tf, D2D1::RectF(x, y - 14.0f, x + 130.0f, y + 4.0f), brush);
+        rt->DrawText(w.c_str(), static_cast<UINT32>(w.size()), tf, D2D1::RectF(x, y - 14.0f, x + 130.0f, y + 4.0f), brush,
+                     D2D1_DRAW_TEXT_OPTIONS_CLIP);
         rt->SetTransform(prev);
     }
 };
@@ -422,6 +423,7 @@ struct WindowState {
         if (!make_target(d2d, dw) || !ui) return;
         rt->BeginDraw();
         rt->SetTransform(D2D1::Matrix3x2F::Identity());
+        rt->Clear(D2D1::ColorF(0.08f, 0.08f, 0.09f, 1.0f));
         ui->draw(canvas);
         if (rt->EndDraw() == D2DERR_RECREATE_TARGET) drop_target();
     }

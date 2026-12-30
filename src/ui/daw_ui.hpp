@@ -155,7 +155,10 @@ enum class PopoverKind : uint8_t {
     FileMenu       = 4, /* Файл ▾ menu */
     RecentProjects = 5, /* Останні проєкти ▸ submenu */
     ConfirmNew     = 6, /* Підтвердження нового проєкту при dirty */
-    AudioMenu      = 7  /* Вибір аудіопристрою ASIO / WASAPI / CrossLink */
+    AudioMenu      = 7, /* Вибір аудіопристрою ASIO / WASAPI / CrossLink */
+    TrackInMenu    = 8, /* Вибір входу доріжки (IN ▾) */
+    TrackOutMenu   = 9, /* Вибір виходу доріжки (OUT ▾) */
+    MasterOutMenu  = 10 /* Вибір фізичного виходу Майстра (HW OUT ▾) */
 };
 
 struct StripItem {
@@ -569,6 +572,7 @@ private:
     size_t   selected_audio_dev_idx_ = 0u;
     uint32_t audio_panel_clicks_ = 0u;
     bool     persist_audio_pref_ = false;
+    uint32_t io_menu_track_ = 0u;
 
     /* v6.4.0 Integrated Mobile IEM (ChronoIEM CMON2 < 5 ms) UI state */
     uint8_t  iem_selected_bus_ = 0u;

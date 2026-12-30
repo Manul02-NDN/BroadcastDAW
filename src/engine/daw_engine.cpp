@@ -829,7 +829,9 @@ bool Engine::start(const SessionConfig &cfg_in, std::string &err) {
             stop();
             return false;
         }
+        loopback_anti_feedback_.store(dev_.is_loopback(), std::memory_order_release);
     } else if (c.clock == ClockMode::PureEngine) {
+        loopback_anti_feedback_.store(false, std::memory_order_release);
         clock_th_ = std::thread([this]() { clock_main(); });
     }
     {
@@ -1791,7 +1793,32 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         };
 
         int32_t *s = src_.data();
-        const bool act_new = fetch_route_primary(r, s);
+        bool act_new = fetch_route_primary(r, s);
+        const uint8_t tgen = t.test_gen_mode.load(std::memory_order_relaxed);
+        if (tgen != 0u && !onair) {
+            if (tgen == 1u) {
+                const float dphi = 6.283185307179586f * 1000.0f / static_cast<float>(std::max<uint32_t>(1u, rt_rate_));
+                float phi = t.test_gen_phase;
+                for (uint32_t i = 0; i < n; ++i) {
+                    s[i] = f_to_s24(0.12589254f * std::sin(phi));
+                    phi += dphi;
+                    if (phi >= 6.283185307179586f) phi -= 6.283185307179586f;
+                }
+                t.test_gen_phase = phi;
+            } else {
+                uint32_t rng = t.test_gen_rng;
+                float pk = t.test_gen_pink;
+                for (uint32_t i = 0; i < n; ++i) {
+                    rng = rng * 1664525u + 1013904223u;
+                    const float w = (static_cast<float>(static_cast<int32_t>(rng >> 8u)) / 8388608.0f) - 1.0f;
+                    pk = pk * 0.92f + w * 0.08f;
+                    s[i] = f_to_s24(std::clamp(pk * 0.35f, -0.5f, 0.5f));
+                }
+                t.test_gen_rng = rng;
+                t.test_gen_pink = pk;
+            }
+            act_new = true;
+        }
         const bool in_xf = cx && !r.input_equal(ro);
         bool act_old = false;
         if (in_xf) act_old = fetch_route_primary(ro, src2_.data());
@@ -2558,13 +2585,15 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         add_float(cl_out_kind_, cl_out_, cl_out_f_, 254u, tbs, nullptr);
         add_float(cl_out_kind_, cl_out_, cl_out_f_, 255u, tbs, nullptr);
     }
-    if (hw_out != nullptr)
+    if (hw_out != nullptr) {
+        const bool mute_loopback_hw = loopback_anti_feedback_.load(std::memory_order_relaxed);
         for (uint32_t c = 0; c < hw_out_ch; ++c) {
             int32_t *d = hw_out[c];
-            if (hw_out_kind_[c] == 0u) std::memset(d, 0, n * sizeof(int32_t));
+            if (mute_loopback_hw || hw_out_kind_[c] == 0u) std::memset(d, 0, n * sizeof(int32_t));
             else if (hw_out_kind_[c] == 1u) std::memcpy(d, hw_out_i_.data() + static_cast<size_t>(c) * kMaxBlock, n * sizeof(int32_t));
             else { const float *f = hw_out_f_.data() + static_cast<size_t>(c) * kMaxBlock; for (uint32_t i = 0; i < n; ++i) d[i] = f_to_s24(f[i]); }
         }
+    }
     if (cl) {
         for (uint32_t c = 0; c < kMaxIo; ++c) {
             int32_t *d = cl_out_ptr_[c];

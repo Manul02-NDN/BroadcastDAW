@@ -70,6 +70,12 @@ target_compile_options(test_daw_live_wasapi_startup_no_demo PRIVATE ${DAW_WARN})
 add_test(NAME test_daw_live_wasapi_startup_no_demo COMMAND test_daw_live_wasapi_startup_no_demo)
 set_tests_properties(test_daw_live_wasapi_startup_no_demo PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 
+add_executable(test_daw_per_track_io_meters_and_zero_text_duplication test_daw_per_track_io_meters_and_zero_text_duplication.cpp)
+target_link_libraries(test_daw_per_track_io_meters_and_zero_text_duplication PRIVATE daw_engine)
+target_compile_options(test_daw_per_track_io_meters_and_zero_text_duplication PRIVATE ${DAW_WARN})
+add_test(NAME test_daw_per_track_io_meters_and_zero_text_duplication COMMAND test_daw_per_track_io_meters_and_zero_text_duplication)
+set_tests_properties(test_daw_per_track_io_meters_and_zero_text_duplication PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance
