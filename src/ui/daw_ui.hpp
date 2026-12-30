@@ -154,7 +154,8 @@ enum class PopoverKind : uint8_t {
     Customizer     = 3, /* Панелі customizer */
     FileMenu       = 4, /* Файл ▾ menu */
     RecentProjects = 5, /* Останні проєкти ▸ submenu */
-    ConfirmNew     = 6  /* Підтвердження нового проєкту при dirty */
+    ConfirmNew     = 6, /* Підтвердження нового проєкту при dirty */
+    AudioMenu      = 7  /* Вибір аудіопристрою ASIO / WASAPI / CrossLink */
 };
 
 struct StripItem {
@@ -204,6 +205,8 @@ public:
     void set_studio_opener(std::function<bool(std::string &)> f) { open_studio_ = std::move(f); }
     void set_detach_handler(std::function<void(View)> f) { detach_handler_ = std::move(f); }
     void enable_audio_pref_persistence();
+    bool start_live_audio_on_launch();
+    bool is_demo_mode() const noexcept { return false; }
     void open_view(View v) { set_view(v); }
     SessionConfig &session() { return session_; }
 

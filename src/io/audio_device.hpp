@@ -142,7 +142,9 @@ public:
     uint32_t inputs() const;
     uint32_t outputs() const;
     uint32_t block() const;
+    uint32_t sample_rate() const;
     std::string describe() const;
+    std::string last_error() const;
     uint64_t xruns() const;
     uint64_t callbacks() const;
     static std::vector<DeviceInfo> list();

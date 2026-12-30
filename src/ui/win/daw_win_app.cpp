@@ -847,6 +847,7 @@ int main(int argc, char **argv) {
     app.engine = std::make_unique<Engine>();
     app.main_win.ui = std::make_unique<DawUi>(*app.engine);
     app.main_win.ui->enable_audio_pref_persistence();
+    (void)app.main_win.ui->start_live_audio_on_launch();
     app.main_win.ui->set_folder_picker([&app](const char *t) { app.main_win.dragging = false; return choose_folder(app.main_win.hwnd, t); });
     app.main_win.ui->set_open_file_picker([&app](const char *t, const char *fl, const char *fp, const char *id) { app.main_win.dragging = false; return choose_open_file(app.main_win.hwnd, t, fl, fp, id); });
     app.main_win.ui->set_save_file_picker([&app](const char *t, const char *dn, const char *fl, const char *fp, const char *de, const char *id) { app.main_win.dragging = false; return choose_save_file(app.main_win.hwnd, t, dn, fl, fp, de, id); });

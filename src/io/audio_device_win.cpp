@@ -502,27 +502,44 @@ struct AudioDevice::Impl {
         }
 
         if (drv->init(host_wnd.hwnd) == 0) {
+            char drv_err[128]{};
+            drv->getErrorMessage(drv_err);
+            err = drv_err[0] ? std::string("ASIO init failed: ") + drv_err : "ASIO init failed (device busy or absent)";
             drv->Release();
             return false;
         }
 
         long ni = 0, no = 0;
         if (drv->getChannels(&ni, &no) != 0 || (ni <= 0 && no <= 0)) {
+            err = "ASIO getChannels failed";
             drv->Release();
             return false;
         }
 
         long min_sz = 64, max_sz = 1024, pref_sz = 256, gran = 0;
         (void)drv->getBufferSize(&min_sz, &max_sz, &pref_sz, &gran);
+        if (pref_sz <= 0) pref_sz = 256;
         long req_blk = static_cast<long>(cfg.block > 0u ? cfg.block : static_cast<uint32_t>(pref_sz));
-        if (req_blk < min_sz) req_blk = min_sz;
-        if (req_blk > max_sz) req_blk = max_sz;
+        if (req_blk < min_sz || req_blk > max_sz) {
+            req_blk = pref_sz;
+        } else if (gran > 0 && ((req_blk - min_sz) % gran) != 0) {
+            req_blk = pref_sz;
+        } else if (gran == -1 && (req_blk & (req_blk - 1)) != 0) {
+            req_blk = pref_sz;
+        }
         if (req_blk <= 0) req_blk = 256;
         if (req_blk > static_cast<long>(kMaxBlock)) req_blk = static_cast<long>(kMaxBlock);
 
         double cur_sr = static_cast<double>(cfg.sample_rate);
         if (drv->getSampleRate(&cur_sr) != 0 || cur_sr < 8000.0) {
             cur_sr = static_cast<double>(cfg.sample_rate);
+        }
+        if (std::fabs(cur_sr - static_cast<double>(cfg.sample_rate)) > 1.0 &&
+            drv->canSampleRate(static_cast<double>(cfg.sample_rate)) == 0) {
+            if (drv->setSampleRate(static_cast<double>(cfg.sample_rate)) == 0) {
+                double check_sr = cur_sr;
+                if (drv->getSampleRate(&check_sr) == 0 && check_sr >= 8000.0) cur_sr = check_sr;
+            }
         }
 
         out_name = matched_name;
@@ -666,32 +683,92 @@ struct AudioDevice::Impl {
             }
             if (rdev == nullptr) { fail("render endpoint not found"); break; }
             out_name = friendly(rdev);
-            cdev = find_endpoint(en, eCapture, target_name.empty() ? std::string() : target_name, false);
+            cdev = find_endpoint(en, eCapture, target_name, true);
             if (FAILED(rdev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&rc))) || FAILED(rc->GetMixFormat(&rf))) { fail("render client failed"); break; }
-            if (rf->nSamplesPerSec != cfg.sample_rate) {
-                char b[200];
-                std::snprintf(b, sizeof(b), "'%s' mixes at %lu Hz, session is %u Hz (the DAW never changes a device's rate)", out_name.c_str(), rf->nSamplesPerSec, cfg.sample_rate);
-                err = b;
-                status.store(-1, std::memory_order_release);
-                break;
+
+            /* Try AUTOCONVERTPCM float32 at session rate first so 44.1 / 48 / 96 / 192 kHz Windows devices always open cleanly! */
+            WAVEFORMATEXTENSIBLE req_rf{};
+            const uint32_t want_out_ch = std::max<uint32_t>(1u, rf->nChannels);
+            req_rf.Format.wFormatTag      = WAVE_FORMAT_EXTENSIBLE;
+            req_rf.Format.nChannels       = static_cast<WORD>(want_out_ch);
+            req_rf.Format.nSamplesPerSec  = cfg.sample_rate;
+            req_rf.Format.wBitsPerSample  = 32u;
+            req_rf.Format.nBlockAlign     = static_cast<WORD>(want_out_ch * 4u);
+            req_rf.Format.nAvgBytesPerSec = cfg.sample_rate * req_rf.Format.nBlockAlign;
+            req_rf.Format.cbSize          = 22u;
+            req_rf.Samples.wValidBitsPerSample = 32u;
+            req_rf.dwChannelMask = (rf->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+                ? reinterpret_cast<const WAVEFORMATEXTENSIBLE *>(rf)->dwChannelMask
+                : (want_out_ch == 1u ? SPEAKER_FRONT_CENTER : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT));
+            req_rf.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+
+            const DWORD auto_flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            HRESULT hr_init = rc->Initialize(AUDCLNT_SHAREMODE_SHARED, auto_flags, 0, 0, &req_rf.Format, nullptr);
+            uint32_t active_out_nch = want_out_ch;
+            if (SUCCEEDED(hr_init)) {
+                rate      = cfg.sample_rate;
+                out_ch    = std::min<uint32_t>(want_out_ch, kMaxIo);
+                out_float = true;
+                out_bits  = 32u;
+            } else {
+                /* Fallback to device native mix format */
+                hr_init = rc->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, rf, nullptr);
+                if (FAILED(hr_init)) { fail("render initialize failed"); break; }
+                rate      = rf->nSamplesPerSec;
+                out_ch    = std::min<uint32_t>(rf->nChannels, kMaxIo);
+                out_float = is_float(rf);
+                out_bits  = rf->wBitsPerSample;
+                active_out_nch = rf->nChannels;
             }
-            rate = rf->nSamplesPerSec;
-            out_ch = std::min<uint32_t>(rf->nChannels, kMaxIo);
-            out_float = is_float(rf);
-            out_bits = rf->wBitsPerSample;
-            if (FAILED(rc->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, rf, nullptr)) || FAILED(rc->SetEventHandle(ev)) ||
-                FAILED(rc->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void **>(&render)))) { fail("render initialize failed"); break; }
+            if (FAILED(rc->SetEventHandle(ev)) ||
+                FAILED(rc->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void **>(&render)))) { fail("render service failed"); break; }
             UINT32 cap = 0;
             rc->GetBufferSize(&cap);
             block = cap;
+
+            uint32_t active_in_nch = 0u;
             if (cdev != nullptr && SUCCEEDED(cdev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&cc))) &&
-                SUCCEEDED(cc->GetMixFormat(&cf)) && cf->nSamplesPerSec == rate &&
-                SUCCEEDED(cc->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0, cf, nullptr)) &&
-                SUCCEEDED(cc->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&capture)))) {
-                in_name = friendly(cdev);
-                in_ch = std::min<uint32_t>(cf->nChannels, kMaxIo);
-                in_float = is_float(cf);
-                in_bits = cf->wBitsPerSample;
+                SUCCEEDED(cc->GetMixFormat(&cf))) {
+                WAVEFORMATEXTENSIBLE req_cf{};
+                const uint32_t want_in_ch = std::max<uint32_t>(1u, cf->nChannels);
+                req_cf.Format.wFormatTag      = WAVE_FORMAT_EXTENSIBLE;
+                req_cf.Format.nChannels       = static_cast<WORD>(want_in_ch);
+                req_cf.Format.nSamplesPerSec  = rate;
+                req_cf.Format.wBitsPerSample  = 32u;
+                req_cf.Format.nBlockAlign     = static_cast<WORD>(want_in_ch * 4u);
+                req_cf.Format.nAvgBytesPerSec = rate * req_cf.Format.nBlockAlign;
+                req_cf.Format.cbSize          = 22u;
+                req_cf.Samples.wValidBitsPerSample = 32u;
+                req_cf.dwChannelMask = (cf->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
+                    ? reinterpret_cast<const WAVEFORMATEXTENSIBLE *>(cf)->dwChannelMask
+                    : (want_in_ch == 1u ? SPEAKER_FRONT_CENTER : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT));
+                req_cf.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+
+                const DWORD cap_auto_flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                HRESULT hr_cap = cc->Initialize(AUDCLNT_SHAREMODE_SHARED, cap_auto_flags, 10000000, 0, &req_cf.Format, nullptr);
+                bool cap_ok = false;
+                if (SUCCEEDED(hr_cap) && SUCCEEDED(cc->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&capture)))) {
+                    in_name       = friendly(cdev);
+                    in_ch         = std::min<uint32_t>(want_in_ch, kMaxIo);
+                    in_float      = true;
+                    in_bits       = 32u;
+                    active_in_nch = want_in_ch;
+                    cap_ok        = true;
+                } else if (cf->nSamplesPerSec == rate &&
+                           SUCCEEDED(cc->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 10000000, 0, cf, nullptr)) &&
+                           SUCCEEDED(cc->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void **>(&capture)))) {
+                    in_name       = friendly(cdev);
+                    in_ch         = std::min<uint32_t>(cf->nChannels, kMaxIo);
+                    in_float      = is_float(cf);
+                    in_bits       = cf->wBitsPerSample;
+                    active_in_nch = cf->nChannels;
+                    cap_ok        = true;
+                }
+                if (!cap_ok) {
+                    rel(capture);
+                    rel(cc);
+                    in_ch = 0u;
+                }
             } else {
                 rel(capture);
                 rel(cc);
@@ -722,7 +799,7 @@ struct AudioDevice::Impl {
                 uint32_t n = std::min<uint32_t>(cap - pad, kMaxBlock);
                 if (n == 0u) continue;
                 uint32_t got = 0u;
-                if (capture != nullptr) {
+                if (capture != nullptr && active_in_nch > 0u) {
                     UINT32 pk = 0;
                     while (got < n && SUCCEEDED(capture->GetNextPacketSize(&pk)) && pk > 0u) {
                         BYTE *data = nullptr;
@@ -734,10 +811,19 @@ struct AudioDevice::Impl {
                             int32_t *d = in_buf.data() + static_cast<size_t>(c) * kMaxBlock + got;
                             for (uint32_t i = 0; i < take; ++i) {
                                 if ((fl & AUDCLNT_BUFFERFLAGS_SILENT) != 0u) { d[i] = 0; continue; }
-                                const size_t k = static_cast<size_t>(i) * cf->nChannels + c;
-                                d[i] = in_float ? f_to_s24(reinterpret_cast<const float *>(data)[k])
-                                                : (in_bits == 16u ? static_cast<int32_t>(reinterpret_cast<const int16_t *>(data)[k]) * 256
-                                                                  : reinterpret_cast<const int32_t *>(data)[k] >> 8);
+                                const size_t k = static_cast<size_t>(i) * active_in_nch + c;
+                                if (in_float) {
+                                    d[i] = f_to_s24(reinterpret_cast<const float *>(data)[k]);
+                                } else if (in_bits == 16u) {
+                                    d[i] = static_cast<int32_t>(reinterpret_cast<const int16_t *>(data)[k]) << 8;
+                                } else if (in_bits == 24u) {
+                                    const uint8_t *b = data + k * 3u;
+                                    uint32_t u = static_cast<uint32_t>(b[0]) | (static_cast<uint32_t>(b[1]) << 8u) | (static_cast<uint32_t>(b[2]) << 16u);
+                                    if ((u & 0x00800000u) != 0u) u |= 0xFF000000u;
+                                    d[i] = static_cast<int32_t>(u);
+                                } else {
+                                    d[i] = reinterpret_cast<const int32_t *>(data)[k] >> 8;
+                                }
                             }
                         }
                         capture->ReleaseBuffer(fr);
@@ -750,12 +836,18 @@ struct AudioDevice::Impl {
                 BYTE *dst = nullptr;
                 if (SUCCEEDED(render->GetBuffer(n, &dst))) {
                     for (uint32_t i = 0; i < n; ++i)
-                        for (uint32_t c = 0; c < rf->nChannels; ++c) {
+                        for (uint32_t c = 0; c < active_out_nch; ++c) {
                             const int32_t v = c < out_ch ? out_buf[static_cast<size_t>(c) * kMaxBlock + i] : 0;
-                            const size_t k = static_cast<size_t>(i) * rf->nChannels + c;
+                            const size_t k = static_cast<size_t>(i) * active_out_nch + c;
                             if (out_float) reinterpret_cast<float *>(dst)[k] = s24_to_f(v);
                             else if (out_bits == 16u) reinterpret_cast<int16_t *>(dst)[k] = static_cast<int16_t>(v >> 8);
-                            else reinterpret_cast<int32_t *>(dst)[k] = v * 256;
+                            else if (out_bits == 24u) {
+                                uint8_t *b = dst + k * 3u;
+                                const uint32_t u = static_cast<uint32_t>(std::clamp<int32_t>(v, kS24Min, kS24Max));
+                                b[0] = static_cast<uint8_t>(u & 0xFFu);
+                                b[1] = static_cast<uint8_t>((u >> 8u) & 0xFFu);
+                                b[2] = static_cast<uint8_t>((u >> 16u) & 0xFFu);
+                            } else reinterpret_cast<int32_t *>(dst)[k] = v * 256;
                         }
                     render->ReleaseBuffer(n, 0);
                 }
@@ -934,6 +1026,8 @@ bool AudioDevice::is_asio() const { return impl_->opened && impl_->using_asio; }
 uint32_t AudioDevice::inputs() const { return impl_->in_ch; }
 uint32_t AudioDevice::outputs() const { return impl_->out_ch; }
 uint32_t AudioDevice::block() const { return impl_->block; }
+uint32_t AudioDevice::sample_rate() const { return impl_->rate; }
+std::string AudioDevice::last_error() const { return impl_->err; }
 uint64_t AudioDevice::xruns() const { return impl_->xruns.load(std::memory_order_relaxed); }
 uint64_t AudioDevice::callbacks() const { return impl_->calls.load(std::memory_order_relaxed); }
 std::string AudioDevice::describe() const {
