@@ -50,6 +50,8 @@ int main() {
 
     daw::ui::DawUi ui(eng);
     ui.layout(1600.0f, 940.0f);
+    ui.press("mixer.empty.add_ch");
+    ui.press("add.ch.quick");
 
     /* 1. Assign HW In 1+2 to Track 0 and Track 1 + set Solo on Track 0 to also test phantom-Solo cleanup */
     eng.set_input(0u, daw::InKind::Hw, 0u);

@@ -705,6 +705,22 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_CLOSE:
         if (ws != nullptr && ws->is_main && ws->ui && !ws->ui->request_close()) { InvalidateRect(h, nullptr, FALSE); return 0; }
+        if (ws != nullptr && ws->is_main && ws->ui) {
+            WINDOWPLACEMENT wp_info{};
+            wp_info.length = sizeof(wp_info);
+            if (GetWindowPlacement(h, &wp_info)) {
+                DawUi::WindowGeometry g{};
+                g.x = wp_info.rcNormalPosition.left;
+                g.y = wp_info.rcNormalPosition.top;
+                g.w = wp_info.rcNormalPosition.right - wp_info.rcNormalPosition.left;
+                g.h = wp_info.rcNormalPosition.bottom - wp_info.rcNormalPosition.top;
+                g.maximized = (wp_info.showCmd == SW_SHOWMAXIMIZED);
+                g.valid = (g.w >= 640 && g.h >= 480);
+                ws->ui->set_window_geometry(g);
+            }
+            std::string serr;
+            (void)ws->ui->save_last_session(serr);
+        }
         DestroyWindow(h);
         return 0;
     case WM_DESTROY:
@@ -862,7 +878,20 @@ int main(int argc, char **argv) {
     app.engine = std::make_unique<Engine>();
     app.main_win.ui = std::make_unique<DawUi>(*app.engine);
     app.main_win.ui->enable_audio_pref_persistence();
+    app.main_win.ui->enable_session_persistence();
     (void)app.main_win.ui->start_live_audio_on_launch();
+    {
+        std::string cli_show;
+        for (int i = 1; i < argc; ++i) {
+            if (argv[i] && argv[i][0] != '-') { cli_show = argv[i]; break; }
+        }
+        std::string serr;
+        if (!cli_show.empty()) {
+            (void)app.main_win.ui->load_project_from(cli_show, serr);
+        } else {
+            (void)app.main_win.ui->restore_last_session(serr);
+        }
+    }
     app.main_win.ui->set_folder_picker([&app](const char *t) { app.main_win.dragging = false; return choose_folder(app.main_win.hwnd, t); });
     app.main_win.ui->set_open_file_picker([&app](const char *t, const char *fl, const char *fp, const char *id) { app.main_win.dragging = false; return choose_open_file(app.main_win.hwnd, t, fl, fp, id); });
     app.main_win.ui->set_save_file_picker([&app](const char *t, const char *dn, const char *fl, const char *fp, const char *de, const char *id) { app.main_win.dragging = false; return choose_save_file(app.main_win.hwnd, t, dn, fl, fp, de, id); });
@@ -886,8 +915,12 @@ int main(int argc, char **argv) {
     RegisterClassExW(&wc);
     const UINT sys_dpi = GetDpiForSystem();
     app.main_win.dpi = static_cast<float>(sys_dpi);
-    const int w = MulDiv(1600, static_cast<int>(sys_dpi), 96), h = MulDiv(940, static_cast<int>(sys_dpi), 96);
-    app.main_win.hwnd = CreateWindowExW(0, wc.lpszClassName, L"BroadcastDAW v6.0 — LanVid Studio", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, w, h,
+    const auto &wg = app.main_win.ui->window_geometry();
+    const int win_x = wg.valid ? wg.x : CW_USEDEFAULT;
+    const int win_y = wg.valid ? wg.y : CW_USEDEFAULT;
+    const int w = wg.valid ? wg.w : MulDiv(1600, static_cast<int>(sys_dpi), 96);
+    const int h = wg.valid ? wg.h : MulDiv(940, static_cast<int>(sys_dpi), 96);
+    app.main_win.hwnd = CreateWindowExW(0, wc.lpszClassName, L"BroadcastDAW v6.0 — LanVid Studio", WS_OVERLAPPEDWINDOW, win_x, win_y, w, h,
                                         nullptr, nullptr, wc.hInstance, &app.main_win);
     if (app.main_win.hwnd == nullptr) return 1;
     if (h_icon_big) SendMessageW(app.main_win.hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(h_icon_big));
@@ -895,7 +928,7 @@ int main(int argc, char **argv) {
     DragAcceptFiles(app.main_win.hwnd, TRUE);
     app.main_win.dpi = static_cast<float>(GetDpiForWindow(app.main_win.hwnd));
     set_win_dark_titlebar(app.main_win.hwnd, app.main_win.ui->dark_theme());
-    ShowWindow(app.main_win.hwnd, SW_SHOWDEFAULT);
+    ShowWindow(app.main_win.hwnd, (wg.valid && wg.maximized) ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
     RECT rc;
     GetClientRect(app.main_win.hwnd, &rc);
     app.main_win.resize(static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom));

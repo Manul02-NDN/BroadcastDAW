@@ -73,9 +73,15 @@ int main() {
     DawUi ui(e);
     ui.layout(1600.0f, 940.0f);
 
-    /* 1. Clean default launch: 2 clean empty tracks Доріжка 1..2, 0 FX, 0 sends, no template names */
+    /* 1. Clean default launch: 0 tracks -> add 2 clean tracks Доріжка 1..2, 0 FX, 0 sends, no template names */
+    if (ui.visible_tracks().size() != 0u) {
+        std::fprintf(stderr, "FAIL: expected 0 tracks on fresh empty project, got %zu\n", ui.visible_tracks().size());
+        return 2;
+    }
+    ui.press("mixer.empty.add_ch");
+    ui.press("add.ch.quick");
     if (ui.visible_tracks().size() != 2u) {
-        std::fprintf(stderr, "FAIL: expected 2 default clean tracks, got %zu\n", ui.visible_tracks().size());
+        std::fprintf(stderr, "FAIL: expected 2 clean tracks after adding, got %zu\n", ui.visible_tracks().size());
         return 2;
     }
     for (uint32_t i = 0u; i < 2u; ++i) {

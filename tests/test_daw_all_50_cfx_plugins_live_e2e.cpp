@@ -73,6 +73,7 @@ int main() {
 
     DawUi ui(e);
     ui.layout(1600.0f, 940.0f);
+    ui.press("mixer.empty.add_ch"); /* Create clean Доріжка 1 */
 
     /* 1. Verify AddFxMenu has EXACTLY 50 .cfx plugins and ZERO ChainFX tabs */
     const auto all50 = ui.filtered_cfx_menu_names();

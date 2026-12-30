@@ -145,6 +145,9 @@ int main() {
 
     daw::ui::DawUi ui(eng);
     ui.layout(1600.0f, 940.0f);
+    ui.press("mixer.empty.add_ch");
+    ui.press("add.ch.quick");
+    for (int t = 0; t < 400 && !ui.toast().empty(); ++t) ui.tick(); /* expire floating toast before strict text-overlap audit */
 
     /* Assign Track 0 IN -> HW In 1 via real UI TrackInMenu click, and OUT -> Main PGM via TrackOutMenu */
     ui.press("st.0.0.in");

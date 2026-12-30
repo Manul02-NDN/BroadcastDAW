@@ -233,6 +233,18 @@ public:
     void set_detach_handler(std::function<void(View)> f) { detach_handler_ = std::move(f); }
     void enable_audio_pref_persistence();
     bool start_live_audio_on_launch();
+
+    /* Last-Session Auto-Save & Auto-Restore (LocalAppData\LanVid\BroadcastDAW\last_session) */
+    struct WindowGeometry {
+        int  x = -1, y = -1, w = 1600, h = 940;
+        bool maximized = false;
+        bool valid = false;
+    };
+    void enable_session_persistence(const std::string &custom_session_dir = "");
+    bool save_last_session(std::string &err);
+    bool restore_last_session(std::string &err);
+    void set_window_geometry(const WindowGeometry &g) { win_geom_ = g; }
+    const WindowGeometry &window_geometry() const { return win_geom_; }
     bool is_demo_mode() const noexcept { return false; }
     void set_audio_endpoints_for_test(std::vector<io::DeviceInfo> in_eps, std::vector<io::DeviceInfo> out_eps) {
         input_devices_ = std::move(in_eps);
@@ -439,15 +451,15 @@ private:
     StripWidth strip_width_ = StripWidth::Normal;
     uint8_t layout_preset_ = 1u; /* 0 = Minimal, 1 = Studio, 2 = Full */
 
-    /* Strip registry, VCA & Mute Group state */
+    /* Strip registry, VCA & Mute Group state (Clean Empty Project = 0 tracks, 0 extra buses) */
     std::vector<StripItem> strips_;
-    uint32_t active_ch_count_ = 2u;
-    uint32_t active_stem_count_ = 4u;
-    uint32_t active_dca_count_ = 2u;
-    uint32_t active_vca_count_ = 2u;
-    uint32_t active_aux_count_ = 3u;
-    uint32_t active_ret_count_ = 3u;
-    uint32_t active_mm_count_ = 2u;
+    uint32_t active_ch_count_ = 0u;
+    uint32_t active_stem_count_ = 0u;
+    uint32_t active_dca_count_ = 0u;
+    uint32_t active_vca_count_ = 0u;
+    uint32_t active_aux_count_ = 0u;
+    uint32_t active_ret_count_ = 0u;
+    uint32_t active_mm_count_ = 0u;
 
     std::array<std::string, kMaxTracks> ch_names_{};
     std::array<std::vector<TrackFxSlot>, kMaxTracks> track_fx_{};
@@ -464,8 +476,13 @@ private:
     size_t send_menu_scroll_ = 0u;
     uint32_t mod_menu_track_ = 0u;
     void sync_track_name_across_views(uint32_t idx);
-    void save_track_ui_state(const std::string &show_dir) const;
-    void load_track_ui_state(const std::string &show_dir);
+    void save_track_ui_state(const std::string &show_dir, bool is_session_snap = false) const;
+    void load_track_ui_state(const std::string &show_dir, bool is_session_snap = false);
+    bool session_persistence_enabled_ = false;
+    std::string session_dir_;
+    WindowGeometry win_geom_{};
+    uint64_t last_autosave_epoch_ = 0u;
+    int session_autosave_countdown_ = 0;
 
     std::array<float, kMaxTracks> ch_base_fader_{};
     std::array<bool, kMaxTracks> ch_stereo_{};

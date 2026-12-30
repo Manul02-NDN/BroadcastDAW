@@ -899,6 +899,16 @@ void DawUi::tick() {
         }
         w->update_telemetry(1.0f / 60.0f, &e_.cfx_host().cross_track_bus());
     }
+    /* Debounced 3-second background auto-save of last_session (UI thread only, 0 RT overhead) */
+    if (session_persistence_enabled_) {
+        if (view_epoch_ != last_autosave_epoch_) {
+            last_autosave_epoch_ = view_epoch_;
+            session_autosave_countdown_ = 180;
+        } else if (session_autosave_countdown_ > 0 && --session_autosave_countdown_ == 0) {
+            std::string serr;
+            (void)save_last_session(serr);
+        }
+    }
     build();
 }
 
@@ -1474,11 +1484,17 @@ void DawUi::build_mixer_view() {
             build_strip_controls(strips_[idxs[k]], sr, clip_r, fader_top_y);
         }
         if (p == 0u && idxs.empty() && visible_tracks().empty()) {
-            const float bw = 188.0f, bh = 34.0f;
+            const float bw = 180.0f, bw2 = 166.0f, gap = 10.0f, bh = 34.0f;
+            const float sx = pr.x + (pr.w - (bw + gap + bw2)) * 0.5f;
+            const float sy = pr.y + (pr.h - bh) * 0.5f;
             add("mixer.empty.add_ch", "+ Додати доріжку", Kind::Primary,
-                { pr.x + (pr.w - bw) * 0.5f, pr.y + (pr.h - bh) * 0.5f, bw, bh },
+                { sx, sy, bw, bh },
                 [this] { add_new_channel(false); },
                 nullptr, P.blue, 8.0f);
+            add("mixer.empty.add_bus", "+ Додати шину ▾", Kind::Button,
+                { sx + bw + gap, sy, bw2, bh },
+                [this] { popover_ = PopoverKind::AddStrip; ++view_epoch_; build(); },
+                nullptr, P.green, 8.0f);
         }
     }
 
@@ -2220,6 +2236,15 @@ void DawUi::build_dsp_view(const Rect &r, bool modal_mode) {
     const Palette &P = palette(dark_theme_);
     const bool ov = modal_mode;
     const float y0 = r.y + (modal_mode ? 46.0f : 8.0f);
+
+    if (!dsp_bus_mode_ && visible_tracks().empty()) {
+        eq_graph_rect_ = { r.x + 12.0f, y0 + 38.0f, r.w - 24.0f, 120.0f };
+        const float bw = 188.0f, bh = 34.0f;
+        add("dsp.empty.add_ch", "+ Додати доріжку", Kind::Primary,
+            { r.x + (r.w - bw) * 0.5f, r.y + r.h * 0.5f, bw, bh },
+            [this] { add_new_channel(false); }, nullptr, P.blue, 8.0f, ov);
+        return;
+    }
 
     /* Top selector bar: Channel vs Bus Glue + Rename + Presets + Copy/Paste */
     add("dsp.mode.ch", track_name(sel_), Kind::Segment, { r.x + 12.0f, y0, 118.0f, 28.0f },
@@ -4225,6 +4250,12 @@ void DawUi::draw_dsp_view(Canvas &c, const Rect &r, bool modal_mode) {
         c.fill_rounded(r, 12.0f, P.bg_card);
         c.stroke_rounded(r, 12.0f, P.border, 1.0f);
     }
+    if (!dsp_bus_mode_ && visible_tracks().empty()) {
+        c.text({ r.x + 12.0f, r.y + r.h * 0.5f - 36.0f, r.w - 24.0f, 24.0f },
+               "Немає активних доріжок — додайте доріжку для налаштування EQ та FX",
+               Font::Bold, P.text_secondary, Align::Center);
+        return;
+    }
     /* EQ Plot Box */
     c.fill_rounded(eq_graph_rect_, 10.0f, P.bg_inset);
     c.stroke_rounded(eq_graph_rect_, 10.0f, P.border, 1.0f);
@@ -5658,6 +5689,8 @@ void DawUi::build_arrange_view(const Rect &body) {
         x += bw + 6.0f;
     };
 
+    add_tool("nle.add_ch", "+ Додати доріжку", 128.0f,
+             [this] { add_new_channel(false); }, nullptr, P.blue);
     add_tool("nle.tool.select", "Select", 64.0f, [this] { nle_tool_idx_ = 0u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 0u; }, P.blue);
     add_tool("nle.tool.split",  "Split",  58.0f, [this] { nle_tool_idx_ = 1u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 1u; }, P.amber);
     add_tool("nle.tool.slip",   "Slip",   54.0f, [this] { nle_tool_idx_ = 2u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 2u; }, P.cyan);
@@ -5791,7 +5824,10 @@ void DawUi::handle_dropped_files(const std::vector<std::string> &utf8_paths) {
 }
 
 void DawUi::build_matrix_view(const Rect &body) {
-    if (!patch_matrix_) patch_matrix_ = std::make_unique<daw::matrix::DawPatchMatrix>();
+    if (!patch_matrix_) {
+        patch_matrix_ = std::make_unique<daw::matrix::DawPatchMatrix>();
+        patch_matrix_->clear_routes();
+    }
     if (!matrix_view_)  matrix_view_  = std::make_unique<DawMatrixView>(*patch_matrix_);
     patch_matrix_->set_on_air(e_.on_air());
     matrix_view_->set_dark_theme(dark_theme_);
@@ -5823,7 +5859,10 @@ daw::nle::NleTimelineEngine &DawUi::nle_timeline() {
 }
 
 daw::matrix::DawPatchMatrix &DawUi::patch_matrix() {
-    if (!patch_matrix_) patch_matrix_ = std::make_unique<daw::matrix::DawPatchMatrix>();
+    if (!patch_matrix_) {
+        patch_matrix_ = std::make_unique<daw::matrix::DawPatchMatrix>();
+        patch_matrix_->clear_routes();
+    }
     return *patch_matrix_;
 }
 
@@ -5901,10 +5940,13 @@ void DawUi::new_project_reset() {
         say("Новий проєкт заблоковано під час ON AIR або запису");
         return;
     }
+    e_.stop_transport();
     (void)e_.reset_tracks();
     e_.clear_clips();
     e_.master_db.store(0.0f, std::memory_order_relaxed);
     e_.master_mute.store(false, std::memory_order_relaxed);
+    e_.cue_dim.store(false, std::memory_order_relaxed);
+    e_.cue_mono.store(false, std::memory_order_relaxed);
     for (uint32_t t = 0u; t < kMaxTracks; ++t) {
         e_.track(t).p.fader_db.store(0.0f, std::memory_order_relaxed);
         e_.track(t).p.trim_db.store(0.0f, std::memory_order_relaxed);
@@ -5932,14 +5974,21 @@ void DawUi::new_project_reset() {
     vca_mute_.fill(false);
     vca_solo_.fill(false);
     mg_active_.fill(false);
-    active_ch_count_ = 2u;
+    active_ch_count_ = 0u;
+    active_stem_count_ = 0u;
+    active_dca_count_ = 0u;
+    active_vca_count_ = 0u;
+    active_aux_count_ = 0u;
+    active_ret_count_ = 0u;
+    active_mm_count_ = 0u;
+    sel_ = 0u;
     rename_track_idx_ = -1;
     rename_buf_.clear();
     focus_.clear();
     init_default_strips();
 
     if (patch_matrix_) {
-        patch_matrix_ = std::make_unique<daw::matrix::DawPatchMatrix>();
+        patch_matrix_->clear_routes();
         matrix_view_.reset();
     }
     if (nle_timeline_) nle_timeline_->clear_all();
@@ -6016,21 +6065,169 @@ bool DawUi::save_project_to(const std::string &show_dir, std::string &err) {
     return true;
 }
 
-void DawUi::save_track_ui_state(const std::string &show_dir) const {
+void DawUi::enable_session_persistence(const std::string &custom_session_dir) {
+    session_persistence_enabled_ = true;
+    if (!custom_session_dir.empty()) {
+        session_dir_ = custom_session_dir;
+    } else {
+        session_dir_ = lanvid::fs::user_appdata_dir("LanVid/BroadcastDAW/last_session");
+    }
+    last_autosave_epoch_ = view_epoch_;
+    session_autosave_countdown_ = 0;
+}
+
+bool DawUi::save_last_session(std::string &err) {
+    namespace fs = std::filesystem;
+    if (session_dir_.empty()) {
+        session_dir_ = lanvid::fs::user_appdata_dir("LanVid/BroadcastDAW/last_session");
+    }
+    std::error_code ec;
+    const fs::path base = lanvid::fs::utf8_to_path(session_dir_);
+    fs::create_directories(base, ec);
+    const fs::path final_dir = base / "session.bdshow";
+    const fs::path tmp_dir   = base / "session.bdshow.tmp";
+    const fs::path bak_dir   = base / "session.bdshow.bak";
+    fs::remove_all(tmp_dir, ec);
+    fs::remove_all(bak_dir, ec);
+
+    daw::show::ShowGridLayoutState gl{};
+    gl.grid_layout       = static_cast<uint8_t>(grid_layout_);
+    gl.col_split         = col_split_;
+    gl.row_split         = row_split_;
+    gl.master_w          = master_w_;
+    gl.bridge_h          = bridge_h_;
+    gl.panel_master_dock = panel_master_dock_;
+    gl.panel_dock_dsp    = panel_dock_dsp_;
+    gl.panel_dock_r128   = panel_dock_r128_;
+    gl.panel_dock_fx     = panel_dock_fx_;
+    gl.panel_dock_rec    = panel_dock_rec_;
+    gl.strip_width       = static_cast<uint8_t>(strip_width_);
+
+    daw::show::ShowContext sctx{};
+    sctx.engine        = &e_;
+    sctx.patch_matrix  = &patch_matrix();
+    sctx.nle_timeline  = &nle_timeline();
+    sctx.grid_layout   = &gl;
+    sctx.cartwall_pads = &cartwall_pads_;
+
+    const std::string tmp_utf8 = lanvid::fs::path_to_utf8(tmp_dir);
+    const auto res = daw::show::ShowPackageManager::save_show(tmp_utf8, "last_session", sctx);
+    if (!res.ok) {
+        err = res.error;
+        fs::remove_all(tmp_dir, ec);
+        return false;
+    }
+    save_track_ui_state(tmp_utf8, true);
+
+    /* Atomic directory swap: final -> bak, tmp -> final, delete bak */
+    if (fs::exists(final_dir, ec)) {
+        fs::rename(final_dir, bak_dir, ec);
+    }
+    fs::rename(tmp_dir, final_dir, ec);
+    if (ec) {
+        err = "Не вдалося атомарно оновити last_session";
+        if (fs::exists(bak_dir, ec) && !fs::exists(final_dir, ec)) fs::rename(bak_dir, final_dir, ec);
+        return false;
+    }
+    fs::remove_all(bak_dir, ec);
+    last_autosave_epoch_ = view_epoch_;
+    session_autosave_countdown_ = 0;
+    return true;
+}
+
+bool DawUi::restore_last_session(std::string &err) {
+    namespace fs = std::filesystem;
+    if (session_dir_.empty()) {
+        session_dir_ = lanvid::fs::user_appdata_dir("LanVid/BroadcastDAW/last_session");
+    }
+    std::error_code ec;
+    const fs::path final_dir = lanvid::fs::utf8_to_path(session_dir_) / "session.bdshow";
+    if (!fs::exists(final_dir, ec) || !fs::is_directory(final_dir, ec)) {
+        return false;
+    }
+    const std::string dir_utf8 = lanvid::fs::path_to_utf8(final_dir);
+    daw::show::ShowGridLayoutState gl{};
+    daw::show::ShowContext sctx{};
+    sctx.engine        = &e_;
+    sctx.patch_matrix  = &patch_matrix();
+    sctx.nle_timeline  = &nle_timeline();
+    sctx.grid_layout   = &gl;
+    sctx.cartwall_pads = &cartwall_pads_;
+
+    if (!daw::show::ShowPackageManager::load_show(dir_utf8, sctx, false, false, err)) {
+        return false;
+    }
+    grid_layout_       = static_cast<GridLayout>(std::min<uint8_t>(gl.grid_layout, static_cast<uint8_t>(GridLayout::TwoRow)));
+    col_split_         = std::clamp(gl.col_split, 0.22f, 0.78f);
+    row_split_         = std::clamp(gl.row_split, 0.22f, 0.78f);
+    master_w_          = std::clamp(gl.master_w, 248.0f, 420.0f);
+    bridge_h_          = std::clamp(gl.bridge_h, 58.0f, 136.0f);
+    panel_master_dock_ = gl.panel_master_dock;
+    panel_dock_dsp_    = gl.panel_dock_dsp;
+    panel_dock_r128_   = gl.panel_dock_r128;
+    panel_dock_fx_     = gl.panel_dock_fx;
+    panel_dock_rec_    = gl.panel_dock_rec;
+    strip_width_       = static_cast<StripWidth>(std::min<uint8_t>(gl.strip_width, static_cast<uint8_t>(StripWidth::Wide)));
+
+    load_track_ui_state(dir_utf8, true);
+    project_dirty_ = false;
+    st_ = e_.status();
+    plan_ = e_.plan_copy();
+    ++view_epoch_;
+    last_autosave_epoch_ = view_epoch_;
+    session_autosave_countdown_ = 0;
+    build();
+    return true;
+}
+
+void DawUi::save_track_ui_state(const std::string &show_dir, bool is_session_snap) const {
     const std::string cfg_path = show_dir + "/track_ui_state.cfg";
     std::ofstream f = lanvid::fs::open_ofstream_utf8(cfg_path, std::ios::binary | std::ios::trunc);
     if (!f.is_open()) return;
-    f << "V1\n";
+    const RoutingPlan pl = e_.plan_copy();
+    f << "V2\n";
     const auto vis = visible_tracks();
     f << "VIS";
     for (uint32_t t : vis) f << ' ' << t;
     f << '\n';
+    for (const auto &it : strips_) {
+        if (it.visible && it.type != StripType::Channel) {
+            f << "BUS|" << static_cast<uint32_t>(it.type) << "|" << it.index << "|" << static_cast<uint32_t>(it.pane) << "\n";
+        }
+    }
+    f << "VIEW|" << static_cast<uint32_t>(view_) << "|" << static_cast<uint32_t>(grid_layout_) << "|"
+      << sel_ << "|" << (dark_theme_ ? 1 : 0) << "|" << (lang_en_ ? 1 : 0) << "|" << ui_scale_ << "\n";
+    f << "MASTER|" << e_.master_db.load(std::memory_order_relaxed) << "|"
+      << (e_.master_mute.load(std::memory_order_relaxed) ? 1 : 0) << "|"
+      << (e_.cue_dim.load(std::memory_order_relaxed) ? 1 : 0) << "|"
+      << (e_.cue_mono.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
+    f << "WIN|" << (win_geom_.valid ? 1 : 0) << "|" << win_geom_.x << "|" << win_geom_.y << "|"
+      << win_geom_.w << "|" << win_geom_.h << "|" << (win_geom_.maximized ? 1 : 0) << "\n";
+    if (is_session_snap) {
+        std::string pn = project_name_, pp = project_path_;
+        for (char &ch : pn) if (ch == '\n' || ch == '\r' || ch == '|') ch = ' ';
+        for (char &ch : pp) if (ch == '\n' || ch == '\r' || ch == '|') ch = ' ';
+        f << "PROJ|" << pn << "|" << pp << "\n";
+    }
     for (uint32_t t : vis) {
         std::string safe_name = track_name(t);
         for (char &ch : safe_name) if (ch == '\n' || ch == '\r' || ch == '|') ch = ' ';
+        const auto &tr = e_.track(t);
+        const auto &cr = pl.ch[t];
         f << "TRK|" << t << "|" << (ch_stereo_[t] ? 1 : 0) << "|" << ch_pan_[t] << "|"
           << (ch_mod_eq_[t] ? 1 : 0) << "|" << (ch_mod_dyn_[t] ? 1 : 0) << "|" << (ch_mod_trim_[t] ? 1 : 0)
-          << "|" << safe_name << "\n";
+          << "|" << safe_name << "|"
+          << static_cast<uint32_t>(cr.in_kind) << "|" << cr.in_ch << "|" << static_cast<uint32_t>(cr.in_matrix) << "|"
+          << (tr.input_monitor.load(std::memory_order_relaxed) ? 1 : 0) << "|"
+          << (tr.arm.load(std::memory_order_relaxed) ? 1 : 0) << "|"
+          << tr.p.fader_db.load(std::memory_order_relaxed) << "|"
+          << (tr.p.mute.load(std::memory_order_relaxed) ? 1 : 0) << "|"
+          << (tr.p.solo.load(std::memory_order_relaxed) ? 1 : 0) << "|"
+          << (cr.pgm ? 1 : 0) << "|" << (cr.clean ? 1 : 0) << "|" << static_cast<uint32_t>(cr.stem) << "|"
+          << static_cast<uint32_t>(cr.nm1) << "|" << static_cast<uint32_t>(cr.direct.kind) << "|" << cr.direct.ch << "|"
+          << (tr.p.eq_on.load(std::memory_order_relaxed) ? 1 : 0) << "|"
+          << (tr.p.gate_on.load(std::memory_order_relaxed) ? 1 : 0) << "|"
+          << (tr.p.comp_on.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
         for (size_t fi = 0u; fi < track_fx_[t].size(); ++fi) {
             const auto &fx = track_fx_[t][fi];
             std::string fn = fx.name;
@@ -6053,12 +6250,13 @@ void DawUi::save_track_ui_state(const std::string &show_dir) const {
     }
 }
 
-void DawUi::load_track_ui_state(const std::string &show_dir) {
+void DawUi::load_track_ui_state(const std::string &show_dir, bool is_session_snap) {
     const std::string cfg_path = show_dir + "/track_ui_state.cfg";
     std::ifstream f = lanvid::fs::open_ifstream_utf8(cfg_path, std::ios::binary);
     if (!f.is_open()) return;
     std::string line;
-    if (!std::getline(f, line) || line.rfind("V1", 0) != 0) return;
+    if (!std::getline(f, line) || (line.rfind("V1", 0) != 0 && line.rfind("V2", 0) != 0)) return;
+    const bool is_v2 = (line.rfind("V2", 0) == 0);
 
     for (uint32_t i = 0u; i < kMaxTracks; ++i) {
         track_fx_[i].clear();
@@ -6082,13 +6280,63 @@ void DawUi::load_track_ui_state(const std::string &show_dir) {
         return out;
     };
 
+    bool has_vis_line = false;
     std::vector<uint32_t> vis_tracks;
+    std::vector<StripItem> saved_buses;
+    struct PendingRoute { uint32_t t; ChanRoute cr; };
+    std::vector<PendingRoute> pending_routes;
+
     while (std::getline(f, line)) {
         while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
         if (line.rfind("VIS", 0) == 0) {
+            has_vis_line = true;
             std::istringstream iss(line.substr(3));
             uint32_t t = 0u;
             while (iss >> t) if (t < kMaxTracks) vis_tracks.push_back(t);
+        } else if (line.rfind("BUS|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 4u) {
+                saved_buses.push_back({
+                    static_cast<StripType>(std::clamp(std::atoi(tok[1].c_str()), 1, 6)),
+                    static_cast<uint32_t>(std::atoi(tok[2].c_str())),
+                    static_cast<uint8_t>(std::clamp(std::atoi(tok[3].c_str()), 0, 3)),
+                    true
+                });
+            }
+        } else if (line.rfind("VIEW|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 7u) {
+                view_ = static_cast<View>(std::clamp(std::atoi(tok[1].c_str()), 0, 7));
+                grid_layout_ = static_cast<GridLayout>(std::clamp(std::atoi(tok[2].c_str()), 0, 4));
+                sel_ = static_cast<uint32_t>(std::clamp(std::atoi(tok[3].c_str()), 0, static_cast<int>(kMaxTracks - 1u)));
+                dark_theme_ = (std::atoi(tok[4].c_str()) != 0);
+                lang_en_ = (std::atoi(tok[5].c_str()) != 0);
+                ui_scale_ = std::clamp(static_cast<float>(std::atof(tok[6].c_str())), 0.75f, 1.40f);
+            }
+        } else if (line.rfind("MASTER|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 5u) {
+                e_.master_db.store(static_cast<float>(std::atof(tok[1].c_str())), std::memory_order_relaxed);
+                e_.master_mute.store(std::atoi(tok[2].c_str()) != 0, std::memory_order_relaxed);
+                e_.cue_dim.store(std::atoi(tok[3].c_str()) != 0, std::memory_order_relaxed);
+                e_.cue_mono.store(std::atoi(tok[4].c_str()) != 0, std::memory_order_relaxed);
+            }
+        } else if (line.rfind("WIN|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 7u) {
+                win_geom_.valid = (std::atoi(tok[1].c_str()) != 0);
+                win_geom_.x = std::atoi(tok[2].c_str());
+                win_geom_.y = std::atoi(tok[3].c_str());
+                win_geom_.w = std::max(640, std::atoi(tok[4].c_str()));
+                win_geom_.h = std::max(480, std::atoi(tok[5].c_str()));
+                win_geom_.maximized = (std::atoi(tok[6].c_str()) != 0);
+            }
+        } else if (is_session_snap && line.rfind("PROJ|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 3u) {
+                project_name_ = tok[1].empty() ? "Без назви" : tok[1];
+                project_path_ = tok[2];
+            }
         } else if (line.rfind("TRK|", 0) == 0) {
             const auto tok = split_pipe(line);
             if (tok.size() >= 8u) {
@@ -6100,6 +6348,33 @@ void DawUi::load_track_ui_state(const std::string &show_dir) {
                     ch_mod_dyn_[t] = (std::atoi(tok[5].c_str()) != 0);
                     ch_mod_trim_[t] = (std::atoi(tok[6].c_str()) != 0);
                     ch_names_[t] = tok[7].empty() ? ("Доріжка " + std::to_string(t + 1u)) : tok[7];
+                    if (tok.size() >= 25u) {
+                        auto &tr = e_.track(t);
+                        ChanRoute cr{};
+                        cr.in_kind   = static_cast<uint8_t>(std::atoi(tok[8].c_str()));
+                        cr.in_ch     = static_cast<uint16_t>(std::atoi(tok[9].c_str()));
+                        cr.in_matrix = static_cast<uint8_t>(std::atoi(tok[10].c_str()));
+                        tr.input_monitor.store(std::atoi(tok[11].c_str()) != 0, std::memory_order_relaxed);
+                        tr.arm.store(std::atoi(tok[12].c_str()) != 0, std::memory_order_relaxed);
+                        const float fdb = static_cast<float>(std::atof(tok[13].c_str()));
+                        tr.p.fader_db.store(fdb, std::memory_order_relaxed);
+                        ch_base_fader_[t] = fdb;
+                        const bool m = (std::atoi(tok[14].c_str()) != 0);
+                        tr.p.mute.store(m, std::memory_order_relaxed);
+                        ch_user_mute_[t] = m;
+                        tr.p.solo.store(std::atoi(tok[15].c_str()) != 0, std::memory_order_relaxed);
+                        cr.pgm         = (std::atoi(tok[16].c_str()) != 0);
+                        cr.clean       = (std::atoi(tok[17].c_str()) != 0);
+                        cr.stem        = static_cast<uint8_t>(std::atoi(tok[18].c_str()));
+                        cr.nm1         = static_cast<uint8_t>(std::atoi(tok[19].c_str()));
+                        cr.direct.kind = static_cast<uint8_t>(std::atoi(tok[20].c_str()));
+                        cr.direct.ch   = static_cast<uint16_t>(std::atoi(tok[21].c_str()));
+                        tr.p.eq_on.store(std::atoi(tok[22].c_str()) != 0, std::memory_order_relaxed);
+                        tr.p.gate_on.store(std::atoi(tok[23].c_str()) != 0, std::memory_order_relaxed);
+                        tr.p.comp_on.store(std::atoi(tok[24].c_str()) != 0, std::memory_order_relaxed);
+                        tr.p.pan.store(ch_pan_[t], std::memory_order_relaxed);
+                        pending_routes.push_back({ t, cr });
+                    }
                 }
             }
         } else if (line.rfind("FX|", 0) == 0) {
@@ -6151,10 +6426,7 @@ void DawUi::load_track_ui_state(const std::string &show_dir) {
         }
     }
 
-    if (!vis_tracks.empty()) {
-        /* Rebuild visible Channel strips matching saved visibility */
-        std::vector<StripItem> non_ch;
-        for (const auto &it : strips_) if (it.type != StripType::Channel) non_ch.push_back(it);
+    if (has_vis_line) {
         strips_.clear();
         for (uint32_t i = 0u; i < kMaxTracks; ++i) e_.track(i).exists.store(false, std::memory_order_release);
         uint32_t max_t = 0u;
@@ -6163,9 +6435,19 @@ void DawUi::load_track_ui_state(const std::string &show_dir) {
             strips_.push_back({ StripType::Channel, t, 0u, true });
             if (t + 1u > max_t) max_t = t + 1u;
         }
-        active_ch_count_ = std::max(1u, max_t);
-        for (const auto &it : non_ch) strips_.push_back(it);
-        sel_ = vis_tracks.front();
+        active_ch_count_ = max_t;
+        if (is_v2) {
+            for (const auto &b : saved_buses) strips_.push_back(b);
+        }
+        sel_ = vis_tracks.empty() ? 0u : vis_tracks.front();
+    }
+
+    if (!pending_routes.empty()) {
+        e_.edit([&pending_routes](RoutingPlan &p) {
+            for (const auto &pr : pending_routes) {
+                p.ch[pr.t] = pr.cr;
+            }
+        });
     }
 
     for (uint32_t t = 0u; t < kMaxTracks; ++t) {

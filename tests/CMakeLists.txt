@@ -106,6 +106,12 @@ target_compile_options(test_daw_all_50_cfx_plugins_live_e2e PRIVATE ${DAW_WARN})
 add_test(NAME test_daw_all_50_cfx_plugins_live_e2e COMMAND test_daw_all_50_cfx_plugins_live_e2e)
 set_tests_properties(test_daw_all_50_cfx_plugins_live_e2e PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
 
+add_executable(test_daw_empty_new_project_and_last_session_restore test_daw_empty_new_project_and_last_session_restore.cpp)
+target_link_libraries(test_daw_empty_new_project_and_last_session_restore PRIVATE daw_engine)
+target_compile_options(test_daw_empty_new_project_and_last_session_restore PRIVATE ${DAW_WARN})
+add_test(NAME test_daw_empty_new_project_and_last_session_restore COMMAND test_daw_empty_new_project_and_last_session_restore)
+set_tests_properties(test_daw_empty_new_project_and_last_session_restore PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance

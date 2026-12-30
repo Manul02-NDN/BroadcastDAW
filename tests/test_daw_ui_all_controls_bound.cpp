@@ -126,6 +126,11 @@ int main() {
     uint32_t studio = 0;
     u.set_studio_opener([&](std::string &) { ++studio; return true; });
     u.layout(1600, 940);
+    /* Seed 1 Stem bus + 2 clean channels so strip controls & modals are exercised on an empty-default project */
+    u.press("mixer.empty.add_bus");
+    u.press("add.stem");
+    u.press("add.ch.quick");
+    u.press("add.ch.quick");
     const char *node = std::getenv("CROSSLINK_NODE");
     const bool have_node = node != nullptr && fs::exists(node);
 
