@@ -322,8 +322,27 @@ public:
     static std::vector<DeviceInfo> list_capture_devices() { return {}; }
     static std::vector<DeviceInfo> list_asio_drivers() { return {}; }
     static std::vector<DeviceInfo> list_all_os_devices() { return list(); }
-    static std::vector<DeviceInfo> list_input_endpoints() { return list(); }
-    static std::vector<DeviceInfo> list_output_endpoints() { return list(); }
+    static std::vector<DeviceInfo> list_input_endpoints() {
+        auto v = list();
+        DeviceInfo cl{};
+        cl.name = "CrossLink Direct 256x256 SHM";
+        cl.driver_type = "CrossLink";
+        cl.endpoint_kind = EndpointKind::CrossLink;
+        cl.endpoint_id = "CROSSLINK";
+        cl.inputs = 256u;
+        cl.outputs = 256u;
+        v.push_back(std::move(cl));
+        DeviceInfo off{};
+        off.name = "Вимкнено";
+        off.driver_type = "Disabled";
+        off.endpoint_kind = EndpointKind::Disabled;
+        off.endpoint_id = "DISABLED";
+        v.push_back(std::move(off));
+        return v;
+    }
+    static std::vector<DeviceInfo> list_output_endpoints() {
+        return list_input_endpoints();
+    }
 #endif
 
     struct Impl;
