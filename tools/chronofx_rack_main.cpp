@@ -126,6 +126,16 @@ struct RackAppState {
 };
 
 LRESULT CALLBACK rack_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_GETMINMAXINFO) {
+        auto *mmi = reinterpret_cast<MINMAXINFO *>(lp);
+        if (mmi) {
+            RECT min_rc{ 0, 0, 1120, 640 };
+            ::AdjustWindowRectEx(&min_rc, WS_OVERLAPPEDWINDOW, FALSE, 0);
+            mmi->ptMinTrackSize.x = min_rc.right - min_rc.left;
+            mmi->ptMinTrackSize.y = min_rc.bottom - min_rc.top;
+        }
+        return 0;
+    }
     auto *st = reinterpret_cast<RackAppState *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_CREATE) {
         auto *cs = reinterpret_cast<CREATESTRUCTW *>(lp);
@@ -162,6 +172,11 @@ LRESULT CALLBACK rack_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             DragFinish(hd);
             st->ui->handle_dropped_files(paths);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            if (rc.right > rc.left && rc.bottom > rc.top) {
+                st->ui->layout(static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top));
+            }
             InvalidateRect(hwnd, nullptr, FALSE);
         } else if (hd) {
             DragFinish(hd);
@@ -170,8 +185,14 @@ LRESULT CALLBACK rack_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_LBUTTONDOWN:
         st->mouse_down = true;
+        SetCapture(hwnd);
         if (st->ui) {
             st->ui->pointer_down(static_cast<float>(GET_X_LPARAM(lp)), static_cast<float>(GET_Y_LPARAM(lp)), 1, (wp & MK_SHIFT) != 0);
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            if (rc.right > rc.left && rc.bottom > rc.top) {
+                st->ui->layout(static_cast<float>(rc.right - rc.left), static_cast<float>(rc.bottom - rc.top));
+            }
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
@@ -183,9 +204,22 @@ LRESULT CALLBACK rack_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_LBUTTONUP:
         st->mouse_down = false;
+        if (GetCapture() == hwnd) ReleaseCapture();
         if (st->ui) {
             st->ui->pointer_up(static_cast<float>(GET_X_LPARAM(lp)), static_cast<float>(GET_Y_LPARAM(lp)));
             InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        st->mouse_down = false;
+        return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_ESCAPE && st->mouse_down) {
+            st->mouse_down = false;
+            if (GetCapture() == hwnd) ReleaseCapture();
+            if (st->ui) st->ui->pointer_up(0.0f, 0.0f);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
         }
         return 0;
     case WM_TIMER:

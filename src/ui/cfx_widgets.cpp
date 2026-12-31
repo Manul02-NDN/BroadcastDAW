@@ -97,7 +97,7 @@ std::string format_cfx_value(float val, CfxUnit unit) {
             std::snprintf(b, sizeof(b), "%.1fms", static_cast<double>(val));
             return b;
         case CfxUnit::Pct:
-            std::snprintf(b, sizeof(b), "%.0f%%", static_cast<double>(val * 100.0f));
+            std::snprintf(b, sizeof(b), "%.0f%%", static_cast<double>(std::fabs(val) <= 1.5f ? (val * 100.0f) : val));
             return b;
         case CfxUnit::Ratio:
             std::snprintf(b, sizeof(b), "%.1f:1", static_cast<double>(val));

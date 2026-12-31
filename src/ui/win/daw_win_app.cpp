@@ -504,13 +504,13 @@ void App::spawn_detached_window(View v) {
         y = mr.top + off;
     }
 
-    const wchar_t *title = L"BroadcastDAW — Detached Monitor Window";
-    if (v == View::Mixer) title = L"BroadcastDAW — Mixer Console (Detached)";
-    else if (v == View::Matrix) title = L"BroadcastDAW — Channel Matrix Pro (Detached)";
-    else if (v == View::Dsp) title = L"BroadcastDAW — DSP & EQ Inspector (Detached)";
-    else if (v == View::Mastering) title = L"BroadcastDAW — Master & On-Air (Detached)";
-    else if (v == View::Arrange) title = L"BroadcastDAW — Arrange Timeline (Detached)";
-    else if (v == View::MobileIem) title = L"BroadcastDAW — Mobile IEM (Detached)";
+    const wchar_t *title = L"BroadcastDAW — Окреме вікно моніторингу";
+    if (v == View::Mixer) title = L"BroadcastDAW — Пульт мікшера (Окреме вікно)";
+    else if (v == View::Matrix) title = L"BroadcastDAW — Матриця комутації (Окреме вікно)";
+    else if (v == View::Dsp) title = L"BroadcastDAW — Канал і FX (Окреме вікно)";
+    else if (v == View::Mastering) title = L"BroadcastDAW — Мастер і Ефір (Окреме вікно)";
+    else if (v == View::Arrange) title = L"BroadcastDAW — Монтаж NLE (Окреме вікно)";
+    else if (v == View::MobileIem) title = L"BroadcastDAW — Персональний IEM (Окреме вікно)";
 
     ws->hwnd = CreateWindowExW(0, wnd_class, title, WS_OVERLAPPEDWINDOW, x, y, w, h,
                                nullptr, nullptr, hinst, ws.get());
@@ -679,23 +679,32 @@ LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_KEYDOWN:
-        if (ws != nullptr && ws->ui && (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
-            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-            char ch = 0;
-            if (wp == '0' || wp == VK_NUMPAD0) ch = '0';
-            else if (wp == VK_OEM_PLUS || wp == VK_ADD) ch = '+';
-            else if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) ch = '-';
-            else if (wp == 'N' || wp == 'O' || wp == 'S' || wp == 'I' || wp == 'E') ch = static_cast<char>(wp);
-            if (ch != 0 && ws->ui->key_shortcut(ch, true, shift)) {
-                ws->sync_theme();
-                InvalidateRect(h, nullptr, FALSE);
-                return 0;
+        if (ws != nullptr && ws->ui) {
+            if (wp == VK_SPACE && !ws->ui->has_text_focus() && (GetKeyState(VK_CONTROL) & 0x8000) == 0) {
+                if (ws->ui->toggle_transport_space()) {
+                    InvalidateRect(h, nullptr, FALSE);
+                    return 0;
+                }
+            }
+            if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+                const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+                char ch = 0;
+                if (wp == '0' || wp == VK_NUMPAD0) ch = '0';
+                else if (wp == VK_OEM_PLUS || wp == VK_ADD) ch = '+';
+                else if (wp == VK_OEM_MINUS || wp == VK_SUBTRACT) ch = '-';
+                else if (wp == 'N' || wp == 'O' || wp == 'S' || wp == 'I' || wp == 'E') ch = static_cast<char>(wp);
+                if (ch != 0 && ws->ui->key_shortcut(ch, true, shift)) {
+                    ws->sync_theme();
+                    InvalidateRect(h, nullptr, FALSE);
+                    return 0;
+                }
             }
         }
         break;
     case WM_CHAR:
         if (ws != nullptr && ws->ui) {
             const wchar_t ch = static_cast<wchar_t>(wp);
+            if (ch == L' ' && !ws->ui->has_text_focus()) return 0; /* Handled as transport Space in WM_KEYDOWN */
             if (ch == L'\b') ws->ui->key_backspace();
             else if (ch == L'\r') ws->ui->key_enter();
             else if (ch == 27) ws->ui->key_escape();

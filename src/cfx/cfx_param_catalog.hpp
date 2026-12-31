@@ -27,15 +27,16 @@
 
 namespace daw::cfx {
 
-/* Matches daw::ui::CfxUnit values */
+/* Matches daw::ui::CfxUnit values 1-to-1 */
 enum class CatalogUnit : uint8_t {
-    Hz    = 0,
-    dB    = 1,
-    Ms    = 2,
-    Pct   = 3,
-    Ratio = 4,
-    Ohm   = 5,
-    Plain = 6
+    Plain = 0,
+    Hz    = 1,
+    dB    = 2,
+    Ms    = 3,
+    Pct   = 4,
+    Ratio = 5,
+    Semi  = 6,
+    Ohm   = 7
 };
 
 struct CfxParamSpec {

@@ -1985,6 +1985,9 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
         return false;
     };
 
+    const uint64_t nle_play_pos = position_.load(std::memory_order_relaxed);
+    const auto *nle_tl = rolling ? nle_timeline_rt_.load(std::memory_order_acquire) : nullptr;
+
     for (uint32_t ti = 0; ti < kMaxTracks; ++ti) {
         Track &t = *tracks_[ti];
         if (!t.exists.load(std::memory_order_relaxed)) {
@@ -2017,6 +2020,24 @@ void Engine::rt_block(const int32_t *const *hw_in, uint32_t hw_in_ch, int32_t *c
 
         int32_t *s = src_.data();
         bool act_new = fetch_route_primary(r, s);
+        if (nle_tl != nullptr && !armed && ti < daw::nle::kNleMaxTracks) {
+            float *nl = cfx_in_l_.data();
+            float *nr = cfx_in_r_.data();
+            nle_tl->render_track_rt(ti, nle_play_pos, nl, nr, n);
+            bool has_nle_sig = false;
+            for (uint32_t i = 0u; i < n; ++i) {
+                if (nl[i] != 0.0f || nr[i] != 0.0f) { has_nle_sig = true; break; }
+            }
+            if (has_nle_sig) {
+                if (!act_new) std::memset(s, 0, static_cast<size_t>(n) * sizeof(int32_t));
+                for (uint32_t i = 0u; i < n; ++i) {
+                    const float m = std::clamp(0.5f * (nl[i] + nr[i]), -1.0f, 1.0f);
+                    const int64_t sum = static_cast<int64_t>(s[i]) + static_cast<int64_t>(f_to_s24(m));
+                    s[i] = static_cast<int32_t>(std::clamp<int64_t>(sum, -kS24Max, kS24Max));
+                }
+                act_new = true;
+            }
+        }
         if (!act_new && has_cfx) {
             std::memset(s, 0, static_cast<size_t>(n) * sizeof(int32_t));
             act_new = true;

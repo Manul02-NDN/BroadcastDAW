@@ -742,8 +742,8 @@ void ChronoFxRackUi::select_slot(uint32_t slot_idx) {
 }
 
 void ChronoFxRackUi::layout(float w, float h) {
-    width_  = std::max(w, 960.0f);
-    height_ = std::max(h, 600.0f);
+    width_  = std::max(w, 1120.0f);
+    height_ = std::max(h, 640.0f);
     controls_.clear();
 
     const float pad = 6.0f;
@@ -901,11 +901,15 @@ void ChronoFxRackUi::draw(daw::ui::Canvas &c) {
 bool ChronoFxRackUi::pointer_down(float x, float y, int click_count, bool shift) {
     for (const auto &ctrl : controls_) {
         if (ctrl.rect.contains(x, y)) {
-            return press(ctrl.id);
+            const bool handled = press(ctrl.id);
+            if (handled) layout(width_, height_);
+            return handled;
         }
     }
     if (x >= plugin_win_.bounds.x && y >= plugin_win_.bounds.y) {
-        return plugin_win_.pointer_down(x - plugin_win_.bounds.x, y - plugin_win_.bounds.y, click_count, shift);
+        const bool handled = plugin_win_.pointer_down(x - plugin_win_.bounds.x, y - plugin_win_.bounds.y, click_count, shift);
+        if (handled) layout(width_, height_);
+        return handled;
     }
     return false;
 }
@@ -1122,6 +1126,7 @@ void ChronoFxRackUi::handle_dropped_files(const std::vector<std::string> &utf8_p
             ++io_op_epoch_;
         }
     }
+    layout(width_, height_);
 }
 
 } /* namespace daw::rack */

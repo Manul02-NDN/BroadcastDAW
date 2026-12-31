@@ -55,6 +55,7 @@
 #include "engine/console_cluster.hpp"
 #include "engine/cue_player.hpp"
 #include "engine/iso_recorder.hpp"
+#include "engine/nle_timeline.hpp"
 #include "engine/snapshots_actions.hpp"
 #include "engine/solo_monitor.hpp"
 #include "engine/talkback_afv.hpp"
@@ -720,8 +721,12 @@ private:
     lanvid::surface::McuSurface    mcu_surface_;
     lanvid::surface::OscSurface    osc_surface_;
     lanvid::surface::HidSurface    hid_surface_;
+    std::atomic<const daw::nle::NleTimelineEngine *> nle_timeline_rt_{nullptr};
 
 public:
+    void set_nle_timeline_rt(const daw::nle::NleTimelineEngine *tl) noexcept {
+        nle_timeline_rt_.store(tl, std::memory_order_release);
+    }
     lanvid::audio::Cartwall64         &cartwall() noexcept { return cartwall_; }
     const lanvid::audio::Cartwall64   &cartwall() const noexcept { return cartwall_; }
     lanvid::audio::SceneMorpher       &scene_morpher() noexcept { return scene_morph_; }

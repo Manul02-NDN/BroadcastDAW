@@ -208,7 +208,17 @@ void CfxStudioWindow::open_plugin(const std::string &name, daw::cfx::CfxShellIns
             k.max_v = ps.max_v;
             k.def_v = ps.def_v;
             k.value = ps.def_v;
-            k.unit = static_cast<CfxUnit>(ps.unit);
+            switch (ps.unit) {
+                case daw::cfx::CatalogUnit::Hz:    k.unit = CfxUnit::Hz;    break;
+                case daw::cfx::CatalogUnit::dB:    k.unit = CfxUnit::dB;    break;
+                case daw::cfx::CatalogUnit::Ms:    k.unit = CfxUnit::Ms;    break;
+                case daw::cfx::CatalogUnit::Pct:   k.unit = CfxUnit::Pct;   break;
+                case daw::cfx::CatalogUnit::Ratio: k.unit = CfxUnit::Ratio; break;
+                case daw::cfx::CatalogUnit::Semi:  k.unit = CfxUnit::Semi;  break;
+                case daw::cfx::CatalogUnit::Ohm:   k.unit = CfxUnit::Ohm;   break;
+                case daw::cfx::CatalogUnit::Plain:
+                default:                           k.unit = CfxUnit::Plain; break;
+            }
             k.accent = kKnobAccents[i % 6u];
             if (instance != nullptr && k.param_idx < instance->num_params()) {
                 k.value = std::clamp(instance->get_param(k.param_idx), k.min_v, k.max_v);

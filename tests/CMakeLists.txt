@@ -112,6 +112,12 @@ target_compile_options(test_daw_empty_new_project_and_last_session_restore PRIVA
 add_test(NAME test_daw_empty_new_project_and_last_session_restore COMMAND test_daw_empty_new_project_and_last_session_restore)
 set_tests_properties(test_daw_empty_new_project_and_last_session_restore PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 
+add_executable(test_carbon_deep_audit_v2_regressions test_carbon_deep_audit_v2_regressions.cpp)
+target_link_libraries(test_carbon_deep_audit_v2_regressions PRIVATE chronofx_rack_lib daw_engine)
+target_compile_options(test_carbon_deep_audit_v2_regressions PRIVATE ${DAW_WARN})
+add_test(NAME test_carbon_deep_audit_v2_regressions COMMAND test_carbon_deep_audit_v2_regressions)
+set_tests_properties(test_carbon_deep_audit_v2_regressions PROPERTIES RUN_SERIAL TRUE TIMEOUT 90)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance

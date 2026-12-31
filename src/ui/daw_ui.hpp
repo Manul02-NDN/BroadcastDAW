@@ -267,6 +267,8 @@ public:
     bool load_project_from(const std::string &show_dir_or_manifest, std::string &err);
     bool collect_and_copy_project_media(uint32_t &copied_out, std::string &err);
     void new_project_reset();
+    bool has_text_focus() const noexcept { return !focus_.empty(); }
+    bool toggle_transport_space();
     daw::nle::NleTimelineEngine &nle_timeline();
     daw::matrix::DawPatchMatrix &patch_matrix();
     std::vector<daw::show::ShowCartwallPadState> &cartwall_pads() { return cartwall_pads_; }
@@ -514,6 +516,16 @@ private:
     uint32_t nle_bounce_preset_  = 1u;
     uint32_t nle_bounce_bits_    = 1u;
     uint32_t nle_action_clicks_  = 0u;
+    float    nle_px_per_sec_     = 44.0f;
+    Rect     nle_tl_card_{};
+    uint64_t drag_nle_clip_id_   = 0u;
+    int64_t  drag_nle_orig_start_= 0;
+    int64_t  drag_nle_orig_len_  = 0;
+    int64_t  drag_nle_orig_fade_ = 0;
+    std::array<float, 5> nle_auto_pts_{{ 0.72f, 0.72f, 0.86f, 0.58f, 0.72f }};
+    int      drag_nle_auto_idx_  = -1;
+    bool     export_timeline_bounce_wav(const std::string &dst_path);
+    void     reload_nle_clip_pcm_if_needed();
     Rect eq_graph_rect_{};
     Rect mixer_stage_rect_{};
     Rect meter_bridge_rect_{};
@@ -538,7 +550,11 @@ private:
     float tab_pill_x_ = 0.0f;
     float tab_pill_w_ = 0.0f;
     float overlay_anim_ = 0.0f;
-    enum class DragKind : uint8_t { None = 0, Fader = 1, Splitter = 2, Strip = 3, Pan = 4, MasterSplit = 5, BridgeSplit = 6, Scrollbar = 7 };
+    enum class DragKind : uint8_t {
+        None = 0, Fader = 1, Splitter = 2, Strip = 3, Pan = 4, MasterSplit = 5, BridgeSplit = 6, Scrollbar = 7,
+        NleClipMove = 8, NleClipTrimL = 9, NleClipTrimR = 10, NleClipFadeIn = 11, NleClipFadeOut = 12, NleAutoNode = 13,
+        EqNode = 14
+    };
     DragKind drag_kind_ = DragKind::None;
     FaderZone drag_fader_{};
     PanZone drag_pan_{};

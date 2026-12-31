@@ -1101,9 +1101,12 @@ void DawUi::build() {
 void DawUi::build_topbar() {
     const Palette &P = palette(dark_theme_);
     const bool compact = (w_ <= 1280.0f);
+    const bool ultra_compact = (w_ < 880.0f);
 
     /* Visible File / Project menu button next to CrossLink [DAW] badge */
-    add("menu.file", "Файл ▾", Kind::Button, { 152.0f, 9.0f, 64.0f, 28.0f },
+    const float file_x = ultra_compact ? 44.0f : 152.0f;
+    const float file_w = ultra_compact ? 58.0f : 64.0f;
+    add("menu.file", "Файл ▾", Kind::Button, { file_x, 9.0f, file_w, 28.0f },
         [this] {
             popover_ = (popover_ == PopoverKind::FileMenu || popover_ == PopoverKind::RecentProjects || popover_ == PopoverKind::ConfirmNew)
                 ? PopoverKind::None : PopoverKind::FileMenu;
@@ -1116,16 +1119,16 @@ void DawUi::build_topbar() {
     /* Center segmented capsule: Пульт | Монтаж | Канал і FX | Автомікс | Мастер | Запис | IEM | Матриця */
     struct NavItem { const char *id; const char *lbl; View v; float w; };
     const NavItem navs[8] = {
-        { "nav.mixer",   "Пульт",      View::Mixer,     compact ? 44.0f : 54.0f },
-        { "nav.arrange", "Монтаж",     View::Arrange,   compact ? 48.0f : 58.0f },
-        { "nav.dsp",     "Канал і FX", View::Dsp,       compact ? 60.0f : 72.0f },
-        { "nav.automix", "Автомікс",   View::Automix,   compact ? 52.0f : 64.0f },
-        { "nav.master",  "Мастер",     View::Mastering, compact ? 48.0f : 56.0f },
-        { "nav.system",  "Запис",      View::System,    compact ? 44.0f : 52.0f },
-        { "nav.iem",     "IEM",        View::MobileIem, compact ? 34.0f : 40.0f },
-        { "nav.matrix",  "Матриця",    View::Matrix,    compact ? 52.0f : 62.0f },
+        { "nav.mixer",   "Пульт",      View::Mixer,     ultra_compact ? 38.0f : (compact ? 44.0f : 54.0f) },
+        { "nav.arrange", "Монтаж",     View::Arrange,   ultra_compact ? 44.0f : (compact ? 48.0f : 58.0f) },
+        { "nav.dsp",     "Канал і FX", View::Dsp,       ultra_compact ? 54.0f : (compact ? 60.0f : 72.0f) },
+        { "nav.automix", "Автомікс",   View::Automix,   ultra_compact ? 48.0f : (compact ? 52.0f : 64.0f) },
+        { "nav.master",  "Мастер",     View::Mastering, ultra_compact ? 44.0f : (compact ? 48.0f : 56.0f) },
+        { "nav.system",  "Запис",      View::System,    ultra_compact ? 40.0f : (compact ? 44.0f : 52.0f) },
+        { "nav.iem",     "IEM",        View::MobileIem, ultra_compact ? 30.0f : (compact ? 34.0f : 40.0f) },
+        { "nav.matrix",  "Матриця",    View::Matrix,    ultra_compact ? 46.0f : (compact ? 52.0f : 62.0f) },
     };
-    float nx = 222.0f;
+    float nx = ultra_compact ? 108.0f : 222.0f;
     for (const auto &ni : navs) {
         const View tv = ni.v;
         add(ni.id, ni.lbl, Kind::Segment, { nx + 3.0f, 10.0f, ni.w, 26.0f },
@@ -1155,58 +1158,66 @@ void DawUi::build_topbar() {
 
     /* Scale capsule: - 100% + */
     const float sc_w = 82.0f;
-    rx -= sc_w;
-    add("scale.minus", "−", Kind::Button, { rx, 9.0f, 20.0f, 28.0f },
-        [this] { set_scale(ui_scale_ - 0.05f); }, nullptr, { 0, 0, 0, 0 }, 6.0f);
-    add("scale.reset", f1("%.0f%%", ui_scale_ * 100.0), Kind::Button, { rx + 20.0f, 9.0f, 42.0f, 28.0f },
-        [this] { set_scale(1.0f); }, nullptr, { 0, 0, 0, 0 }, 4.0f);
-    add("scale.plus", "+", Kind::Button, { rx + 62.0f, 9.0f, 20.0f, 28.0f },
-        [this] { set_scale(ui_scale_ + 0.05f); }, nullptr, { 0, 0, 0, 0 }, 6.0f);
-    rx -= 6.0f;
+    if (rx - sc_w - (st_.on_air ? 120.0f : 62.0f) > nav_end + 4.0f) {
+        rx -= sc_w;
+        add("scale.minus", "−", Kind::Button, { rx, 9.0f, 20.0f, 28.0f },
+            [this] { set_scale(ui_scale_ - 0.05f); }, nullptr, { 0, 0, 0, 0 }, 6.0f);
+        add("scale.reset", f1("%.0f%%", ui_scale_ * 100.0), Kind::Button, { rx + 20.0f, 9.0f, 42.0f, 28.0f },
+            [this] { set_scale(1.0f); }, nullptr, { 0, 0, 0, 0 }, 4.0f);
+        add("scale.plus", "+", Kind::Button, { rx + 62.0f, 9.0f, 20.0f, 28.0f },
+            [this] { set_scale(ui_scale_ + 0.05f); }, nullptr, { 0, 0, 0, 0 }, 6.0f);
+        rx -= 6.0f;
+    }
 
     /* Ефір / ON AIR */
     const float oa_w = st_.on_air ? 114.0f : 56.0f;
-    rx -= oa_w;
-    add("onair", st_.on_air ? ("● ЕФІР " + hms(st_.on_air_sec)) : "Ефір", st_.on_air ? Kind::Danger : Kind::Button,
-        { rx, 9.0f, oa_w, 28.0f },
-        [this] {
-            e_.set_on_air(!e_.on_air());
-            say(e_.on_air() ? "ON AIR АКТИВНИЙ: руйнівні дії заблоковано" : "ON AIR вимкнено");
-            st_ = e_.status();
-            build();
-        },
-        [this] { return st_.on_air; }, P.red, 7.0f);
-    rx -= 5.0f;
+    if (rx - oa_w > nav_end + 2.0f) {
+        rx -= oa_w;
+        add("onair", st_.on_air ? ("● ЕФІР " + hms(st_.on_air_sec)) : "Ефір", st_.on_air ? Kind::Danger : Kind::Button,
+            { rx, 9.0f, oa_w, 28.0f },
+            [this] {
+                e_.set_on_air(!e_.on_air());
+                say(e_.on_air() ? "ON AIR АКТИВНИЙ: руйнівні дії заблоковано" : "ON AIR вимкнено");
+                st_ = e_.status();
+                build();
+            },
+            [this] { return st_.on_air; }, P.red, 7.0f);
+        rx -= 5.0f;
+    }
 
     /* Блок. макет (UI Lock) */
     const float lk_w = compact ? 78.0f : 96.0f;
-    rx -= lk_w;
-    add("ui.lock", ui_locked_ ? "Блоковано" : "Блок. макет", Kind::Toggle, { rx, 9.0f, lk_w, 28.0f },
-        [this] {
-            ui_locked_ = !ui_locked_;
-            popover_ = PopoverKind::None;
-            ++view_epoch_;
-            say(ui_locked_ ? "Макет заблоковано (перетягування вимкнено)" : "Макет розблоковано");
-            build();
-        },
-        [this] { return ui_locked_; }, P.amber, 7.0f);
-    controls_.back().icon = ui_locked_ ? Icon::Lock : Icon::Unlock;
-    rx -= 5.0f;
+    if (rx - lk_w > nav_end + 4.0f) {
+        rx -= lk_w;
+        add("ui.lock", ui_locked_ ? "Блоковано" : "Блок. макет", Kind::Toggle, { rx, 9.0f, lk_w, 28.0f },
+            [this] {
+                ui_locked_ = !ui_locked_;
+                popover_ = PopoverKind::None;
+                ++view_epoch_;
+                say(ui_locked_ ? "Макет заблоковано (перетягування вимкнено)" : "Макет розблоковано");
+                build();
+            },
+            [this] { return ui_locked_; }, P.amber, 7.0f);
+        controls_.back().icon = ui_locked_ ? Icon::Lock : Icon::Unlock;
+        rx -= 5.0f;
+    }
 
     /* + Вікно (Multi-Monitor Native Detach) */
     const float det_w = compact ? 64.0f : 78.0f;
-    rx -= det_w;
-    add("win.detach", "Вікно", Kind::Button, { rx, 9.0f, det_w, 28.0f },
-        [this] {
-            ++detach_clicks_;
-            ++view_epoch_;
-            if (detach_handler_) detach_handler_(view_);
-            say("Відкрито окреме вікно для іншого монітора");
-            build();
-        },
-        nullptr, P.blue, 7.0f);
-    controls_.back().icon = Icon::Detach;
-    rx -= 5.0f;
+    if (rx - det_w > nav_end + 4.0f) {
+        rx -= det_w;
+        add("win.detach", "Вікно", Kind::Button, { rx, 9.0f, det_w, 28.0f },
+            [this] {
+                ++detach_clicks_;
+                ++view_epoch_;
+                if (detach_handler_) detach_handler_(view_);
+                say("Відкрито окреме вікно для іншого монітора");
+                build();
+            },
+            nullptr, P.blue, 7.0f);
+        controls_.back().icon = Icon::Detach;
+        rx -= 5.0f;
+    }
 
     /* VSC compact toggle */
     const float vsc_w = 54.0f;
@@ -1557,16 +1568,18 @@ void DawUi::build_mixer_subbar(float y) {
         const float gw[5]   = { 58.0f, 54.0f, 34.0f, 34.0f, 34.0f };
         float tot_gw = 0.0f;
         for (float v : gw) tot_gw += v + 2.0f;
-        rx -= tot_gw;
-        float gx = rx;
-        for (int g = 0; g < 5; ++g) {
-            const GridLayout gl = static_cast<GridLayout>(g);
-            add("grid." + std::to_string(g), glbl[g], Kind::Segment, { gx, y + 4.0f, gw[g], 26.0f },
-                [this, gl] { grid_layout_ = gl; ++view_epoch_; build(); },
-                [this, gl] { return grid_layout_ == gl; }, { 0, 0, 0, 0 }, 6.0f);
-            gx += gw[g] + 2.0f;
+        if (rx - tot_gw > 282.0f) {
+            rx -= tot_gw;
+            float gx = rx;
+            for (int g = 0; g < 5; ++g) {
+                const GridLayout gl = static_cast<GridLayout>(g);
+                add("grid." + std::to_string(g), glbl[g], Kind::Segment, { gx, y + 4.0f, gw[g], 26.0f },
+                    [this, gl] { grid_layout_ = gl; ++view_epoch_; build(); },
+                    [this, gl] { return grid_layout_ == gl; }, { 0, 0, 0, 0 }, 6.0f);
+                gx += gw[g] + 2.0f;
+            }
+            rx -= 6.0f;
         }
-        rx -= 6.0f;
     }
 
     /* Green PGM LUFS pill (honest -inf LUFS in silence — zero fake -14.1 LUFS!) */
@@ -2077,15 +2090,13 @@ void DawUi::build_strip_controls(const StripItem &it, const Rect &sr, const Rect
 
 void DawUi::build_master_dock(const Rect &r) {
     /* Clean Master & Monitor Panel matching web prototype 1:1:
-     * Top: 2 spacious stereo fader bays (MAIN PGM (Стерео) | CLEAN M&E)
-     * Bottom: 3 clean cards (Моніторна · Ефір, Інтерком 2x2, OBS Tally AFV CAM 1..3) */
+     * Vertical sidebar mode (r.h >= 340): Top 2 stereo fader bays | Bottom 3 stacked cards.
+     * Horizontal stacked mode (r.h < 340, narrow window <= 980 px): 4 clean side-by-side columns
+     *   [MAIN PGM + CLEAN M&E] | [Моніторна] | [Інтерком 2x2] | [OBS Tally AFV] — ZERO overlap! */
     const Palette &P = palette(dark_theme_);
     const float pad = 10.0f;
     const float inner_w = r.w - pad * 2.0f;
-    const float cards_h = 228.0f;
-    const float f_top = r.y + 56.0f;
-    const float f_bot = std::max(f_top + 80.0f, r.y + r.h - cards_h - 32.0f);
-    const float col_w = (inner_w - 8.0f) * 0.5f;
+    const bool horiz = (r.h < 340.0f && r.w >= 500.0f);
 
     /* Master HW OUT selector right in Master Dock header (zero overlap with title) */
     const auto &pgm_dest = plan_.bus[kBusPgm].dest;
@@ -2102,6 +2113,103 @@ void DawUi::build_master_dock(const Rect &r) {
 
     const uint32_t mbuses[2] = { kBusPgm, kBusClean };
     const char *mids[2] = { "pgm", "clean" };
+
+    if (horiz) {
+        const float gap = 8.0f;
+        const float usable = std::max(420.0f, inner_w - gap * 3.0f);
+        const float w_faders = std::floor(usable * 0.34f);
+        const float w_card   = std::floor((usable - w_faders) / 3.0f);
+        const float col_w    = (w_faders - 6.0f) * 0.5f;
+        const float f_top    = r.y + 52.0f;
+        const float f_bot    = std::max(f_top + 48.0f, r.y + r.h - 26.0f);
+
+        for (int i = 0; i < 2; ++i) {
+            const float cx = r.x + pad + i * (col_w + 6.0f);
+            fader_zones_.push_back({ { cx + 22.0f, f_top, std::max(24.0f, col_w - 26.0f), f_bot - f_top }, StripType::Stem, 0u, true, mbuses[i] });
+            add(std::string("mdock.m.") + mids[i], "M", Kind::Toggle, { cx + col_w - 26.0f, f_bot + 3.0f, 22.0f, 17.0f },
+                [this, i, b = mbuses[i]] {
+                    if (i == 0 && e_.on_air()) { say("Mute PGM заборонено в ON AIR"); return; }
+                    if (i == 0) { e_.master_mute.store(!e_.master_mute.load()); }
+                    else { auto &m = e_.bus(b).mute; m.store(!m.load()); }
+                    e_.touch(); build();
+                },
+                [this, i, b = mbuses[i]] { return i == 0 ? e_.master_mute.load() : e_.bus(b).mute.load(); }, P.red, 4.0f);
+        }
+
+        /* Col 2: Моніторна */
+        const float c1_x = r.x + pad + w_faders + gap;
+        const float hdr_y = r.y + 38.0f;
+        add("p2.stu.cut", "Auto-Cut", Kind::Toggle, { c1_x + w_card - 58.0f, hdr_y, 58.0f, 18.0f },
+            [this] {
+                p2_stu_cut_ = !p2_stu_cut_;
+                auto cfg = e_.solo_monitor().studio_config();
+                cfg.auto_cut_on_mic = p2_stu_cut_;
+                e_.solo_monitor().set_studio_config(cfg);
+                ++view_epoch_; build();
+            },
+            [this] { return p2_stu_cut_; }, P.amber, 5.0f);
+        const float hw = (w_card - 4.0f) * 0.5f;
+        const float r1_y = r.y + 64.0f;
+        const float r2_y = r.y + 96.0f;
+        add("p2.cr.bin.m", "3D HRTF", Kind::Toggle, { c1_x, r1_y, hw, 26.0f },
+            [this] {
+                p2_cr_bin_ = !p2_cr_bin_;
+                auto cfg = e_.solo_monitor().cr_config();
+                cfg.binaural_hrtf = p2_cr_bin_;
+                e_.solo_monitor().set_cr_config(cfg);
+                ++view_epoch_; build();
+            },
+            [this] { return p2_cr_bin_; }, P.blue, 6.0f);
+        add("p2.cr.dim", "Dim", Kind::Toggle, { c1_x + hw + 4.0f, r1_y, hw, 26.0f },
+            [this] {
+                p2_cr_dim_ = !p2_cr_dim_;
+                auto cfg = e_.solo_monitor().cr_config();
+                cfg.dim_on = p2_cr_dim_;
+                e_.solo_monitor().set_cr_config(cfg);
+                ++view_epoch_; build();
+            },
+            [this] { return p2_cr_dim_; }, P.amber, 6.0f);
+        add("mdock.cue.mono", "Mono", Kind::Toggle, { c1_x, r2_y, hw, 26.0f },
+            [this] { e_.cue_mono.store(!e_.cue_mono.load()); e_.touch(); build(); },
+            [this] { return e_.cue_mono.load(); }, P.amber, 6.0f);
+        add("p2.solo.clear", "Solo ×", Kind::Button, { c1_x + hw + 4.0f, r2_y, hw, 26.0f },
+            [this] { e_.solo_monitor().clear_all_solo(); e_.clear_cue(); ++p2_solo_clears_; ++view_epoch_; build(); },
+            nullptr, P.amber, 6.0f);
+
+        /* Col 3: Інтерком 2x2 */
+        const float c2_x = c1_x + w_card + gap;
+        add("p2.tb.direct", "Напряму", Kind::Toggle, { c2_x + w_card - 58.0f, hdr_y, 58.0f, 18.0f },
+            [this] { p2_tb_direct_ = !p2_tb_direct_; e_.talkback().set_talk_direct(p2_tb_direct_, 1u, 1u); ++view_epoch_; build(); },
+            [this] { return p2_tb_direct_; }, P.cyan, 5.0f);
+        const char *tb_lbls[4] = { "Ведучі", "Гості N-1", "Студія", "Сцена" };
+        for (uint32_t g = 0u; g < 4u; ++g) {
+            const float tx = c2_x + (g % 2u) * (hw + 4.0f);
+            const float ty = (g < 2u) ? r1_y : r2_y;
+            add("p2.tb." + std::to_string(g + 1u), tb_lbls[g], Kind::Toggle, { tx, ty, hw, 26.0f },
+                [this, g] { p2_tb_on_[g] = !p2_tb_on_[g]; e_.talkback().set_group_pressed(g, p2_tb_on_[g]); ++view_epoch_; build(); },
+                [this, g] { return p2_tb_on_[g]; }, P.purple, 6.0f);
+        }
+
+        /* Col 4: OBS Tally AFV (3 clean stacked rows) */
+        const float c3_x = c2_x + w_card + gap;
+        add("p2.afv.master", p2_afv_master_ ? "ON" : "AFV", Kind::Toggle, { c3_x + w_card - 44.0f, hdr_y, 44.0f, 18.0f },
+            [this] { p2_afv_master_ = !p2_afv_master_; e_.afv().set_master_enable(p2_afv_master_); ++view_epoch_; build(); },
+            [this] { return p2_afv_master_; }, P.blue, 9.0f);
+        const Color cam_cols[3] = { P.red, P.amber, P.blue };
+        for (uint8_t ci = 0u; ci < 3u; ++ci) {
+            add("afv.cam." + std::to_string(ci), "CAM " + std::to_string(ci + 1u), Kind::Toggle,
+                { c3_x, r.y + 62.0f + ci * 28.0f, w_card, 24.0f },
+                [this, ci] { afv_cam_ = (afv_cam_ == ci) ? static_cast<uint8_t>((ci + 1u) % 3u) : ci; ++view_epoch_; build(); },
+                [this, ci] { return afv_cam_ == ci; }, cam_cols[ci], 6.0f);
+        }
+        return;
+    }
+
+    const float cards_h = 228.0f;
+    const float f_top = r.y + 56.0f;
+    const float f_bot = std::max(f_top + 80.0f, r.y + r.h - cards_h - 32.0f);
+    const float col_w = (inner_w - 8.0f) * 0.5f;
+
     for (int i = 0; i < 2; ++i) {
         const float cx = r.x + pad + i * (col_w + 8.0f);
         fader_zones_.push_back({ { cx + 24.0f, f_top, col_w - 30.0f, f_bot - f_top }, StripType::Stem, 0u, true, mbuses[i] });
@@ -3708,11 +3816,13 @@ void DawUi::draw_topbar(Canvas &c) {
         const float bh = bars[i];
         c.line(bx, emb.y + 12.0f - bh * 0.5f, bx, emb.y + 12.0f + bh * 0.5f, P.logo_fg, 1.8f);
     }
-    c.text({ 42.0f, 10.0f, 68.0f, 26.0f }, "CrossLink", Font::Bold, P.text_primary);
-    const Rect vtag{ 113.0f, 14.0f, 34.0f, 18.0f };
-    c.fill_rounded(vtag, 5.0f, P.bg_pill_track);
-    c.stroke_rounded(vtag, 5.0f, P.border, 0.8f);
-    c.text(vtag, "DAW", Font::Small, P.text_secondary, Align::Center);
+    if (w_ >= 880.0f) {
+        c.text({ 42.0f, 10.0f, 68.0f, 26.0f }, "CrossLink", Font::Bold, P.text_primary);
+        const Rect vtag{ 113.0f, 14.0f, 34.0f, 18.0f };
+        c.fill_rounded(vtag, 5.0f, P.bg_pill_track);
+        c.stroke_rounded(vtag, 5.0f, P.border, 0.8f);
+        c.text(vtag, "DAW", Font::Small, P.text_secondary, Align::Center);
+    }
 
     /* Center segmented capsule track behind nav.* controls */
     float min_x = 1e9f, max_x = 0.0f;
@@ -3763,15 +3873,23 @@ void DawUi::draw_mixer_view(Canvas &c) {
     c.stroke_rounded(arm_pill, 11.0f, P.red, 1.0f);
     c.text(arm_pill, "● " + std::to_string(st_.armed) + "/" + std::to_string(active_ch_count_), Font::Small, P.red, Align::Center);
 
-    c.text({ 190.0f, sub_y + 7.0f, 84.0f, 22.0f }, hms(st_.on_air_sec) + ":00", Font::Mono, P.text_primary);
-    c.text({ 280.0f, sub_y + 8.0f, 52.0f, 20.0f }, "124 BPM", Font::Small, P.text_muted);
+    const double tc_sec = st_.on_air ? st_.on_air_sec
+        : (static_cast<double>(st_.position) / static_cast<double>(std::max<uint32_t>(1u, st_.sample_rate > 0u ? st_.sample_rate : 48000u)));
+    char tc_buf[24];
+    const int tc_tot = static_cast<int>(tc_sec);
+    const int tc_ff  = static_cast<int>((tc_sec - std::floor(tc_sec)) * 25.0) % 25;
+    std::snprintf(tc_buf, sizeof(tc_buf), "%02d:%02d:%02d:%02d", tc_tot / 3600, (tc_tot / 60) % 60, tc_tot % 60, std::max(0, tc_ff));
+    c.text({ 190.0f, sub_y + 7.0f, 84.0f, 22.0f }, tc_buf, Font::Mono, P.text_primary);
 
     /* Scene label — clipped/hidden cleanly so it NEVER overlaps right-side transport controls */
     float rx_min = w_ - 12.0f;
     for (const auto &k : controls_) {
-        if (k.rect.y >= sub_y && k.rect.y <= sub_y + kSubBarH && k.rect.x > 330.0f) {
+        if (k.rect.y >= sub_y && k.rect.y <= sub_y + kSubBarH && k.rect.x > 270.0f) {
             rx_min = std::min(rx_min, k.rect.x);
         }
+    }
+    if (rx_min >= 338.0f) {
+        c.text({ 280.0f, sub_y + 8.0f, 52.0f, 20.0f }, "124 BPM", Font::Small, P.text_muted);
     }
     const float scene_avail = rx_min - 334.0f - 8.0f;
     if (scene_avail >= 96.0f) {
@@ -4167,13 +4285,68 @@ void DawUi::draw_master_dock(Canvas &c, const Rect &r) {
 
     const float pad = 10.0f;
     const float inner_w = r.w - pad * 2.0f;
+    const bool horiz = (r.h < 340.0f && r.w >= 500.0f);
+    const uint32_t mbuses[2] = { kBusPgm, kBusClean };
+
+    if (horiz) {
+        const float gap = 8.0f;
+        const float usable = std::max(420.0f, inner_w - gap * 3.0f);
+        const float w_faders = std::floor(usable * 0.34f);
+        const float w_card   = std::floor((usable - w_faders) / 3.0f);
+        const float col_w    = (w_faders - 6.0f) * 0.5f;
+        const float f_top    = r.y + 52.0f;
+        const float f_bot    = std::max(f_top + 48.0f, r.y + r.h - 26.0f);
+        const char *short_names[2] = { "MAIN PGM", "CLEAN M&E" };
+
+        for (int i = 0; i < 2; ++i) {
+            const float cx = r.x + pad + i * (col_w + 6.0f);
+            const Rect card{ cx, r.y + 36.0f, col_w, (f_bot - r.y - 36.0f) + 22.0f };
+            c.fill_rounded(card, 8.0f, P.bg_inset);
+            c.stroke_rounded(card, 8.0f, P.border_subtle, 1.0f);
+            c.text({ cx + 3.0f, r.y + 38.0f, col_w - 6.0f, 13.0f }, short_names[i], Font::Small, P.text_secondary, Align::Center);
+
+            const float fdb = (i == 0) ? e_.master_db.load() : e_.bus(mbuses[i]).level_db.load();
+            const float fh = f_bot - f_top;
+            if (fh > 32.0f) {
+                c.text({ cx + 4.0f, f_top + 1.0f, 20.0f, 11.0f }, "+6", Font::Small, P.text_muted);
+                const float y0 = f_top + fh * (1.0f - db_to_fader_norm(0.0f));
+                c.text({ cx + 4.0f, y0 - 5.0f, 20.0f, 11.0f }, "0", Font::Small, P.text_secondary);
+                c.text({ cx + 4.0f, f_top + fh - 12.0f, 22.0f, 11.0f }, "-48", Font::Small, P.text_muted);
+
+                const float ml = (i == 0) ? master_m_[0] : bus_m_[mbuses[i]][0];
+                const float mr = (i == 0) ? master_m_[1] : bus_m_[mbuses[i]][1];
+                const float pl_pk = bus_pk_[mbuses[i]][0];
+                const float pr_pk = bus_pk_[mbuses[i]][1];
+                draw_meter_bar(c, { cx + 28.0f, f_top + 3.0f, 5.0f, fh - 6.0f }, ml, pl_pk, true);
+                draw_meter_bar(c, { cx + 35.0f, f_top + 3.0f, 5.0f, fh - 6.0f }, mr, pr_pk, true);
+
+                const float tx = cx + col_w * 0.68f;
+                c.fill_rounded({ tx - 2.0f, f_top + 3.0f, 4.0f, fh - 6.0f }, 2.0f, P.bg_card);
+                const float ky = f_top + 7.0f + (fh - 14.0f) * (1.0f - db_to_fader_norm(fdb));
+                c.fill_rounded({ tx - 10.0f, ky - 4.5f, 20.0f, 9.0f }, 3.0f, P.btn_primary_bg);
+            }
+            c.text({ cx + 5.0f, f_bot + 3.0f, std::max(24.0f, col_w - 32.0f), 15.0f }, f1("%.1f дБ", fdb), Font::Mono, P.text_secondary, Align::Left);
+        }
+
+        const float c1_x = r.x + pad + w_faders + gap;
+        const float c2_x = c1_x + w_card + gap;
+        const float c3_x = c2_x + w_card + gap;
+        c.line(c1_x - 4.0f, r.y + 38.0f, c1_x - 4.0f, r.y + r.h - 8.0f, P.border_subtle, 1.0f);
+        c.line(c2_x - 4.0f, r.y + 38.0f, c2_x - 4.0f, r.y + r.h - 8.0f, P.border_subtle, 1.0f);
+        c.line(c3_x - 4.0f, r.y + 38.0f, c3_x - 4.0f, r.y + r.h - 8.0f, P.border_subtle, 1.0f);
+
+        c.text({ c1_x, r.y + 39.0f, std::max(30.0f, w_card - 62.0f), 16.0f }, "Моніторна", Font::Bold, P.text_primary);
+        c.text({ c2_x, r.y + 39.0f, std::max(30.0f, w_card - 62.0f), 16.0f }, "Інтерком", Font::Bold, P.text_primary);
+        c.text({ c3_x, r.y + 39.0f, std::max(30.0f, w_card - 48.0f), 16.0f }, "OBS Tally", Font::Bold, P.text_primary);
+        return;
+    }
+
     const float cards_h = 228.0f;
     const float f_top = r.y + 56.0f;
     const float f_bot = std::max(f_top + 80.0f, r.y + r.h - cards_h - 32.0f);
     const float col_w = (inner_w - 8.0f) * 0.5f;
 
     const char *names[2] = { "MAIN PGM (Стерео)", "CLEAN M&E" };
-    const uint32_t mbuses[2] = { kBusPgm, kBusClean };
 
     for (int i = 0; i < 2; ++i) {
         const float cx = r.x + pad + i * (col_w + 8.0f);
@@ -4989,6 +5162,132 @@ bool DawUi::pointer_down(float x, float y, int click_count, bool shift) {
         }
     }
 
+    /* 6. Interactive NLE Arrange Timeline (Ruler Seek, Clip Split/Move/Trim/Fade, Automation Nodes) */
+    if (view_ == View::Arrange && modal_ == ModalKind::None && popover_ == PopoverKind::None &&
+        nle_tl_card_.w > 100.0f && nle_tl_card_.contains(lx, ly)) {
+        const float hdr_w = 176.0f;
+        const float ruler_h = 28.0f;
+        const float lane_x0 = nle_tl_card_.x + hdr_w;
+        const float lane_y0 = nle_tl_card_.y + ruler_h + 2.0f;
+        const float lane_h = 72.0f;
+        const float sr = static_cast<float>(nle_timeline().sample_rate() > 0u ? nle_timeline().sample_rate() : 48000u);
+
+        if (lx >= lane_x0 && ly <= nle_tl_card_.y + ruler_h) {
+            const double sec = std::max(0.0, static_cast<double>(lx - lane_x0) / static_cast<double>(nle_px_per_sec_));
+            e_.locate(static_cast<uint64_t>(sec * sr));
+            st_ = e_.status();
+            ++view_epoch_;
+            return true;
+        }
+        if (lx < lane_x0 && ly >= lane_y0 && active_ch_count_ > 0u) {
+            const uint32_t tr_idx = std::min(active_ch_count_ - 1u, static_cast<uint32_t>(std::max(0.0f, (ly - lane_y0) / lane_h)));
+            sel_ = tr_idx;
+            ++view_epoch_;
+            build();
+            return true;
+        }
+        if (lx >= lane_x0 && ly >= lane_y0 && active_ch_count_ > 0u) {
+            /* Check automation nodes on selected track first if lanes visible */
+            if (nle_auto_lanes_) {
+                const float sel_ly = lane_y0 + static_cast<float>(std::min(sel_, active_ch_count_ - 1u)) * lane_h;
+                const float lane_w = std::max(100.0f, nle_tl_card_.w - hdr_w - 8.0f);
+                for (int ni = 0; ni < 5; ++ni) {
+                    const float nx = lane_x0 + 24.0f + (lane_w - 48.0f) * (static_cast<float>(ni) / 4.0f);
+                    const float ny = sel_ly + 8.0f + (1.0f - nle_auto_pts_[static_cast<size_t>(ni)]) * (lane_h - 18.0f);
+                    if (std::fabs(lx - nx) <= 8.0f && std::fabs(ly - ny) <= 8.0f) {
+                        drag_kind_ = DragKind::NleAutoNode;
+                        drag_nle_auto_idx_ = ni;
+                        return true;
+                    }
+                }
+            }
+            auto &clips = nle_timeline().audio_clips_mut();
+            for (int ci = static_cast<int>(clips.size()) - 1; ci >= 0; --ci) {
+                auto &cl = clips[static_cast<size_t>(ci)];
+                if (cl.track_index >= active_ch_count_) continue;
+                const float cly = lane_y0 + static_cast<float>(cl.track_index) * lane_h + 4.0f;
+                const float clh = lane_h - 10.0f;
+                const float cx0 = lane_x0 + (static_cast<float>(cl.timeline_start_smp) / sr) * nle_px_per_sec_;
+                const float cw  = std::max(24.0f, (static_cast<float>(cl.length_smp) / sr) * nle_px_per_sec_);
+                const Rect cr{ cx0, cly, cw, clh };
+                if (cr.contains(lx, ly)) {
+                    sel_ = cl.track_index;
+                    if (nle_tool_idx_ == 1u) { /* Split tool */
+                        const uint64_t split_smp = static_cast<uint64_t>(std::max(0.0f, (lx - lane_x0) / nle_px_per_sec_) * sr);
+                        if (nle_timeline().split_at(cl.track_index, split_smp)) {
+                            project_dirty_ = true;
+                            say("Кліп розрізано (Split)");
+                        }
+                        ++view_epoch_;
+                        return true;
+                    }
+                    drag_nle_clip_id_ = cl.id;
+                    drag_start_x_ = lx;
+                    drag_start_y_ = ly;
+                    drag_nle_orig_start_ = static_cast<int64_t>(cl.timeline_start_smp);
+                    drag_nle_orig_len_   = static_cast<int64_t>(cl.length_smp);
+                    if (ly <= cr.y + 14.0f && lx <= cr.x + 16.0f) {
+                        drag_kind_ = DragKind::NleClipFadeIn;
+                        drag_nle_orig_fade_ = static_cast<int64_t>(cl.fade_in_smp);
+                    } else if (ly <= cr.y + 14.0f && lx >= cr.x + cr.w - 16.0f) {
+                        drag_kind_ = DragKind::NleClipFadeOut;
+                        drag_nle_orig_fade_ = static_cast<int64_t>(cl.fade_out_smp);
+                    } else if (lx <= cr.x + 8.0f) {
+                        drag_kind_ = DragKind::NleClipTrimL;
+                    } else if (lx >= cr.x + cr.w - 8.0f) {
+                        drag_kind_ = DragKind::NleClipTrimR;
+                    } else {
+                        drag_kind_ = DragKind::NleClipMove;
+                    }
+                    ++view_epoch_;
+                    return true;
+                }
+            }
+        }
+    }
+
+    /* 7. Interactive 8-Band Parametric EQ Graph Drag (Канал і FX view + Quick DSP modal) */
+    if ((view_ == View::Dsp || modal_ == ModalKind::Dsp) && popover_ == PopoverKind::None &&
+        eq_graph_rect_.w > 80.0f && eq_graph_rect_.contains(lx, ly)) {
+        const auto &eqp = e_.track(sel_).p.eq8;
+        const float mid_y = eq_graph_rect_.y + eq_graph_rect_.h * 0.5f;
+        uint32_t best_b = eq_band_ % dsp::kEqBands;
+        float best_d2 = 1e9f;
+        for (uint32_t b = 0u; b < dsp::kEqBands; ++b) {
+            const float bf = std::clamp(eqp.bands[b].freq_hz.load(), 20.0f, 20000.0f);
+            const float u = std::log10(bf / 20.0f) / 3.0f;
+            const float nx = eq_graph_rect_.x + 12.0f + u * (eq_graph_rect_.w - 24.0f);
+            const float ny = std::clamp(mid_y - eqp.bands[b].gain_db.load() * (eq_graph_rect_.h * 0.022f),
+                                        eq_graph_rect_.y + 10.0f, eq_graph_rect_.y + eq_graph_rect_.h - 10.0f);
+            const float dx = lx - nx, dy = ly - ny;
+            const float d2 = dx * dx + dy * dy;
+            if (d2 < best_d2) { best_d2 = d2; best_b = b; }
+        }
+        eq_band_ = best_b;
+        e_.track(sel_).p.eq_on.store(true, std::memory_order_relaxed);
+        ch_mod_eq_[sel_] = true;
+        if (click_count >= 2) {
+            e_.track(sel_).p.eq8.bands[eq_band_].gain_db.store(0.0f, std::memory_order_relaxed);
+            e_.touch();
+            project_dirty_ = true;
+            ++view_epoch_;
+            build();
+            return true;
+        }
+        drag_kind_ = DragKind::EqNode;
+        /* Immediately update band to click location if within 28px or dragging */
+        const float u_new = std::clamp((lx - (eq_graph_rect_.x + 12.0f)) / std::max(24.0f, eq_graph_rect_.w - 24.0f), 0.0f, 1.0f);
+        const float f_new = std::clamp(20.0f * std::pow(1000.0f, u_new), 20.0f, 20000.0f);
+        const float g_new = std::clamp((mid_y - ly) / std::max(1.0f, eq_graph_rect_.h * 0.022f), -18.0f, 18.0f);
+        e_.track(sel_).p.eq8.bands[eq_band_].freq_hz.store(f_new, std::memory_order_relaxed);
+        e_.track(sel_).p.eq8.bands[eq_band_].gain_db.store(g_new, std::memory_order_relaxed);
+        e_.touch();
+        project_dirty_ = true;
+        ++view_epoch_;
+        build();
+        return true;
+    }
+
     focus_.clear();
     return false;
 }
@@ -5133,6 +5432,60 @@ void DawUi::pointer_move(float x, float y, bool dragging, bool shift) {
                 break;
             }
         }
+    } else if (drag_kind_ == DragKind::NleAutoNode && drag_nle_auto_idx_ >= 0 && drag_nle_auto_idx_ < 5) {
+        const float lane_y0 = nle_tl_card_.y + 30.0f;
+        const float lane_h = 72.0f;
+        const float sel_ly = lane_y0 + static_cast<float>(std::min(sel_, std::max(1u, active_ch_count_) - 1u)) * lane_h;
+        const float norm = 1.0f - std::clamp((ly - (sel_ly + 8.0f)) / (lane_h - 18.0f), 0.0f, 1.0f);
+        nle_auto_pts_[static_cast<size_t>(drag_nle_auto_idx_)] = norm;
+        project_dirty_ = true;
+        ++view_epoch_;
+    } else if (drag_kind_ >= DragKind::NleClipMove && drag_kind_ <= DragKind::NleClipFadeOut && nle_timeline_) {
+        const float sr = static_cast<float>(nle_timeline_->sample_rate() > 0u ? nle_timeline_->sample_rate() : 48000u);
+        const int64_t dsmp = static_cast<int64_t>(((lx - drag_start_x_) / std::max(4.0f, nle_px_per_sec_)) * sr);
+        auto &clips = nle_timeline_->audio_clips_mut();
+        for (auto &cl : clips) {
+            if (cl.id != drag_nle_clip_id_) continue;
+            if (drag_kind_ == DragKind::NleClipMove) {
+                const int64_t ns = std::max<int64_t>(0, drag_nle_orig_start_ + dsmp);
+                cl.timeline_start_smp = static_cast<uint64_t>(ns);
+                if (active_ch_count_ > 0u) {
+                    const float lane_y0 = nle_tl_card_.y + 30.0f;
+                    const uint32_t nt = std::min(active_ch_count_ - 1u,
+                        static_cast<uint32_t>(std::max(0.0f, (ly - lane_y0) / 72.0f)));
+                    cl.track_index = nt;
+                    sel_ = nt;
+                }
+            } else if (drag_kind_ == DragKind::NleClipTrimL) {
+                const int64_t max_trim = std::max<int64_t>(0, drag_nle_orig_len_ - 2400);
+                const int64_t d_clamped = std::clamp<int64_t>(dsmp, -drag_nle_orig_start_, max_trim);
+                cl.timeline_start_smp = static_cast<uint64_t>(drag_nle_orig_start_ + d_clamped);
+                cl.length_smp = static_cast<uint64_t>(std::max<int64_t>(2400, drag_nle_orig_len_ - d_clamped));
+            } else if (drag_kind_ == DragKind::NleClipTrimR) {
+                const uint64_t max_src = cl.pcm_l ? static_cast<uint64_t>(cl.pcm_l->size()) : 4800000u;
+                const int64_t nl = std::clamp<int64_t>(drag_nle_orig_len_ + dsmp, 2400, static_cast<int64_t>(max_src));
+                cl.length_smp = static_cast<uint64_t>(nl);
+            } else if (drag_kind_ == DragKind::NleClipFadeIn) {
+                cl.fade_in_smp = static_cast<uint64_t>(std::clamp<int64_t>(drag_nle_orig_fade_ + dsmp, 0, static_cast<int64_t>(cl.length_smp / 2u)));
+            } else if (drag_kind_ == DragKind::NleClipFadeOut) {
+                cl.fade_out_smp = static_cast<uint64_t>(std::clamp<int64_t>(drag_nle_orig_fade_ - dsmp, 0, static_cast<int64_t>(cl.length_smp / 2u)));
+            }
+            nle_timeline_->publish_rt_snapshot();
+            project_dirty_ = true;
+            ++view_epoch_;
+            break;
+        }
+    } else if (drag_kind_ == DragKind::EqNode && eq_graph_rect_.w > 80.0f) {
+        const float mid_y = eq_graph_rect_.y + eq_graph_rect_.h * 0.5f;
+        const float u_new = std::clamp((lx - (eq_graph_rect_.x + 12.0f)) / std::max(24.0f, eq_graph_rect_.w - 24.0f), 0.0f, 1.0f);
+        const float f_new = std::clamp(20.0f * std::pow(1000.0f, u_new), 20.0f, 20000.0f);
+        const float g_new = std::clamp((mid_y - ly) / std::max(1.0f, eq_graph_rect_.h * 0.022f), -18.0f, 18.0f);
+        auto &band = e_.track(sel_).p.eq8.bands[eq_band_ % dsp::kEqBands];
+        band.freq_hz.store(f_new, std::memory_order_relaxed);
+        band.gain_db.store(g_new, std::memory_order_relaxed);
+        e_.touch();
+        project_dirty_ = true;
+        ++view_epoch_;
     }
 }
 
@@ -5222,6 +5575,22 @@ void DawUi::scroll(float x, float y, float dx, float dy, bool shift) {
         matrix_view_->wheel(lx, ly, dy, false, false);
         return;
     }
+    if ((view_ == View::Dsp || modal_ == ModalKind::Dsp) && eq_graph_rect_.w > 80.0f && eq_graph_rect_.contains(lx, ly)) {
+        auto &q_atom = e_.track(sel_).p.eq8.bands[eq_band_ % dsp::kEqBands].q;
+        const float q_cur = q_atom.load(std::memory_order_relaxed);
+        const float q_next = std::clamp(q_cur * (dy > 0.0f ? 1.15f : (1.0f / 1.15f)), 0.25f, 16.0f);
+        q_atom.store(q_next, std::memory_order_relaxed);
+        e_.touch();
+        project_dirty_ = true;
+        ++view_epoch_;
+        return;
+    }
+    if (view_ == View::Arrange && modal_ == ModalKind::None) {
+        const float factor = (dy > 0.0f) ? 1.15f : (1.0f / 1.15f);
+        nle_px_per_sec_ = std::clamp(nle_px_per_sec_ * factor, 10.0f, 180.0f);
+        ++view_epoch_;
+        return;
+    }
     if (view_ != View::Mixer || modal_ != ModalKind::None) return;
     const float delta = (std::fabs(dx) > std::fabs(dy)) ? -dx : -dy;
     for (size_t p = 0; p < pane_rects_.size(); ++p) {
@@ -5235,6 +5604,20 @@ void DawUi::scroll(float x, float y, float dx, float dy, bool shift) {
             return;
         }
     }
+}
+
+bool DawUi::toggle_transport_space() {
+    if (!focus_.empty()) return false;
+    if (e_.transport() == TransportState::Playing) {
+        e_.stop_transport();
+    } else if (e_.transport() != TransportState::Recording) {
+        if (!e_.running()) { std::string er; (void)e_.start(session_, er); }
+        (void)e_.play();
+    }
+    st_ = e_.status();
+    ++view_epoch_;
+    build();
+    return true;
 }
 
 bool DawUi::key_shortcut(char ch, bool cmd_or_ctrl, bool shift) {
@@ -5329,7 +5712,9 @@ void DawUi::key_escape() {
     else if (!focus_.empty()) { focus_.clear(); ++view_epoch_; build(); }
 }
 
-DawUi::~DawUi() = default;
+DawUi::~DawUi() {
+    e_.set_nle_timeline_rt(nullptr);
+}
 
 void DawUi::open_cfx_window(const std::string &plugin_name, daw::cfx::CfxShellInstance *inst) {
     /* Focus existing window if already open */
@@ -5706,9 +6091,15 @@ void DawUi::build_arrange_view(const Rect &body) {
         x += bw + 6.0f;
     };
 
-    add_tool("nle.add_ch", "+ Додати доріжку", 128.0f,
+    add_tool("nle.add_ch", "+ Додати доріжку", 126.0f,
              [this] { add_new_channel(false); }, nullptr, P.blue);
-    add_tool("nle.tool.select", "Select", 64.0f, [this] { nle_tool_idx_ = 0u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 0u; }, P.blue);
+    add_tool("nle.import_wav", "+ Імпорт WAV…", 112.0f,
+             [this] {
+                 ++nle_action_clicks_;
+                 if (open_file_picker_) action_file_import_audio();
+                 else { say("Перетягніть .wav файл на таймлайн"); ++view_epoch_; build(); }
+             }, nullptr, P.green);
+    add_tool("nle.tool.select", "Select", 60.0f, [this] { nle_tool_idx_ = 0u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 0u; }, P.blue);
     add_tool("nle.tool.split",  "Split",  58.0f, [this] { nle_tool_idx_ = 1u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 1u; }, P.amber);
     add_tool("nle.tool.slip",   "Slip",   54.0f, [this] { nle_tool_idx_ = 2u; ++nle_action_clicks_; ++view_epoch_; build(); }, [this] { return nle_tool_idx_ == 2u; }, P.cyan);
     add_tool("nle.ripple",      "Ripple", 62.0f, [this] { nle_ripple_ = !nle_ripple_; ++view_epoch_; build(); }, [this] { return nle_ripple_; }, P.purple);
@@ -5729,9 +6120,14 @@ void DawUi::build_arrange_view(const Rect &body) {
              [this] { nle_bounce_open_ = !nle_bounce_open_; ++view_epoch_; build(); },
              [this] { return nle_bounce_open_; }, P.blue);
 
-    /* Secondary row: Offline Bounce & Stems controls */
+    /* Secondary row: Transport Play/Stop + Offline Bounce & Stems controls */
     const float y2 = y + bh + 10.0f;
     float x2 = body.x + 8.0f;
+    const bool is_play = (st_.transport == TransportState::Playing);
+    add("nle.play", is_play ? "■ Стоп (Space)" : "▶ Старт (Space)", Kind::Toggle, { x2, y2, 118.0f, bh },
+        [this] { ++nle_action_clicks_; (void)toggle_transport_space(); },
+        [this] { return st_.transport == TransportState::Playing; }, P.green, 6.0f);
+    x2 += 124.0f;
     const char *norm_lbls[4] = { "R128 -23 LUFS", "Stream -14 LUFS", "Podcast -16 LUFS", "ATSC -24 LKFS" };
     const char *bit_lbls[3]  = { "16-bit TPDF", "24-bit BWF", "32-bit Float" };
     add("nle.bounce.preset", norm_lbls[nle_bounce_preset_ % 4u], Kind::Button, { x2, y2, 132.0f, bh },
@@ -5751,12 +6147,7 @@ void DawUi::build_arrange_view(const Rect &body) {
                         "Експорт Offline Bounce (.wav)", "BroadcastMix.wav",
                         "WAV Audio (*.wav)", "*.wav", "wav", init_dir.c_str());
                     if (!dst.empty()) {
-                        const auto depth = (nle_bounce_bits_ == 0u) ? daw::nle::BounceBitDepth::Pcm16Tpdf
-                                         : ((nle_bounce_bits_ == 2u) ? daw::nle::BounceBitDepth::Float32
-                                                                     : daw::nle::BounceBitDepth::Pcm24);
-                        std::vector<float> l(48000u, 0.0f), r(48000u, 0.0f);
-                        const bool ok = daw::nle::OfflineBounceEngine::write_bwf_stereo(
-                            dst, l.data(), r.data(), l.size(), 48000u, depth, 0u, "BroadcastDAW Offline Bounce");
+                        const bool ok = export_timeline_bounce_wav(dst);
                         say(ok ? "Bounce збережено у WAV" : "Помилка Offline Bounce");
                     }
                 } else {
@@ -5772,6 +6163,7 @@ void DawUi::draw_arrange_view(Canvas &c, const Rect &body) {
     const float tl_y = body.y + 82.0f;
     const float tl_h = std::max(120.0f, body.h - 90.0f);
     const Rect tl_card{ body.x + 8.0f, tl_y, std::max(240.0f, body.w - 16.0f), tl_h };
+    nle_tl_card_ = tl_card;
 
     c.fill_rounded(tl_card, 10.0f, P.bg_card);
     c.stroke_rounded(tl_card, 10.0f, P.border, 1.0f);
@@ -5784,13 +6176,14 @@ void DawUi::draw_arrange_view(Canvas &c, const Rect &body) {
     c.line(tl_card.x + hdr_w, tl_card.y, tl_card.x + hdr_w, tl_card.y + tl_card.h, P.border, 1.0f);
     c.text({ tl_card.x + 10.0f, tl_card.y + 5.0f, hdr_w - 20.0f, 18.0f }, "Доріжки таймлайну", Font::Small, P.text_secondary);
 
-    /* Timecode ruler (00:00 .. 01:00+, 24 px/sec) */
-    const float px_per_sec = 22.0f;
+    /* Zoomable Timecode Ruler */
+    const float px_per_sec = std::clamp(nle_px_per_sec_, 10.0f, 180.0f);
+    const int label_step = (px_per_sec >= 70.0f) ? 1 : ((px_per_sec >= 28.0f) ? 2 : 5);
     const int max_sec = std::max(10, static_cast<int>(ruler_r.w / px_per_sec) + 1);
     for (int s = 0; s <= max_sec; ++s) {
         const float gx = ruler_r.x + static_cast<float>(s) * px_per_sec;
         if (gx > tl_card.x + tl_card.w - 2.0f) break;
-        const bool major = (s % 5 == 0);
+        const bool major = (s % label_step == 0);
         c.line(gx, major ? tl_card.y + 4.0f : tl_card.y + 18.0f, gx, tl_card.y + ruler_h,
                major ? P.text_muted : P.border_subtle, 1.0f);
         if (major) {
@@ -5816,7 +6209,7 @@ void DawUi::draw_arrange_view(Canvas &c, const Rect &body) {
                "Підтримується 24-bit BWF, Ripple/Snap монтаж, автоматизація та Offline Bounce",
                Font::Small, P.text_muted, Align::Center);
     } else {
-        const float lane_h = 64.0f;
+        const float lane_h = 72.0f;
         const uint32_t max_vis = static_cast<uint32_t>(std::max(1.0f, lanes_h / lane_h));
         const uint32_t n_draw = std::min(active_ch_count_, max_vis);
         const float sr = (nle_timeline_ && nle_timeline_->sample_rate() > 0u)
@@ -5838,10 +6231,10 @@ void DawUi::draw_arrange_view(Canvas &c, const Rect &body) {
             const auto &tr = e_.track(i);
             const bool is_m = tr.p.mute.load(std::memory_order_relaxed);
             const bool is_s = tr.p.solo.load(std::memory_order_relaxed);
-            const bool is_r = tr.input_monitor.load(std::memory_order_relaxed);
-            const Rect bm{ hdr_r.x + 8.0f, hdr_r.y + 30.0f, 24.0f, 20.0f };
-            const Rect bs{ hdr_r.x + 36.0f, hdr_r.y + 30.0f, 24.0f, 20.0f };
-            const Rect br{ hdr_r.x + 64.0f, hdr_r.y + 30.0f, 28.0f, 20.0f };
+            const bool is_r = tr.arm.load(std::memory_order_relaxed);
+            const Rect bm{ hdr_r.x + 8.0f, hdr_r.y + 32.0f, 24.0f, 20.0f };
+            const Rect bs{ hdr_r.x + 36.0f, hdr_r.y + 32.0f, 24.0f, 20.0f };
+            const Rect br{ hdr_r.x + 64.0f, hdr_r.y + 32.0f, 32.0f, 20.0f };
             c.fill_rounded(bm, 4.0f, is_m ? P.red : P.bg_card);
             c.text(bm, "M", Font::Small, is_m ? P.bg_canvas : P.text_secondary, Align::Center);
             c.fill_rounded(bs, 4.0f, is_s ? P.amber : P.bg_card);
@@ -5849,28 +6242,91 @@ void DawUi::draw_arrange_view(Canvas &c, const Rect &body) {
             c.fill_rounded(br, 4.0f, is_r ? P.red : P.bg_card);
             c.text(br, "REC", Font::Small, is_r ? P.bg_canvas : P.text_secondary, Align::Center);
 
-            /* Draw audio clips belonging to this track */
+            /* Draw audio clips with real multi-bin min/max waveform & Fade In / Fade Out curves */
             if (nle_timeline_) {
                 for (const auto &clip : nle_timeline_->audio_clips()) {
                     if (clip.track_index != i) continue;
                     const float cx0 = lane_r.x + (static_cast<float>(clip.timeline_start_smp) / sr) * px_per_sec;
-                    const float cw = std::max(28.0f, (static_cast<float>(clip.length_smp) / sr) * px_per_sec);
+                    const float cw = std::max(24.0f, (static_cast<float>(clip.length_smp) / sr) * px_per_sec);
                     if (cx0 > lane_r.x + lane_r.w) continue;
-                    const Rect cr{ cx0, lane_r.y + 4.0f, std::min(cw, lane_r.x + lane_r.w - cx0 - 2.0f), lane_r.h - 8.0f };
+                    const float vis_w = std::min(cw, lane_r.x + lane_r.w - cx0 - 2.0f);
+                    if (vis_w < 6.0f) continue;
+                    const Rect cr{ cx0, lane_r.y + 4.0f, vis_w, lane_r.h - 8.0f };
                     c.fill_rounded(cr, 5.0f, P.blue_bg);
-                    c.stroke_rounded(cr, 5.0f, P.blue, 1.2f);
-                    c.text({ cr.x + 6.0f, cr.y + 3.0f, std::max(20.0f, cr.w - 12.0f), 16.0f },
-                           clip.name.empty() ? "Аудіокліп" : clip.name, Font::Small, P.text_primary);
-                    c.line(cr.x + 4.0f, cr.y + cr.h * 0.65f, cr.x + cr.w - 4.0f, cr.y + cr.h * 0.65f, P.cyan, 1.0f);
+                    c.stroke_rounded(cr, 5.0f, (clip.id == drag_nle_clip_id_) ? P.cyan : P.blue, 1.4f);
+
+                    /* Real PCM Waveform Envelope */
+                    const float wf_top = cr.y + 18.0f;
+                    const float wf_bot = cr.y + cr.h - 4.0f;
+                    const float wf_mid = 0.5f * (wf_top + wf_bot);
+                    const float wf_amp = 0.48f * std::max(8.0f, wf_bot - wf_top);
+                    c.line(cr.x + 2.0f, wf_mid, cr.x + cr.w - 2.0f, wf_mid, P.border_subtle, 0.8f);
+                    if (clip.pcm_l && !clip.pcm_l->empty() && clip.length_smp > 0u) {
+                        const auto &pl = *clip.pcm_l;
+                        const auto *pr = (clip.pcm_r && clip.pcm_r->size() == pl.size()) ? clip.pcm_r.get() : nullptr;
+                        const int cols = std::max(4, static_cast<int>(cr.w - 4.0f));
+                        const size_t avail = pl.size();
+                        for (int px_i = 0; px_i < cols; px_i += 2) {
+                            const size_t s0 = std::min(avail - 1u, static_cast<size_t>((static_cast<double>(px_i) / cols) * clip.length_smp));
+                            const size_t s1 = std::min(avail, std::max(s0 + 1u, static_cast<size_t>((static_cast<double>(px_i + 2) / cols) * clip.length_smp)));
+                            const size_t stride = std::max<size_t>(1u, (s1 - s0) / 32u);
+                            float vmin = 0.0f, vmax = 0.0f;
+                            for (size_t k = s0; k < s1; k += stride) {
+                                const float v = pr ? (0.5f * (pl[k] + (*pr)[k])) : pl[k];
+                                if (v < vmin) vmin = v;
+                                if (v > vmax) vmax = v;
+                            }
+                            /* Apply visual fade envelope */
+                            float fenv = 1.0f;
+                            if (clip.fade_in_smp > 0u && s0 < clip.fade_in_smp)
+                                fenv *= static_cast<float>(s0) / static_cast<float>(clip.fade_in_smp);
+                            if (clip.fade_out_smp > 0u && s0 + clip.fade_out_smp > clip.length_smp && clip.length_smp > s0)
+                                fenv *= static_cast<float>(clip.length_smp - s0) / static_cast<float>(clip.fade_out_smp);
+                            const float y_hi = wf_mid - std::clamp(vmax * fenv, -1.0f, 1.0f) * wf_amp;
+                            const float y_lo = wf_mid - std::clamp(vmin * fenv, -1.0f, 1.0f) * wf_amp;
+                            const float bx = cr.x + 2.0f + static_cast<float>(px_i);
+                            c.line(bx, y_hi, bx, std::max(y_hi + 1.2f, y_lo), P.cyan, 1.5f);
+                        }
+                    }
+
+                    /* Fade In & Fade Out curve lines + corner handles */
+                    const float fi_px = std::min(cr.w * 0.48f, (static_cast<float>(clip.fade_in_smp) / sr) * px_per_sec);
+                    const float fo_px = std::min(cr.w * 0.48f, (static_cast<float>(clip.fade_out_smp) / sr) * px_per_sec);
+                    if (fi_px > 2.0f) c.line(cr.x + 1.0f, cr.y + cr.h - 2.0f, cr.x + fi_px, cr.y + 3.0f, P.amber, 1.4f);
+                    if (fo_px > 2.0f) c.line(cr.x + cr.w - fo_px, cr.y + 3.0f, cr.x + cr.w - 1.0f, cr.y + cr.h - 2.0f, P.amber, 1.4f);
+                    c.fill_rounded({ cr.x + std::max(2.0f, fi_px) - 3.0f, cr.y + 2.0f, 6.0f, 6.0f }, 2.0f, P.amber);
+                    c.fill_rounded({ cr.x + cr.w - std::max(5.0f, fo_px) - 3.0f, cr.y + 2.0f, 6.0f, 6.0f }, 2.0f, P.amber);
+
+                    char dur_b[24];
+                    std::snprintf(dur_b, sizeof(dur_b), " (%.1fc)", static_cast<double>(clip.length_smp) / sr);
+                    c.push_clip(cr);
+                    c.text({ cr.x + 8.0f, cr.y + 2.0f, std::max(20.0f, cr.w - 16.0f), 16.0f },
+                           (clip.name.empty() ? "Аудіокліп" : clip.name) + dur_b, Font::Small, P.text_primary);
+                    c.pop_clip();
+                }
+            }
+
+            /* Automation envelope overlay on selected track when Lanes enabled */
+            if (nle_auto_lanes_ && i == std::min(sel_, n_draw - 1u)) {
+                float prev_x = 0.0f, prev_y = 0.0f;
+                for (int ni = 0; ni < 5; ++ni) {
+                    const float nx = lane_r.x + 24.0f + (lane_r.w - 48.0f) * (static_cast<float>(ni) / 4.0f);
+                    const float ny = ly + 8.0f + (1.0f - nle_auto_pts_[static_cast<size_t>(ni)]) * (lane_h - 18.0f);
+                    if (ni > 0) c.line(prev_x, prev_y, nx, ny, P.amber, 1.5f);
+                    c.fill_rounded({ nx - 4.0f, ny - 4.0f, 8.0f, 8.0f }, 4.0f, P.amber);
+                    prev_x = nx; prev_y = ny;
                 }
             }
         }
     }
 
-    /* Live Playhead cursor */
-    const float ph_x = ruler_r.x + static_cast<float>(st_.on_air_sec) * px_per_sec;
+    /* Live Playhead cursor driven by sample-accurate Engine transport position */
+    const double ph_sec = st_.on_air ? st_.on_air_sec
+        : (static_cast<double>(st_.position) / static_cast<double>(std::max<uint32_t>(1u, st_.sample_rate > 0u ? st_.sample_rate : 48000u)));
+    const float ph_x = ruler_r.x + static_cast<float>(ph_sec) * px_per_sec;
     if (ph_x >= ruler_r.x && ph_x <= tl_card.x + tl_card.w - 2.0f) {
-        c.line(ph_x, tl_card.y + 2.0f, ph_x, tl_card.y + tl_card.h - 2.0f, P.red, 1.8f);
+        c.line(ph_x, tl_card.y + 2.0f, ph_x, tl_card.y + tl_card.h - 2.0f, P.red, 2.0f);
+        c.fill_rounded({ ph_x - 5.0f, tl_card.y + 2.0f, 10.0f, 8.0f }, 2.0f, P.red);
     }
 }
 
@@ -5904,16 +6360,33 @@ void DawUi::handle_dropped_files(const std::vector<std::string> &utf8_paths) {
                 }
             }
         } else if (ext == ".wav" || ext == ".bwf") {
+            if (active_ch_count_ == 0u) add_new_channel(false);
+            std::vector<float> pl, pr;
+            uint32_t wav_sr = 48000u;
+            uint64_t time_ref = 0u;
+            if (!daw::nle::OfflineBounceEngine::read_bwf_stereo(raw, pl, pr, wav_sr, time_ref) || pl.empty()) {
+                say("Помилка читання WAV: " + fname);
+                continue;
+            }
+            const uint32_t target_tr = (sel_ < active_ch_count_) ? sel_ : 0u;
+            uint64_t next_start = 0u;
+            for (const auto &ex : nle_timeline().audio_clips()) {
+                if (ex.track_index == target_tr) {
+                    next_start = std::max(next_start, ex.timeline_start_smp + ex.length_smp + 12000u);
+                }
+            }
             daw::nle::AudioClip clip{};
-            clip.track_index = sel_ < 64u ? sel_ : 0u;
+            clip.track_index = target_tr;
             clip.name = lanvid::fs::path_to_utf8(p.stem());
             clip.source_path = raw;
-            clip.timeline_start_smp = 0u;
-            clip.length_smp = 48000u;
+            clip.timeline_start_smp = next_start;
+            clip.length_smp = static_cast<uint64_t>(pl.size());
+            clip.fade_in_smp = std::min<uint64_t>(2400u, clip.length_smp / 8u);
+            clip.fade_out_smp = clip.fade_in_smp;
+            clip.pcm_l = std::make_shared<const std::vector<float>>(std::move(pl));
+            clip.pcm_r = std::make_shared<const std::vector<float>>(std::move(pr));
             (void)nle_timeline().add_audio_clip(std::move(clip));
-            const std::string parent = lanvid::fs::path_to_utf8(p.parent_path());
-            std::string err;
-            (void)e_.load_clips(parent, err);
+            e_.set_nle_timeline_rt(&nle_timeline());
             st_ = e_.status();
             project_dirty_ = true;
             say("Імпортовано WAV: " + fname);
@@ -5978,8 +6451,82 @@ std::string DawUi::window_title_utf8() const {
 }
 
 daw::nle::NleTimelineEngine &DawUi::nle_timeline() {
-    if (!nle_timeline_) nle_timeline_ = std::make_unique<daw::nle::NleTimelineEngine>(session_.sample_rate);
+    if (!nle_timeline_) {
+        nle_timeline_ = std::make_unique<daw::nle::NleTimelineEngine>(session_.sample_rate);
+    }
+    e_.set_nle_timeline_rt(nle_timeline_.get());
     return *nle_timeline_;
+}
+
+void DawUi::reload_nle_clip_pcm_if_needed() {
+    if (!nle_timeline_) return;
+    bool changed = false;
+    for (auto &cl : nle_timeline_->audio_clips_mut()) {
+        if ((!cl.pcm_l || cl.pcm_l->empty()) && !cl.source_path.empty()) {
+            std::vector<float> pl, pr;
+            uint32_t wsr = 48000u;
+            uint64_t tref = 0u;
+            if (daw::nle::OfflineBounceEngine::read_bwf_stereo(cl.source_path, pl, pr, wsr, tref) && !pl.empty()) {
+                if (cl.length_smp == 0u || cl.length_smp > pl.size()) cl.length_smp = pl.size();
+                cl.pcm_l = std::make_shared<const std::vector<float>>(std::move(pl));
+                cl.pcm_r = std::make_shared<const std::vector<float>>(std::move(pr));
+                changed = true;
+            }
+        }
+    }
+    if (changed) nle_timeline_->publish_rt_snapshot();
+    e_.set_nle_timeline_rt(nle_timeline_.get());
+}
+
+bool DawUi::export_timeline_bounce_wav(const std::string &dst_path) {
+    if (dst_path.empty()) return false;
+    const uint32_t sr = (session_.sample_rate >= 8000u) ? session_.sample_rate : 48000u;
+    const uint64_t tl_end = nle_timeline().timeline_end_smp();
+    const size_t total_frames = static_cast<size_t>(std::clamp<uint64_t>(tl_end > 0u ? tl_end : sr, sr / 2u, static_cast<uint64_t>(sr) * 300ull));
+    std::vector<float> mix_l(total_frames, 0.0f), mix_r(total_frames, 0.0f);
+    std::vector<float> blk_l(1024u, 0.0f), blk_r(1024u, 0.0f);
+
+    bool any_solo = false;
+    for (uint32_t t = 0u; t < active_ch_count_; ++t) {
+        if (e_.track(t).p.solo.load(std::memory_order_relaxed)) { any_solo = true; break; }
+    }
+
+    const float master_gain = std::pow(10.0f, e_.master_db.load(std::memory_order_relaxed) / 20.0f);
+    for (uint32_t t = 0u; t < std::min<uint32_t>(active_ch_count_, daw::nle::kNleMaxTracks); ++t) {
+        const auto &tr = e_.track(t);
+        if (tr.p.mute.load(std::memory_order_relaxed)) continue;
+        if (any_solo && !tr.p.solo.load(std::memory_order_relaxed)) continue;
+        const float f_db = tr.p.fader_db.load(std::memory_order_relaxed);
+        if (f_db <= -59.5f) continue;
+        const float g = std::pow(10.0f, f_db / 20.0f) * master_gain;
+        const float pan = std::clamp(ch_pan_[t], -1.0f, 1.0f);
+        const float gl = g * std::sqrt(0.5f * (1.0f - pan));
+        const float gr = g * std::sqrt(0.5f * (1.0f + pan));
+
+        const uint8_t tgen = tr.test_gen_mode.load(std::memory_order_relaxed);
+        size_t pos = 0u;
+        while (pos < total_frames) {
+            const uint32_t chunk = static_cast<uint32_t>(std::min<size_t>(1024u, total_frames - pos));
+            nle_timeline().render_track_rt(t, pos, blk_l.data(), blk_r.data(), chunk);
+            if (tgen == 1u) {
+                for (uint32_t i = 0u; i < chunk; ++i) {
+                    const float s = 0.12589254f * std::sin(6.283185307179586f * 1000.0f * static_cast<float>(pos + i) / static_cast<float>(sr));
+                    blk_l[i] += s; blk_r[i] += s;
+                }
+            }
+            for (uint32_t i = 0u; i < chunk; ++i) {
+                mix_l[pos + i] = std::clamp(mix_l[pos + i] + blk_l[i] * gl, -1.0f, 1.0f);
+                mix_r[pos + i] = std::clamp(mix_r[pos + i] + blk_r[i] * gr, -1.0f, 1.0f);
+            }
+            pos += chunk;
+        }
+    }
+
+    const auto depth = (nle_bounce_bits_ == 0u) ? daw::nle::BounceBitDepth::Pcm16Tpdf
+                     : ((nle_bounce_bits_ == 2u) ? daw::nle::BounceBitDepth::Float32
+                                                 : daw::nle::BounceBitDepth::Pcm24);
+    return daw::nle::OfflineBounceEngine::write_bwf_stereo(
+        dst_path, mix_l.data(), mix_r.data(), total_frames, sr, depth, 0u, "BroadcastDAW Offline Bounce");
 }
 
 daw::matrix::DawPatchMatrix &DawUi::patch_matrix() {
@@ -6281,6 +6828,7 @@ bool DawUi::restore_last_session(std::string &err) {
     if (!daw::show::ShowPackageManager::load_show(dir_utf8, sctx, false, false, err)) {
         return false;
     }
+    reload_nle_clip_pcm_if_needed();
     grid_layout_       = static_cast<GridLayout>(std::min<uint8_t>(gl.grid_layout, static_cast<uint8_t>(GridLayout::TwoRow)));
     col_split_         = std::clamp(gl.col_split, 0.22f, 0.78f);
     row_split_         = std::clamp(gl.row_split, 0.22f, 0.78f);
@@ -6612,6 +7160,7 @@ bool DawUi::load_project_from(const std::string &show_dir_or_manifest, std::stri
     if (!daw::show::ShowPackageManager::load_show(dir_utf8, sctx, e_.on_air(), is_rec, err)) {
         return false;
     }
+    reload_nle_clip_pcm_if_needed();
 
     grid_layout_       = static_cast<GridLayout>(std::min<uint8_t>(gl.grid_layout, static_cast<uint8_t>(GridLayout::TwoRow)));
     col_split_         = std::clamp(gl.col_split, 0.22f, 0.78f);
@@ -6776,12 +7325,7 @@ void DawUi::action_file_export_bounce() {
         const std::string dst = save_file_picker_("Експорт аудіо / Offline Bounce", def_name.c_str(),
                                                   "WAV Audio (*.wav)", "*.wav", "wav", init_dir.c_str());
         if (!dst.empty()) {
-            const auto depth = (nle_bounce_bits_ == 0u) ? daw::nle::BounceBitDepth::Pcm16Tpdf
-                             : ((nle_bounce_bits_ == 2u) ? daw::nle::BounceBitDepth::Float32
-                                                         : daw::nle::BounceBitDepth::Pcm24);
-            std::vector<float> l(48000u, 0.0f), r(48000u, 0.0f);
-            const bool ok = daw::nle::OfflineBounceEngine::write_bwf_stereo(
-                dst, l.data(), r.data(), l.size(), 48000u, depth, 0u, "BroadcastDAW Offline Bounce");
+            const bool ok = export_timeline_bounce_wav(dst);
             say(ok ? "Експорт аудіо завершено" : "Помилка експорту аудіо");
         }
     }
