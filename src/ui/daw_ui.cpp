@@ -3454,7 +3454,7 @@ void DawUi::build_popover() {
     } else if (popover_ == PopoverKind::AddSendMenu) {
         constexpr size_t kVis = 8u;
         constexpr size_t kTotalSends = kAux + kMixMinus + kStems + kAux; /* 16 + 8 + 8 + 16 = 48 */
-        const size_t max_sc = kTotalSends - kVis;
+        constexpr size_t max_sc = kTotalSends - kVis;
         if (send_menu_scroll_ > max_sc) send_menu_scroll_ = max_sc;
         const float ph = 86.0f + static_cast<float>(kVis) * 26.0f;
         popover_rect_ = { std::clamp(w_ * 0.5f - 150.0f, 12.0f, std::max(12.0f, w_ - 312.0f)),
@@ -3466,7 +3466,7 @@ void DawUi::build_popover() {
             [this] { if (send_menu_scroll_ > 0u) { --send_menu_scroll_; ++view_epoch_; build(); } },
             nullptr, { 0, 0, 0, 0 }, 5.0f, true);
         add("sndmenu.dn", "▼ Вниз", Kind::Button, { px + (pw + 6.0f) * 0.5f, y, (pw - 6.0f) * 0.5f, 24.0f },
-            [this, max_sc] { if (send_menu_scroll_ < max_sc) { ++send_menu_scroll_; ++view_epoch_; build(); } },
+            [this] { if (send_menu_scroll_ < max_sc) { ++send_menu_scroll_; ++view_epoch_; build(); } },
             nullptr, { 0, 0, 0, 0 }, 5.0f, true);
         y += 30.0f;
         for (size_t i = 0u; i < kVis; ++i) {

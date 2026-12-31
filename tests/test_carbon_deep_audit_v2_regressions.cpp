@@ -34,7 +34,7 @@ namespace {
 using namespace daw;
 using namespace daw::ui;
 
-bool rects_overlap(const Rect &a, const Rect &b) noexcept {
+bool rects_overlap(const daw::ui::Rect &a, const daw::ui::Rect &b) noexcept {
     constexpr float kEps = 1.0f;
     return (a.x + kEps < b.x + b.w) && (b.x + kEps < a.x + a.w) &&
            (a.y + kEps < b.y + b.h) && (b.y + kEps < a.y + a.h);
@@ -285,7 +285,7 @@ int main() {
                 ++failures;
             }
             /* Find rack.topology button and click via pointer_down -> label must immediately update from Serial to Par A/B! */
-            Rect topo_rect{};
+            daw::ui::Rect topo_rect{};
             for (const auto &c : rack_ui.controls()) {
                 if (c.id == "rack.topology") { topo_rect = c.rect; break; }
             }

@@ -14,17 +14,17 @@ using namespace daw;
 using namespace daw::ui;
 
 struct TextDraw {
-    Rect r;
+    daw::ui::Rect r;
     std::string s;
 };
 
 class TextAuditCanvas final : public Canvas {
 public:
     std::vector<TextDraw> draws;
-    void fill(const Rect &, Color) override {}
-    void stroke(const Rect &, Color, float) override {}
+    void fill(const daw::ui::Rect &, Color) override {}
+    void stroke(const daw::ui::Rect &, Color, float) override {}
     void line(float, float, float, float, Color, float) override {}
-    void text(const Rect &r, const std::string &s, Font, Color, Align) override {
+    void text(const daw::ui::Rect &r, const std::string &s, Font, Color, Align) override {
         if (!s.empty() && r.w > 1.0f && r.h > 1.0f) draws.push_back({ r, s });
     }
     int count_exact_dups() const {
@@ -32,8 +32,8 @@ public:
         for (size_t i = 0; i < draws.size(); ++i) {
             for (size_t j = i + 1; j < draws.size(); ++j) {
                 if (draws[i].s != draws[j].s) continue;
-                const Rect &a = draws[i].r;
-                const Rect &b = draws[j].r;
+                const daw::ui::Rect &a = draws[i].r;
+                const daw::ui::Rect &b = draws[j].r;
                 const float ox = std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x);
                 const float oy = std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y);
                 if (ox > 4.0f && oy > 4.0f) ++dups;
