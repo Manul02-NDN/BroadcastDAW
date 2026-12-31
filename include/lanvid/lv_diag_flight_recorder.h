@@ -1291,7 +1291,7 @@ LV_DIAG_INLINE int lv_diag_map_ring(LvDiagGlobalState* st) {
     }
 #else
     (void)snprintf(st->active_ring_path, sizeof(st->active_ring_path),
-                   "%s/%s_%llu.lvring", st->storage_dir, safe_app, (unsigned long long)pid);
+                   "%.400s/%.63s_%llu.lvring", st->storage_dir, safe_app, (unsigned long long)pid);
     st->fd = open(st->active_ring_path, O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (st->fd < 0) {
         return 0;

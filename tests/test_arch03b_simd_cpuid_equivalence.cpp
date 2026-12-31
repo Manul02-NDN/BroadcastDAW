@@ -44,7 +44,7 @@ int main() {
     constexpr uint32_t kN = 128u;
     std::vector<float> sig(kN, 0.0f);
     for (uint32_t i = 0u; i < kN; ++i) {
-        sig[i] = 0.75f * std::sinf(static_cast<float>(i) * 0.37f) + 0.2f * std::cosf(static_cast<float>(i) * 1.13f);
+        sig[i] = 0.75f * std::sin(static_cast<float>(i) * 0.37f) + 0.2f * std::cos(static_cast<float>(i) * 1.13f);
     }
 
     daw::dsp::TruePeakDetector4x tp_avx, tp_sse;
@@ -79,7 +79,7 @@ int main() {
     std::vector<const float *> ip(32u, nullptr);
     for (uint32_t c = 0u; c < 32u; ++c) {
         for (uint32_t i = 0u; i < kIemN; ++i) {
-            in_bufs[c][i] = std::sinf(static_cast<float>(i + c * 5u) * 0.19f) * 0.25f;
+            in_bufs[c][i] = std::sin(static_cast<float>(i + c * 5u) * 0.19f) * 0.25f;
         }
         ip[c] = in_bufs[c].data();
     }
