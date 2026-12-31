@@ -1374,7 +1374,16 @@ std::vector<DeviceInfo> AudioDevice::list_input_endpoints() {
         en->Release();
     }
 
-    /* 1. Single compact Loopback (PC System Audio) near top */
+    /* 1. CrossLink (256×256) direct SHM & Loopback (PC System Audio) right at top (zero scrolling needed) */
+    {
+        DeviceInfo cl{};
+        cl.name          = "CrossLink (256×256)";
+        cl.driver_type   = "CrossLink";
+        cl.endpoint_kind = EndpointKind::CrossLink;
+        cl.inputs        = 256u;
+        cl.sample_rate   = 48000.0;
+        out.push_back(std::move(cl));
+    }
     {
         DeviceInfo lb{};
         lb.name          = "Loopback (Звук ПК)";
@@ -1392,16 +1401,6 @@ std::vector<DeviceInfo> AudioDevice::list_input_endpoints() {
         ad.endpoint_kind = EndpointKind::Asio;
         ad.endpoint_id   = ad.name;
         out.push_back(std::move(ad));
-    }
-    /* 4. CrossLink Direct SHM */
-    {
-        DeviceInfo cl{};
-        cl.name          = "CrossLink Direct SHM";
-        cl.driver_type   = "CrossLink";
-        cl.endpoint_kind = EndpointKind::CrossLink;
-        cl.inputs        = 256u;
-        cl.sample_rate   = 48000.0;
-        out.push_back(std::move(cl));
     }
     /* 5. Virtual WASAPI Capture lines (VBMatrix, NDI, etc.) */
     for (auto &d : active_virt) out.push_back(std::move(d));
@@ -1507,23 +1506,23 @@ std::vector<DeviceInfo> AudioDevice::list_output_endpoints() {
         en->Release();
     }
 
-    /* 1. Physical WASAPI Render cards (Realtek Speakers, Audient, RME, HDMI) BEFORE virtual lines! */
-    for (auto &d : active_hw) out.push_back(std::move(d));
-    /* 2. ASIO drivers */
-    for (auto &ad : list_asio_drivers()) {
-        ad.endpoint_kind = EndpointKind::Asio;
-        ad.endpoint_id   = ad.name;
-        out.push_back(std::move(ad));
-    }
-    /* 3. CrossLink Direct SHM */
+    /* 1. CrossLink (256×256) direct SHM right at top (zero scrolling needed) */
     {
         DeviceInfo cl{};
-        cl.name          = "CrossLink Direct SHM";
+        cl.name          = "CrossLink (256×256)";
         cl.driver_type   = "CrossLink";
         cl.endpoint_kind = EndpointKind::CrossLink;
         cl.outputs       = 256u;
         cl.sample_rate   = 48000.0;
         out.push_back(std::move(cl));
+    }
+    /* 2. Physical WASAPI Render cards (Realtek Speakers, Audient, RME, HDMI) BEFORE virtual lines! */
+    for (auto &d : active_hw) out.push_back(std::move(d));
+    /* 3. ASIO drivers */
+    for (auto &ad : list_asio_drivers()) {
+        ad.endpoint_kind = EndpointKind::Asio;
+        ad.endpoint_id   = ad.name;
+        out.push_back(std::move(ad));
     }
     /* 4. Virtual WASAPI Render lines (VBMatrix, etc.) */
     for (auto &d : active_virt) out.push_back(std::move(d));
@@ -1545,7 +1544,7 @@ std::vector<DeviceInfo> AudioDevice::list_all_os_devices() {
     std::vector<DeviceInfo> out;
     {
         DeviceInfo cl{};
-        cl.name        = "CrossLink Direct (256x256 SHM)";
+        cl.name        = "CrossLink (256×256)";
         cl.driver_type = "CrossLink";
         cl.inputs      = 256u;
         cl.outputs     = 256u;

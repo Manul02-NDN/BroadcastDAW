@@ -121,6 +121,12 @@ target_compile_options(test_carbon_deep_audit_v2_regressions PRIVATE ${DAW_WARN}
 add_test(NAME test_carbon_deep_audit_v2_regressions COMMAND test_carbon_deep_audit_v2_regressions)
 set_tests_properties(test_carbon_deep_audit_v2_regressions PROPERTIES RUN_SERIAL TRUE TIMEOUT 90)
 
+add_executable(test_daw_simple_crosslink_64ch_auto_tracks test_daw_simple_crosslink_64ch_auto_tracks.cpp)
+target_link_libraries(test_daw_simple_crosslink_64ch_auto_tracks PRIVATE daw_engine)
+target_compile_options(test_daw_simple_crosslink_64ch_auto_tracks PRIVATE ${DAW_WARN})
+add_test(NAME test_daw_simple_crosslink_64ch_auto_tracks COMMAND test_daw_simple_crosslink_64ch_auto_tracks)
+set_tests_properties(test_daw_simple_crosslink_64ch_auto_tracks PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+
 # license policy: sources (GPL/LGPL/AGPL markers, SDK files, third-party fetches) and binaries (linked libraries)
 if(WIN32)
     add_test(NAME check_license_compliance

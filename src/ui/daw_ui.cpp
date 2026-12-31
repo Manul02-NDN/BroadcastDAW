@@ -268,10 +268,16 @@ void DawUi::enable_audio_pref_persistence() {
     persist_audio_pref_ = true;
     SessionConfig saved = session_;
     if (Engine::load_audio_device_pref(saved)) {
-        session_.clock       = saved.clock;
-        session_.device      = saved.device;
-        session_.sample_rate = saved.sample_rate;
-        session_.block       = saved.block;
+        session_.clock        = saved.clock;
+        session_.device       = saved.device;
+        session_.use_split_io = saved.use_split_io;
+        session_.input_ep     = saved.input_ep;
+        session_.output_ep    = saved.output_ep;
+        session_.sample_rate  = saved.sample_rate;
+        session_.block        = saved.block;
+        session_.crosslink    = (session_.clock == ClockMode::PureEngine ||
+                                 session_.input_ep.kind == io::EndpointKind::CrossLink ||
+                                 session_.output_ep.kind == io::EndpointKind::CrossLink);
         for (size_t i = 0; i < devices_.size(); ++i) {
             const std::string key = (devices_[i].driver_type == "ASIO") ? ("ASIO:" + devices_[i].name) : devices_[i].name;
             if (!session_.device.empty() && key == session_.device) {
@@ -289,6 +295,7 @@ void DawUi::refresh_audio_endpoints() {
     output_devices_ = io::AudioDevice::list_output_endpoints();
     if (aud_in_scroll_ >= input_devices_.size()) aud_in_scroll_ = 0u;
     if (aud_out_scroll_ >= output_devices_.size()) aud_out_scroll_ = 0u;
+    cached_cl_air_ch_ = detect_crosslink_air_channels(nullptr);
 }
 
 void DawUi::apply_split_audio_endpoints() {
@@ -308,11 +315,23 @@ void DawUi::apply_split_audio_endpoints() {
             ? ("ASIO:" + session_.output_ep.id)
             : session_.output_ep.id;
     }
+    if (out_cl) {
+        e_.set_bus_dest(kBusPgm, Dest{ static_cast<uint8_t>(DestKind::CrossLink), master_cl_pair_ch_ });
+        e_.flush_routing();
+    } else if (e_.plan_copy().bus[kBusPgm].dest.kind == static_cast<uint8_t>(DestKind::CrossLink)) {
+        e_.set_bus_dest(kBusPgm, Dest{ static_cast<uint8_t>(DestKind::Hw), 0u });
+        e_.flush_routing();
+    }
     if (persist_audio_pref_) {
         (void)Engine::save_audio_device_pref(session_);
     }
     if (e_.config().clock != ClockMode::Manual) {
-        restart();
+        if (e_.running()) {
+            restart();
+        } else {
+            std::string er;
+            if (!e_.start(session_, er)) say(er);
+        }
     }
     /* Auto-patch CH-01 to active HW input with MON ON if CH-01 had no HW input yet */
     if (!in_dis && !in_cl) {
@@ -324,8 +343,223 @@ void DawUi::apply_split_audio_endpoints() {
             e_.track(0u).input_monitor.store(true, std::memory_order_relaxed);
         }
     }
+    cached_cl_air_ch_ = detect_crosslink_air_channels(nullptr);
     st_ = e_.status();
     plan_ = e_.plan_copy();
+}
+
+void DawUi::set_master_crosslink_pair_ch(uint16_t even_ch) {
+    master_cl_pair_ch_ = static_cast<uint16_t>(std::min<uint32_t>(even_ch & ~1u, kMaxIo - 2u));
+    e_.set_bus_dest(kBusPgm, Dest{ static_cast<uint8_t>(DestKind::CrossLink), master_cl_pair_ch_ });
+    e_.flush_routing();
+    plan_ = e_.plan_copy();
+    project_dirty_ = true;
+    ++view_epoch_;
+    build();
+}
+
+uint32_t DawUi::detect_crosslink_air_channels(std::array<std::string, kMaxTracks> *out_names) const {
+    if (out_names != nullptr) {
+        for (uint32_t i = 0u; i < kMaxTracks; ++i) {
+            if (st_.tandem.ch_names[i][0] != '\0') (*out_names)[i] = st_.tandem.ch_names[i];
+            else (*out_names)[i] = "Кан " + std::to_string(i + 1u);
+        }
+    }
+
+    const int64_t now = mono_ns();
+    uint32_t detected = 0u;
+    const std::string slot = session_.cl_slot.empty() ? std::string(CL_SHM_DAW_DIRECT) : session_.cl_slot;
+
+    crosslink::ShmMapping shm;
+    if (shm.open_slot(slot.c_str(), false)) {
+        const ClShmHeader *h = shm.header();
+        if (h != nullptr && crosslink::engine_alive(*h, now)) {
+            const uint32_t es  = h->engine_state.load(std::memory_order_acquire);
+            const uint32_t act = h->active_channels.load(std::memory_order_acquire);
+            uint32_t mask_max  = 0u;
+            for (uint32_t w = 0u; w < 4u; ++w) {
+                const uint64_t m = h->channel_mask[w].load(std::memory_order_relaxed);
+                if (m != 0ULL) {
+                    for (uint32_t b = 0u; b < 64u; ++b) {
+                        if (((m >> b) & 1ULL) != 0ULL) mask_max = w * 64u + b + 1u;
+                    }
+                }
+            }
+            if (es >= CL_LINK_CALIBRATING && es <= CL_LINK_GAP && act >= 1u && act <= kMaxTracks) {
+                detected = act;
+            } else if (mask_max >= 1u && mask_max <= kMaxTracks) {
+                detected = mask_max;
+            } else if (act >= 1u && act < kMaxTracks) {
+                detected = act;
+            }
+        }
+    }
+
+    crosslink::TapMapping tap;
+    if (tap.open_slot(CL_SHM_BROADCAST_TAP, false)) {
+        const ClBroadcastTapBlock *tb = tap.block();
+        if (tb != nullptr && crosslink::tap_host_alive(*tb, now)) {
+            if (detected == 0u) {
+                uint32_t tap_mask_max = 0u;
+                for (uint32_t w = 0u; w < 4u; ++w) {
+                    const uint64_t m = tb->active_ch_mask[w].load(std::memory_order_relaxed);
+                    if (m != 0ULL) {
+                        for (uint32_t b = 0u; b < 64u; ++b) {
+                            if (((m >> b) & 1ULL) != 0ULL) tap_mask_max = w * 64u + b + 1u;
+                        }
+                    }
+                }
+                const uint32_t tap_act = tb->active_channels.load(std::memory_order_acquire);
+                if (tap_mask_max >= 1u && tap_mask_max <= kMaxTracks) detected = tap_mask_max;
+                else if (tap_act >= 1u && tap_act <= kMaxTracks) detected = tap_act;
+            }
+            if (out_names != nullptr) {
+                for (uint32_t i = 0u; i < kMaxTracks; ++i) {
+                    char buf[17]{};
+                    std::memcpy(buf, tb->ch_names[i], 16u);
+                    buf[16] = '\0';
+                    if (buf[0] != '\0' && std::strncmp(buf, "CL In ", 6u) != 0) {
+                        (*out_names)[i] = buf;
+                    }
+                }
+            }
+        }
+    }
+    return detected;
+}
+
+uint32_t DawUi::import_tracks_from_crosslink_air() {
+    popover_ = PopoverKind::None;
+    ++cl_auto_tracks_clicks_;
+    if (e_.on_air()) {
+        ++view_epoch_;
+        say("Додавання доріжок заблоковано в ON AIR");
+        build();
+        return 0u;
+    }
+    if (ui_locked_) {
+        ++view_epoch_;
+        say("Макет заблоковано");
+        build();
+        return 0u;
+    }
+
+    const bool manual_clock = (e_.config().clock == ClockMode::Manual);
+    const bool already_pure_cl = e_.running() && (session_.clock == ClockMode::PureEngine) && session_.crosslink;
+    if (!manual_clock &&
+        (session_.clock != ClockMode::PureEngine || !session_.crosslink ||
+         session_.output_ep.kind != io::EndpointKind::CrossLink ||
+         session_.input_ep.kind != io::EndpointKind::CrossLink)) {
+        session_.use_split_io = true;
+        session_.input_ep     = { io::EndpointKind::CrossLink, "" };
+        session_.output_ep    = { io::EndpointKind::CrossLink, "" };
+        session_.clock        = ClockMode::PureEngine;
+        session_.crosslink    = true;
+        session_.device.clear();
+        if (persist_audio_pref_) {
+            (void)Engine::save_audio_device_pref(session_);
+        }
+        if (!already_pure_cl) {
+            if (e_.running()) {
+                restart();
+            } else {
+                std::string er;
+                (void)e_.start(session_, er);
+            }
+        }
+    } else if (!manual_clock && !e_.running()) {
+        session_.crosslink = true;
+        std::string er;
+        (void)e_.start(session_, er);
+    }
+
+    std::array<std::string, kMaxTracks> names{};
+    const uint32_t detected = detect_crosslink_air_channels(&names);
+    cached_cl_air_ch_ = detected;
+    const uint32_t n = (detected >= 1u && detected <= kMaxTracks) ? detected : 8u;
+    const float init_db = (n <= 8u) ? -6.0f : ((n <= 16u) ? -8.0f : ((n <= 32u) ? -10.0f : -12.0f));
+
+    show_types_[static_cast<size_t>(StripType::Channel)] = true;
+
+    /* Deactivate any extra channel strips >= n while preserving existing bus strips */
+    for (auto &it : strips_) {
+        if (it.type == StripType::Channel && it.index >= n) {
+            it.visible = false;
+            e_.deactivate_track(it.index);
+            meters_[it.index] = 0.0f;
+            peaks_[it.index]  = 0.0f;
+        }
+    }
+
+    for (uint32_t t = 0u; t < n; ++t) {
+        bool found = false;
+        for (auto &it : strips_) {
+            if (it.type == StripType::Channel && it.index == t) {
+                it.visible = true;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            strips_.push_back({ StripType::Channel, t, 0u, true });
+        }
+        e_.activate_track(t);
+        track_fx_[t].clear();
+        track_sends_[t].clear();
+        ch_mod_eq_[t]    = false;
+        ch_mod_dyn_[t]   = false;
+        ch_mod_trim_[t]  = false;
+        ch_names_[t]     = names[t];
+        ch_stereo_[t]    = false;
+        float pan = 0.0f;
+        if (names[t].size() >= 2u && names[t].compare(names[t].size() - 2u, 2u, " L") == 0) pan = -0.55f;
+        else if (names[t].size() >= 2u && names[t].compare(names[t].size() - 2u, 2u, " R") == 0) pan = 0.55f;
+        ch_pan_[t]       = pan;
+        ch_vca_group_[t] = -1;
+        ch_mg_group_[t]  = -1;
+        ch_user_mute_[t] = false;
+        ch_base_fader_[t]= init_db;
+        auto &tr = e_.track(t);
+        tr.p.fader_db.store(init_db, std::memory_order_relaxed);
+        tr.p.pan.store(pan, std::memory_order_relaxed);
+        tr.p.mute.store(false, std::memory_order_relaxed);
+        tr.p.solo.store(false, std::memory_order_relaxed);
+        tr.input_monitor.store(true, std::memory_order_relaxed);
+        tr.test_gen_mode.store(0u, std::memory_order_relaxed);
+    }
+
+    const uint16_t m_ch = master_cl_pair_ch_;
+    e_.edit([n, m_ch](RoutingPlan &p) {
+        for (uint32_t t = 0u; t < kMaxTracks; ++t) {
+            if (t < n) {
+                p.ch[t]           = ChanRoute{};
+                p.ch[t].in_kind   = static_cast<uint8_t>(InKind::CrossLink);
+                p.ch[t].in_ch     = static_cast<uint16_t>(t);
+                p.ch[t].in_matrix = static_cast<uint8_t>(InputMatrix::Mono);
+                p.ch[t].pgm       = true;
+                p.ch[t].clean     = false;
+                p.ch[t].stem      = 0u;
+                p.ch[t].direct    = Dest{ static_cast<uint8_t>(DestKind::None), 0u };
+            } else {
+                p.ch[t]           = ChanRoute{};
+                p.ch[t].in_kind   = static_cast<uint8_t>(InKind::None);
+                p.ch[t].pgm       = false;
+            }
+        }
+        p.bus[kBusPgm].dest = Dest{ static_cast<uint8_t>(DestKind::CrossLink), m_ch };
+    });
+    e_.flush_routing();
+
+    active_ch_count_ = n;
+    if (sel_ >= n) sel_ = 0u;
+    project_dirty_ = true;
+    st_ = e_.status();
+    plan_ = e_.plan_copy();
+    ++view_epoch_;
+    say("Додано " + std::to_string(n) + " доріжок з ефіру CrossLink -> Main Bus 1 (CL " +
+        std::to_string(m_ch + 1u) + "–" + std::to_string(m_ch + 2u) + ")");
+    build();
+    return n;
 }
 
 bool DawUi::start_live_audio_on_launch() {
@@ -350,7 +584,13 @@ bool DawUi::start_live_audio_on_launch() {
             }
         }
     } else {
-        session_.crosslink = (session_.clock == ClockMode::PureEngine);
+        session_.crosslink = (session_.clock == ClockMode::PureEngine ||
+                              session_.input_ep.kind == io::EndpointKind::CrossLink ||
+                              session_.output_ep.kind == io::EndpointKind::CrossLink);
+        if (session_.output_ep.kind == io::EndpointKind::CrossLink) {
+            e_.set_bus_dest(kBusPgm, Dest{ static_cast<uint8_t>(DestKind::CrossLink), master_cl_pair_ch_ });
+            e_.flush_routing();
+        }
     }
     std::string er;
     if (e_.start(session_, er)) {
@@ -899,6 +1139,24 @@ void DawUi::tick() {
         }
         w->update_telemetry(1.0f / 60.0f, &e_.cfx_host().cross_track_bus());
     }
+    /* Periodic 0.5s CrossLink SHM live channel-count & CSPL2 track-name probe (0 RT overhead, 0 syscalls in build()) */
+    if ((cl_probe_tick_div_++ % 30u) == 0u) {
+        std::array<std::string, kMaxTracks> live_names{};
+        const bool want_names = (session_.clock == ClockMode::PureEngine && session_.crosslink);
+        const uint32_t det = detect_crosslink_air_channels(want_names ? &live_names : nullptr);
+        cached_cl_air_ch_ = det;
+        if (want_names && det > 0u) {
+            for (uint32_t t = 0u; t < std::min<uint32_t>(active_ch_count_, det); ++t) {
+                if (plan_.ch[t].in_kind == static_cast<uint8_t>(InKind::CrossLink)) {
+                    const std::string gen_nm = "Кан " + std::to_string(t + 1u);
+                    if ((ch_names_[t].empty() || ch_names_[t] == gen_nm) &&
+                        !live_names[t].empty() && live_names[t] != gen_nm) {
+                        ch_names_[t] = live_names[t];
+                    }
+                }
+            }
+        }
+    }
     /* Debounced 3-second background auto-save of last_session (UI thread only, 0 RT overhead) */
     if (session_persistence_enabled_) {
         if (view_epoch_ != last_autosave_epoch_) {
@@ -1102,10 +1360,11 @@ void DawUi::build_topbar() {
     const Palette &P = palette(dark_theme_);
     const bool compact = (w_ <= 1280.0f);
     const bool ultra_compact = (w_ < 880.0f);
+    const bool roomy = (w_ >= 1380.0f);
 
     /* Visible File / Project menu button next to CrossLink [DAW] badge */
-    const float file_x = ultra_compact ? 44.0f : 152.0f;
-    const float file_w = ultra_compact ? 58.0f : 64.0f;
+    const float file_x = ultra_compact ? 44.0f : 150.0f;
+    const float file_w = ultra_compact ? 56.0f : 60.0f;
     add("menu.file", "Файл ▾", Kind::Button, { file_x, 9.0f, file_w, 28.0f },
         [this] {
             popover_ = (popover_ == PopoverKind::FileMenu || popover_ == PopoverKind::RecentProjects || popover_ == PopoverKind::ConfirmNew)
@@ -1119,16 +1378,16 @@ void DawUi::build_topbar() {
     /* Center segmented capsule: Пульт | Монтаж | Канал і FX | Автомікс | Мастер | Запис | IEM | Матриця */
     struct NavItem { const char *id; const char *lbl; View v; float w; };
     const NavItem navs[8] = {
-        { "nav.mixer",   "Пульт",      View::Mixer,     ultra_compact ? 38.0f : (compact ? 44.0f : 54.0f) },
-        { "nav.arrange", "Монтаж",     View::Arrange,   ultra_compact ? 44.0f : (compact ? 48.0f : 58.0f) },
-        { "nav.dsp",     "Канал і FX", View::Dsp,       ultra_compact ? 54.0f : (compact ? 60.0f : 72.0f) },
-        { "nav.automix", "Автомікс",   View::Automix,   ultra_compact ? 48.0f : (compact ? 52.0f : 64.0f) },
-        { "nav.master",  "Мастер",     View::Mastering, ultra_compact ? 44.0f : (compact ? 48.0f : 56.0f) },
-        { "nav.system",  "Запис",      View::System,    ultra_compact ? 40.0f : (compact ? 44.0f : 52.0f) },
-        { "nav.iem",     "IEM",        View::MobileIem, ultra_compact ? 30.0f : (compact ? 34.0f : 40.0f) },
-        { "nav.matrix",  "Матриця",    View::Matrix,    ultra_compact ? 46.0f : (compact ? 52.0f : 62.0f) },
+        { "nav.mixer",   "Пульт",      View::Mixer,     ultra_compact ? 38.0f : (compact ? 44.0f : 48.0f) },
+        { "nav.arrange", "Монтаж",     View::Arrange,   ultra_compact ? 44.0f : (compact ? 48.0f : 54.0f) },
+        { "nav.dsp",     "Канал і FX", View::Dsp,       ultra_compact ? 54.0f : (compact ? 60.0f : 66.0f) },
+        { "nav.automix", "Автомікс",   View::Automix,   ultra_compact ? 48.0f : (compact ? 52.0f : 58.0f) },
+        { "nav.master",  "Мастер",     View::Mastering, ultra_compact ? 44.0f : (compact ? 48.0f : 52.0f) },
+        { "nav.system",  "Запис",      View::System,    ultra_compact ? 40.0f : (compact ? 44.0f : 48.0f) },
+        { "nav.iem",     "IEM",        View::MobileIem, ultra_compact ? 30.0f : (compact ? 34.0f : 36.0f) },
+        { "nav.matrix",  "Матриця",    View::Matrix,    ultra_compact ? 46.0f : (compact ? 52.0f : 56.0f) },
     };
-    float nx = ultra_compact ? 108.0f : 222.0f;
+    float nx = ultra_compact ? 106.0f : 216.0f;
     for (const auto &ni : navs) {
         const View tv = ni.v;
         add(ni.id, ni.lbl, Kind::Segment, { nx + 3.0f, 10.0f, ni.w, 26.0f },
@@ -1136,41 +1395,40 @@ void DawUi::build_topbar() {
             [this, tv] { return view_ == tv; }, { 0, 0, 0, 0 }, 7.0f);
         nx += ni.w + 2.0f;
     }
-    const float nav_end = nx + 8.0f;
+    const float nav_end = nx + 6.0f;
     topbar_nav_end_x_ = nav_end;
 
-    /* Right controls matching web prototype: ● Онлайн 48 кГц | + Вікно | Блок. макет | Ефір | - 100% + | ☾ | ••• */
-    float rx = w_ - 12.0f;
+    float rx = w_ - 10.0f;
 
-    rx -= 28.0f;
-    add("menu.overflow", "", Kind::Button, { rx, 9.0f, 28.0f, 28.0f },
+    rx -= 26.0f;
+    add("menu.overflow", "", Kind::Button, { rx, 9.0f, 26.0f, 28.0f },
         [this] { popover_ = (popover_ == PopoverKind::Overflow ? PopoverKind::None : PopoverKind::Overflow); ++view_epoch_; build(); },
         [this] { return popover_ == PopoverKind::Overflow; }, { 0, 0, 0, 0 }, 7.0f);
     controls_.back().icon = Icon::Dots;
-    rx -= 5.0f;
+    rx -= 4.0f;
 
-    rx -= 28.0f;
-    add("theme.toggle", "", Kind::Button, { rx, 9.0f, 28.0f, 28.0f },
+    rx -= 26.0f;
+    add("theme.toggle", "", Kind::Button, { rx, 9.0f, 26.0f, 28.0f },
         [this] { dark_theme_ = !dark_theme_; ++view_epoch_; build(); },
         [this] { return !dark_theme_; }, { 0, 0, 0, 0 }, 7.0f);
     controls_.back().icon = dark_theme_ ? Icon::Moon : Icon::Sun;
-    rx -= 5.0f;
+    rx -= 4.0f;
 
-    /* Scale capsule: - 100% + */
-    const float sc_w = 82.0f;
-    if (rx - sc_w - (st_.on_air ? 120.0f : 62.0f) > nav_end + 4.0f) {
+    /* Scale capsule: - 100% + (always available whenever topbar width permits so user can always zoom back out!) */
+    const float sc_w = 76.0f;
+    if (rx - sc_w - (st_.on_air ? 114.0f : 56.0f) > nav_end + 4.0f) {
         rx -= sc_w;
-        add("scale.minus", "−", Kind::Button, { rx, 9.0f, 20.0f, 28.0f },
+        add("scale.minus", "−", Kind::Button, { rx, 9.0f, 18.0f, 28.0f },
             [this] { set_scale(ui_scale_ - 0.05f); }, nullptr, { 0, 0, 0, 0 }, 6.0f);
-        add("scale.reset", f1("%.0f%%", ui_scale_ * 100.0), Kind::Button, { rx + 20.0f, 9.0f, 42.0f, 28.0f },
+        add("scale.reset", f1("%.0f%%", ui_scale_ * 100.0), Kind::Button, { rx + 18.0f, 9.0f, 40.0f, 28.0f },
             [this] { set_scale(1.0f); }, nullptr, { 0, 0, 0, 0 }, 4.0f);
-        add("scale.plus", "+", Kind::Button, { rx + 62.0f, 9.0f, 20.0f, 28.0f },
+        add("scale.plus", "+", Kind::Button, { rx + 58.0f, 9.0f, 18.0f, 28.0f },
             [this] { set_scale(ui_scale_ + 0.05f); }, nullptr, { 0, 0, 0, 0 }, 6.0f);
-        rx -= 6.0f;
+        rx -= 4.0f;
     }
 
     /* Ефір / ON AIR */
-    const float oa_w = st_.on_air ? 114.0f : 56.0f;
+    const float oa_w = st_.on_air ? 108.0f : 52.0f;
     if (rx - oa_w > nav_end + 2.0f) {
         rx -= oa_w;
         add("onair", st_.on_air ? ("● ЕФІР " + hms(st_.on_air_sec)) : "Ефір", st_.on_air ? Kind::Danger : Kind::Button,
@@ -1182,58 +1440,59 @@ void DawUi::build_topbar() {
                 build();
             },
             [this] { return st_.on_air; }, P.red, 7.0f);
-        rx -= 5.0f;
+        rx -= 4.0f;
     }
 
-    /* Блок. макет (UI Lock) */
-    const float lk_w = compact ? 78.0f : 96.0f;
-    if (rx - lk_w > nav_end + 4.0f) {
-        rx -= lk_w;
-        add("ui.lock", ui_locked_ ? "Блоковано" : "Блок. макет", Kind::Toggle, { rx, 9.0f, lk_w, 28.0f },
-            [this] {
-                ui_locked_ = !ui_locked_;
-                popover_ = PopoverKind::None;
-                ++view_epoch_;
-                say(ui_locked_ ? "Макет заблоковано (перетягування вимкнено)" : "Макет розблоковано");
-                build();
-            },
-            [this] { return ui_locked_; }, P.amber, 7.0f);
-        controls_.back().icon = ui_locked_ ? Icon::Lock : Icon::Unlock;
-        rx -= 5.0f;
-    }
+    auto add_util_pills = [&]() {
+        const float lk_w = compact ? 72.0f : 82.0f;
+        if (rx - lk_w > nav_end + 4.0f) {
+            rx -= lk_w;
+            add("ui.lock", ui_locked_ ? "Блоковано" : "Блок. макет", Kind::Toggle, { rx, 9.0f, lk_w, 28.0f },
+                [this] {
+                    ui_locked_ = !ui_locked_;
+                    popover_ = PopoverKind::None;
+                    ++view_epoch_;
+                    say(ui_locked_ ? "Макет заблоковано (перетягування вимкнено)" : "Макет розблоковано");
+                    build();
+                },
+                [this] { return ui_locked_; }, P.amber, 7.0f);
+            controls_.back().icon = ui_locked_ ? Icon::Lock : Icon::Unlock;
+            rx -= 4.0f;
+        }
 
-    /* + Вікно (Multi-Monitor Native Detach) */
-    const float det_w = compact ? 64.0f : 78.0f;
-    if (rx - det_w > nav_end + 4.0f) {
-        rx -= det_w;
-        add("win.detach", "Вікно", Kind::Button, { rx, 9.0f, det_w, 28.0f },
-            [this] {
-                ++detach_clicks_;
-                ++view_epoch_;
-                if (detach_handler_) detach_handler_(view_);
-                say("Відкрито окреме вікно для іншого монітора");
-                build();
-            },
-            nullptr, P.blue, 7.0f);
-        controls_.back().icon = Icon::Detach;
-        rx -= 5.0f;
-    }
+        const float det_w = compact ? 58.0f : 64.0f;
+        if (rx - det_w > nav_end + 4.0f) {
+            rx -= det_w;
+            add("win.detach", "Вікно", Kind::Button, { rx, 9.0f, det_w, 28.0f },
+                [this] {
+                    ++detach_clicks_;
+                    ++view_epoch_;
+                    if (detach_handler_) detach_handler_(view_);
+                    say("Відкрито окреме вікно для іншого монітора");
+                    build();
+                },
+                nullptr, P.blue, 7.0f);
+            controls_.back().icon = Icon::Detach;
+            rx -= 4.0f;
+        }
 
-    /* VSC compact toggle */
-    const float vsc_w = 54.0f;
-    if (rx - vsc_w > nav_end + 4.0f) {
-        rx -= vsc_w;
-        add("vsc.toggle", st_.vsc_channels > 0u ? "● VSC" : "VSC", Kind::Chip, { rx, 9.0f, vsc_w, 28.0f },
-            [this] {
-                const bool want = (e_.vsc_count() == 0u);
-                if (!e_.set_vsc_all(want)) say("VSC заблоковано в ON AIR");
-                else { st_ = e_.status(); plan_ = e_.plan_copy(); build(); }
-            },
-            [this] { return st_.vsc_channels > 0u; }, st_.vsc_channels > 0u ? P.blue : P.border, 7.0f);
-        rx -= 5.0f;
-    }
+        const float vsc_w = 48.0f;
+        if (rx - vsc_w > nav_end + 4.0f) {
+            rx -= vsc_w;
+            add("vsc.toggle", st_.vsc_channels > 0u ? "● VSC" : "VSC", Kind::Chip, { rx, 9.0f, vsc_w, 28.0f },
+                [this] {
+                    const bool want = (e_.vsc_count() == 0u);
+                    if (!e_.set_vsc_all(want)) say("VSC заблоковано в ON AIR");
+                    else { st_ = e_.status(); plan_ = e_.plan_copy(); build(); }
+                },
+                [this] { return st_.vsc_channels > 0u; }, st_.vsc_channels > 0u ? P.blue : P.border, 7.0f);
+            rx -= 4.0f;
+        }
+    };
 
-    /* Clickable Live Audio Interface Selector Pill in Topbar (Split Input / Output + ASIO / WASAPI / Loopback / CrossLink) */
+    if (roomy) add_util_pills();
+
+    /* Clickable Live Audio Interface Selector Pill + Master CrossLink Pair + 1-Click Auto CrossLink Tracks */
     auto utf8_trunc = [](const std::string &s, size_t max_cp) -> std::string {
         size_t cp = 0u, i = 0u;
         while (i < s.size() && cp < max_cp) {
@@ -1248,32 +1507,33 @@ void DawUi::build_topbar() {
         case io::EndpointKind::Disabled: return "Вимк.";
         case io::EndpointKind::CrossLink: return "CrossLink";
         case io::EndpointKind::WasapiLoopback:
-            return ep.id.empty() ? "Loopback" : ("Loopback: " + utf8_trunc(ep.id, 10u));
+            return ep.id.empty() ? "Loopback" : ("Loopback: " + utf8_trunc(ep.id, 8u));
         case io::EndpointKind::Asio:
-            return "ASIO " + utf8_trunc(ep.id.empty() ? "Driver" : ep.id, 10u);
+            return "ASIO " + utf8_trunc(ep.id.empty() ? "Driver" : ep.id, 8u);
         case io::EndpointKind::WasapiCapture:
         case io::EndpointKind::WasapiRender: {
             std::string n = ep.id;
             if (n.empty()) n = is_in ? e_.device_input_describe() : e_.device_output_describe();
             if (n.rfind("Loopback: ", 0) == 0) n = "Loopback";
             if (n.empty() || n == "немає пристрою") n = "WASAPI";
-            return utf8_trunc(n, 10u);
+            return utf8_trunc(n, 8u);
         }
         }
         return "WASAPI";
     };
-    const float aud_w = compact ? 156.0f : 244.0f;
+
+    const float aud_w = compact ? 148.0f : 172.0f;
     if (rx - aud_w > nav_end + 4.0f) {
         rx -= aud_w;
         std::string albl;
         if (!st_.running) {
             albl = "○ Аудіо вимкнено ▾";
         } else if (session_.clock == ClockMode::PureEngine) {
-            albl = "● CrossLink SHM " + std::to_string(session_.sample_rate / 1000u) + "k ▾";
+            albl = "● CrossLink (256×256) ▾";
         } else if (e_.audio_device_is_asio() && !e_.audio_device_is_split_duplex()) {
             const std::string dn = session_.use_split_io ? session_.output_ep.id
                                  : (session_.device.rfind("ASIO:", 0) == 0 ? session_.device.substr(5) : session_.device);
-            albl = "● ASIO: " + utf8_trunc(dn.empty() ? "Driver" : dn, 14u) + " ▾";
+            albl = "● ASIO: " + utf8_trunc(dn.empty() ? "Driver" : dn, 11u) + " ▾";
         } else if (session_.use_split_io) {
             albl = "● Вх: " + short_ep(session_.input_ep, true) + " · Вих: " + short_ep(session_.output_ep, false) + " ▾";
         } else if (e_.audio_device_is_loopback() || session_.device.rfind("WASAPI_LOOPBACK", 0) == 0) {
@@ -1282,7 +1542,7 @@ void DawUi::build_topbar() {
             std::string dn = session_.device;
             if (dn.empty()) dn = e_.device_output_describe();
             if (dn.empty() || dn == "немає пристрою") dn = "Системний";
-            albl = "● WASAPI: " + utf8_trunc(dn, 15u) + " ▾";
+            albl = "● WASAPI: " + utf8_trunc(dn, 11u) + " ▾";
         }
         add("audio.menu", albl, Kind::Chip, { rx, 9.0f, aud_w, 28.0f },
             [this] {
@@ -1296,17 +1556,63 @@ void DawUi::build_topbar() {
                 build();
             },
             [this] { return popover_ == PopoverKind::AudioMenu || st_.running; },
-            st_.running ? (e_.audio_device_is_asio() ? P.cyan : P.green) : P.amber, 7.0f);
-        rx -= 5.0f;
+            st_.running ? ((session_.clock == ClockMode::PureEngine || e_.audio_device_is_asio()) ? P.cyan : P.green) : P.amber, 7.0f);
+        rx -= 4.0f;
     }
 
+    /* Selector: Майстер-вихід: Канали CrossLink [ 1–2 ▾ ] (right next to audio device in topbar!) */
+    const auto &pgm_dest = plan_.bus[kBusPgm].dest;
+    const bool pgm_is_cl = (pgm_dest.kind == static_cast<uint8_t>(DestKind::CrossLink));
+    const uint16_t pgm_ch = pgm_dest.ch;
+    const std::string pair_txt = std::to_string(pgm_ch + 1u) + "–" + std::to_string(pgm_ch + 2u);
+    const float mout_w = compact ? 128.0f : 162.0f;
+    if (rx - mout_w > nav_end + 4.0f) {
+        rx -= mout_w;
+        const std::string mlbl = (pgm_is_cl ? "Майстер: CL " : "Майстер: HW ") + pair_txt + " ▾";
+        const float anchor_x = rx;
+        add("topbar.master_out", mlbl, Kind::Chip, { rx, 9.0f, mout_w, 28.0f },
+            [this, anchor_x] {
+                if (popover_ == PopoverKind::MasterOutMenu) {
+                    popover_ = PopoverKind::None;
+                } else {
+                    popover_ = PopoverKind::MasterOutMenu;
+                    master_out_anchor_x_ = anchor_x;
+                    const size_t pair_idx = std::min<size_t>(master_cl_pair_ch_ / 2u, 127u);
+                    master_out_scroll_ = (pair_idx > 3u) ? std::min<size_t>(pair_idx - 3u, 120u) : 0u;
+                }
+                ++view_epoch_;
+                build();
+            },
+            [this, pgm_is_cl] { return popover_ == PopoverKind::MasterOutMenu || pgm_is_cl; },
+            pgm_is_cl ? P.cyan : P.green, 7.0f);
+        rx -= 4.0f;
+    }
+
+    /* 1-Click Button: + Доріжки з ефіру CrossLink (авто N каналів) */
+    const float cl_trk_w = compact ? 132.0f : 178.0f;
+    if (rx - cl_trk_w > nav_end + 4.0f) {
+        rx -= cl_trk_w;
+        const std::string cnt_sfx = (cached_cl_air_ch_ > 0u)
+            ? (" (" + std::to_string(cached_cl_air_ch_) + ")")
+            : std::string(" (авто)");
+        const std::string ctlbl = compact
+            ? ("+ Доріжки CL" + cnt_sfx)
+            : ("+ Доріжки з ефіру CL" + cnt_sfx);
+        add("topbar.cl_tracks", ctlbl, Kind::Primary, { rx, 9.0f, cl_trk_w, 28.0f },
+            [this] { (void)import_tracks_from_crosslink_air(); },
+            nullptr, P.blue, 7.0f);
+        rx -= 4.0f;
+    }
+
+    if (!roomy) add_util_pills();
+
     /* CUE pill (when active) */
-    if (st_.cue_active && rx - 64.0f > nav_end) {
-        rx -= 64.0f;
-        add("cue.clear", "● CUE", Kind::Toggle, { rx, 9.0f, 64.0f, 28.0f },
+    if (st_.cue_active && rx - 58.0f > nav_end) {
+        rx -= 58.0f;
+        add("cue.clear", "● CUE", Kind::Toggle, { rx, 9.0f, 58.0f, 28.0f },
             [this] { e_.clear_cue(); st_ = e_.status(); build(); },
             [this] { return st_.cue_active; }, P.amber, 7.0f);
-        rx -= 5.0f;
+        rx -= 4.0f;
     }
     topbar_right_start_x_ = rx;
 }
@@ -1495,17 +1801,41 @@ void DawUi::build_mixer_view() {
             build_strip_controls(strips_[idxs[k]], sr, clip_r, fader_top_y);
         }
         if (p == 0u && idxs.empty() && visible_tracks().empty()) {
-            const float bw = 180.0f, bw2 = 166.0f, gap = 10.0f, bh = 34.0f;
-            const float sx = pr.x + (pr.w - (bw + gap + bw2)) * 0.5f;
-            const float sy = pr.y + (pr.h - bh) * 0.5f;
-            add("mixer.empty.add_ch", "+ Додати доріжку", Kind::Primary,
-                { sx, sy, bw, bh },
-                [this] { add_new_channel(false); },
-                nullptr, P.blue, 8.0f);
-            add("mixer.empty.add_bus", "+ Додати шину ▾", Kind::Button,
-                { sx + bw + gap, sy, bw2, bh },
-                [this] { popover_ = PopoverKind::AddStrip; ++view_epoch_; build(); },
-                nullptr, P.green, 8.0f);
+            const float bw_cl = 236.0f, bw = 156.0f, bw2 = 150.0f, gap = 10.0f, bh = 34.0f;
+            const std::string cl_cnt_s = (cached_cl_air_ch_ > 0u)
+                ? ("+ Доріжки з ефіру CrossLink (" + std::to_string(cached_cl_air_ch_) + " кан.)")
+                : std::string("+ Доріжки з ефіру CrossLink (авто)");
+            if (pr.w >= bw_cl + bw + bw2 + gap * 2.0f + 24.0f) {
+                const float sx = pr.x + (pr.w - (bw_cl + bw + bw2 + gap * 2.0f)) * 0.5f;
+                const float sy = pr.y + (pr.h - bh) * 0.5f;
+                add("mixer.empty.cl_tracks", cl_cnt_s, Kind::Primary,
+                    { sx, sy, bw_cl, bh },
+                    [this] { (void)import_tracks_from_crosslink_air(); },
+                    nullptr, P.cyan, 8.0f);
+                add("mixer.empty.add_ch", "+ Додати доріжку", Kind::Button,
+                    { sx + bw_cl + gap, sy, bw, bh },
+                    [this] { add_new_channel(false); },
+                    nullptr, P.blue, 8.0f);
+                add("mixer.empty.add_bus", "+ Додати шину ▾", Kind::Button,
+                    { sx + bw_cl + gap + bw + gap, sy, bw2, bh },
+                    [this] { popover_ = PopoverKind::AddStrip; ++view_epoch_; build(); },
+                    nullptr, P.green, 8.0f);
+            } else {
+                const float sx = pr.x + (pr.w - (bw + gap + bw2)) * 0.5f;
+                const float sy = pr.y + (pr.h - bh) * 0.5f;
+                add("mixer.empty.add_ch", "+ Додати доріжку", Kind::Primary,
+                    { sx, sy - 22.0f, bw, bh },
+                    [this] { add_new_channel(false); },
+                    nullptr, P.blue, 8.0f);
+                add("mixer.empty.add_bus", "+ Додати шину ▾", Kind::Button,
+                    { sx + bw + gap, sy - 22.0f, bw2, bh },
+                    [this] { popover_ = PopoverKind::AddStrip; ++view_epoch_; build(); },
+                    nullptr, P.green, 8.0f);
+                add("mixer.empty.cl_tracks", cl_cnt_s, Kind::Primary,
+                    { pr.x + (pr.w - bw_cl) * 0.5f, sy + 20.0f, bw_cl, bh },
+                    [this] { (void)import_tracks_from_crosslink_air(); },
+                    nullptr, P.cyan, 8.0f);
+            }
         }
     }
 
@@ -2098,18 +2428,26 @@ void DawUi::build_master_dock(const Rect &r) {
     const float inner_w = r.w - pad * 2.0f;
     const bool horiz = (r.h < 340.0f && r.w >= 500.0f);
 
-    /* Master HW OUT selector right in Master Dock header (zero overlap with title) */
+    /* Master HW/CrossLink OUT selector right in Master Dock header (zero overlap with title) */
     const auto &pgm_dest = plan_.bus[kBusPgm].dest;
-    const std::string mout_lbl = (pgm_dest.kind == static_cast<uint8_t>(DestKind::CrossLink))
-        ? ("CL " + std::to_string(pgm_dest.ch + 1u) + "+" + std::to_string(pgm_dest.ch + 2u) + " ▾")
-        : ("HW " + std::to_string(pgm_dest.ch + 1u) + "+" + std::to_string(pgm_dest.ch + 2u) + " ▾");
-    add("mdock.hw_out", mout_lbl, Kind::Slot, { r.x + r.w - pad - 96.0f, r.y + 6.0f, 96.0f, 20.0f },
+    const bool pgm_cl = (pgm_dest.kind == static_cast<uint8_t>(DestKind::CrossLink));
+    const std::string mout_lbl = pgm_cl
+        ? ("CL " + std::to_string(pgm_dest.ch + 1u) + "–" + std::to_string(pgm_dest.ch + 2u) + " ▾")
+        : ("HW " + std::to_string(pgm_dest.ch + 1u) + "–" + std::to_string(pgm_dest.ch + 2u) + " ▾");
+    add("mdock.hw_out", mout_lbl, Kind::Slot, { r.x + r.w - pad - 102.0f, r.y + 6.0f, 102.0f, 20.0f },
         [this] {
-            popover_ = (popover_ == PopoverKind::MasterOutMenu) ? PopoverKind::None : PopoverKind::MasterOutMenu;
+            if (popover_ == PopoverKind::MasterOutMenu) {
+                popover_ = PopoverKind::None;
+            } else {
+                popover_ = PopoverKind::MasterOutMenu;
+                master_out_anchor_x_ = -1.0f;
+                const size_t pair_idx = std::min<size_t>(master_cl_pair_ch_ / 2u, 127u);
+                master_out_scroll_ = (pair_idx > 3u) ? std::min<size_t>(pair_idx - 3u, 120u) : 0u;
+            }
             ++view_epoch_;
             build();
         },
-        [this] { return popover_ == PopoverKind::MasterOutMenu; }, P.cyan, 5.0f);
+        [this, pgm_cl] { return popover_ == PopoverKind::MasterOutMenu || pgm_cl; }, P.cyan, 5.0f);
 
     const uint32_t mbuses[2] = { kBusPgm, kBusClean };
     const char *mids[2] = { "pgm", "clean" };
@@ -2879,7 +3217,7 @@ void DawUi::build_system_view(const Rect &r, bool modal_mode) {
         std::string s;
         switch (ep.kind) {
         case io::EndpointKind::Disabled: s = "Вимкнено"; break;
-        case io::EndpointKind::CrossLink: s = "CrossLink SHM"; break;
+        case io::EndpointKind::CrossLink: s = "CrossLink (256×256)"; break;
         case io::EndpointKind::WasapiLoopback: s = ep.id.empty() ? "Loopback (ПК)" : ("LB: " + ep.id); break;
         case io::EndpointKind::Asio: s = "ASIO: " + (ep.id.empty() ? "Driver" : ep.id); break;
         case io::EndpointKind::WasapiCapture:
@@ -3077,20 +3415,35 @@ void DawUi::build_popover() {
             popover_ = PopoverKind::None; plan_ = e_.plan_copy(); ++view_epoch_; build();
         }, cr.direct.kind == static_cast<uint8_t>(DestKind::CrossLink), P.purple);
     } else if (popover_ == PopoverKind::MasterOutMenu) {
-        const float pop_w = 240.0f;
-        const float pop_h = 152.0f;
-        popover_rect_ = { std::max(16.0f, w_ - pop_w - 20.0f), kTopBarH + kSubBarH + 34.0f, pop_w, pop_h };
+        constexpr size_t kVisPairs = 8u;
+        constexpr size_t kTotalPairs = kMaxIo / 2u; /* 128 stereo pairs: 1–2 .. 255–256 */
+        constexpr size_t kMaxScroll = kTotalPairs - kVisPairs;
+        if (master_out_scroll_ > kMaxScroll) master_out_scroll_ = kMaxScroll;
+        const float pop_w = 294.0f;
+        const float pop_h = 382.0f;
+        const float pop_x = (master_out_anchor_x_ >= 0.0f)
+            ? std::clamp(master_out_anchor_x_, 16.0f, std::max(16.0f, w_ - pop_w - 16.0f))
+            : std::max(16.0f, w_ - pop_w - 20.0f);
+        const float pop_y = (master_out_anchor_x_ >= 0.0f) ? (kTopBarH + 4.0f) : (kTopBarH + kSubBarH + 34.0f);
+        popover_rect_ = { pop_x, pop_y, pop_w, pop_h };
         const float px = popover_rect_.x + 8.0f;
         const float pw = popover_rect_.w - 16.0f;
         float y = popover_rect_.y + 26.0f;
         const auto &md = plan_.bus[kBusPgm].dest;
         auto add_mo = [&](const char *id, const std::string &lbl, DestKind dk, uint16_t ch, Color acc) {
             const bool on = (md.kind == static_cast<uint8_t>(dk) && md.ch == ch);
-            add(id, (on ? "✓ " : "  ") + lbl, Kind::Slot, { px, y, pw, 26.0f }, [this, dk, ch] {
+            add(id, (on ? "✓ " : "  ") + lbl, Kind::Slot, { px, y, pw, 24.0f }, [this, dk, ch, lbl] {
+                if (dk == DestKind::CrossLink) master_cl_pair_ch_ = ch;
                 e_.set_bus_dest(kBusPgm, Dest{ static_cast<uint8_t>(dk), ch });
-                popover_ = PopoverKind::None; plan_ = e_.plan_copy(); ++view_epoch_; build();
+                e_.flush_routing();
+                popover_ = PopoverKind::None;
+                plan_ = e_.plan_copy();
+                project_dirty_ = true;
+                ++view_epoch_;
+                say("Майстер-вихід: " + lbl);
+                build();
             }, [on] { return on; }, acc, 5.0f, true);
-            y += 28.0f;
+            y += 26.0f;
         };
         const auto out_names = e_.device_output_names();
         auto mout_lbl = [&](uint16_t c, const char *fb) -> std::string {
@@ -3098,10 +3451,43 @@ void DawUi::build_popover() {
                 return out_names[c] + " + " + out_names[c + 1u];
             return fb;
         };
-        add_mo("mout.hw12", mout_lbl(0u, "HW Out 1+2 (Main L/R)"), DestKind::Hw, 0u, P.green);
-        add_mo("mout.hw34", mout_lbl(2u, "HW Out 3+4"),            DestKind::Hw, 2u, P.cyan);
-        add_mo("mout.hw56", mout_lbl(4u, "HW Out 5+6"),            DestKind::Hw, 4u, P.cyan);
-        add_mo("mout.cl12", "CrossLink Out 1+2",                   DestKind::CrossLink, 0u, P.blue);
+        add_mo("mout.hw12", mout_lbl(0u, "HW Out 1–2 (Main L/R)"), DestKind::Hw, 0u, P.green);
+        add_mo("mout.hw34", mout_lbl(2u, "HW Out 3–4"),            DestKind::Hw, 2u, P.cyan);
+        add_mo("mout.hw56", mout_lbl(4u, "HW Out 5–6"),            DestKind::Hw, 4u, P.cyan);
+
+        y += 20.0f; /* Section label drawn in draw_popover() */
+        add("mout.cl.up", "▲ Вгору", Kind::Button, { px, y, (pw - 6.0f) * 0.5f, 22.0f },
+            [this] { if (master_out_scroll_ > 0u) { --master_out_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 4.0f, true);
+        add("mout.cl.dn", "▼ Вниз (1–256)", Kind::Button, { px + (pw + 6.0f) * 0.5f, y, (pw - 6.0f) * 0.5f, 22.0f },
+            [this] { if (master_out_scroll_ < kMaxScroll) { ++master_out_scroll_; ++view_epoch_; build(); } },
+            nullptr, { 0, 0, 0, 0 }, 4.0f, true);
+        y += 26.0f;
+
+        const float row_w = pw - 8.0f; /* 8px reserved for scrollbar */
+        for (size_t i = 0u; i < kVisPairs; ++i) {
+            const size_t pair_idx = master_out_scroll_ + i;
+            const uint16_t ch = static_cast<uint16_t>(pair_idx * 2u);
+            const bool on = (md.kind == static_cast<uint8_t>(DestKind::CrossLink) && md.ch == ch);
+            const std::string pair_lbl = "Канали CrossLink " + std::to_string(ch + 1u) + "–" + std::to_string(ch + 2u);
+            add("mout.cl." + std::to_string(i), (on ? "✓ " : "  ") + pair_lbl, Kind::Slot,
+                { px, y, row_w, 24.0f },
+                [this, ch, pair_lbl] {
+                    master_cl_pair_ch_ = ch;
+                    e_.set_bus_dest(kBusPgm, Dest{ static_cast<uint8_t>(DestKind::CrossLink), ch });
+                    e_.flush_routing();
+                    popover_ = PopoverKind::None;
+                    plan_ = e_.plan_copy();
+                    project_dirty_ = true;
+                    ++view_epoch_;
+                    say("Майстер-вихід: " + pair_lbl);
+                    build();
+                },
+                [on] { return on; }, P.cyan, 5.0f, true);
+            y += 26.0f;
+        }
+        add("mout.close", "Закрити", Kind::Button, { px, y + 2.0f, pw, 22.0f },
+            [this] { popover_ = PopoverKind::None; ++view_epoch_; build(); }, nullptr, { 0, 0, 0, 0 }, 5.0f, true);
     } else if (popover_ == PopoverKind::AudioMenu) {
         if (input_devices_.empty() || output_devices_.empty()) refresh_audio_endpoints();
         constexpr size_t kVisibleRows = 8u;
@@ -3160,7 +3546,7 @@ void DawUi::build_popover() {
                 (session_.input_ep.kind == di.endpoint_kind &&
                  (session_.input_ep.id == di.endpoint_id || (session_.input_ep.id.empty() && di.is_default)));
             const Color acc = di.unplugged ? P.text_muted
-                            : (di.endpoint_kind == io::EndpointKind::Asio ? P.cyan
+                            : ((di.endpoint_kind == io::EndpointKind::Asio || di.endpoint_kind == io::EndpointKind::CrossLink) ? P.cyan
                             : (di.endpoint_kind == io::EndpointKind::WasapiLoopback ? P.amber : P.green));
             add("aud.in." + std::to_string(i), fmt_item(di, is_sel), Kind::Slot,
                 { px, list_y + static_cast<float>(i) * 26.0f, item_w, 24.0f },
@@ -3169,9 +3555,18 @@ void DawUi::build_popover() {
                         say("Порт не підключено у Windows (вставте штекер у роз'єм карти)");
                         return;
                     }
-                    session_.input_ep = { di.endpoint_kind, di.endpoint_id };
-                    apply_split_audio_endpoints();
-                    say("Вхідний інтерфейс: " + di.name);
+                    if (di.endpoint_kind == io::EndpointKind::CrossLink) {
+                        session_.input_ep  = { io::EndpointKind::CrossLink, "" };
+                        session_.output_ep = { io::EndpointKind::CrossLink, "" };
+                        popover_ = PopoverKind::None;
+                        apply_split_audio_endpoints();
+                        say("Аудіопристрій: CrossLink (256×256) · Майстер CL " +
+                            std::to_string(master_cl_pair_ch_ + 1u) + "–" + std::to_string(master_cl_pair_ch_ + 2u));
+                    } else {
+                        session_.input_ep = { di.endpoint_kind, di.endpoint_id };
+                        apply_split_audio_endpoints();
+                        say("Вхідний інтерфейс: " + di.name);
+                    }
                     ++view_epoch_;
                     build();
                 },
@@ -3184,7 +3579,7 @@ void DawUi::build_popover() {
                 (session_.output_ep.kind == di.endpoint_kind &&
                  (session_.output_ep.id == di.endpoint_id || (session_.output_ep.id.empty() && di.is_default)));
             const Color acc = di.unplugged ? P.text_muted
-                            : (di.endpoint_kind == io::EndpointKind::Asio ? P.cyan : P.green);
+                            : ((di.endpoint_kind == io::EndpointKind::Asio || di.endpoint_kind == io::EndpointKind::CrossLink) ? P.cyan : P.green);
             add("aud.out." + std::to_string(i), fmt_item(di, is_sel), Kind::Slot,
                 { px + col_w + 12.0f, list_y + static_cast<float>(i) * 26.0f, item_w, 24.0f },
                 [this, di] {
@@ -3192,9 +3587,18 @@ void DawUi::build_popover() {
                         say("Порт не підключено у Windows (вставте штекер у роз'єм карти)");
                         return;
                     }
-                    session_.output_ep = { di.endpoint_kind, di.endpoint_id };
-                    apply_split_audio_endpoints();
-                    say("Вихідний інтерфейс: " + di.name);
+                    if (di.endpoint_kind == io::EndpointKind::CrossLink) {
+                        session_.input_ep  = { io::EndpointKind::CrossLink, "" };
+                        session_.output_ep = { io::EndpointKind::CrossLink, "" };
+                        popover_ = PopoverKind::None;
+                        apply_split_audio_endpoints();
+                        say("Аудіопристрій: CrossLink (256×256) · Майстер CL " +
+                            std::to_string(master_cl_pair_ch_ + 1u) + "–" + std::to_string(master_cl_pair_ch_ + 2u));
+                    } else {
+                        session_.output_ep = { di.endpoint_kind, di.endpoint_id };
+                        apply_split_audio_endpoints();
+                        say("Вихідний інтерфейс: " + di.name);
+                    }
                     ++view_epoch_;
                     build();
                 },
@@ -4703,7 +5107,7 @@ void DawUi::draw_popover(Canvas &c) {
                             : (popover_ == PopoverKind::AudioMenu) ? std::string("АУДІОІНТЕРФЕЙС (ASIO / WASAPI)")
                             : (popover_ == PopoverKind::TrackInMenu) ? ("ВХІД ДОРІЖКИ #" + std::to_string(io_menu_track_ + 1u))
                             : (popover_ == PopoverKind::TrackOutMenu) ? ("ВИХІД ДОРІЖКИ #" + std::to_string(io_menu_track_ + 1u))
-                            : (popover_ == PopoverKind::MasterOutMenu) ? std::string("ФІЗИЧНИЙ ВИХІД МАЙСТРА")
+                            : (popover_ == PopoverKind::MasterOutMenu) ? std::string("МАЙСТЕР-ВИХІД (MAIN BUS 1)")
                             : (popover_ == PopoverKind::AddFxMenu) ? ("ДОДАТИ ПЛАГІН · " + track_name(fx_menu_track_))
                             : (popover_ == PopoverKind::AddSendMenu) ? ("ДОДАТИ ПОСИЛ · " + track_name(send_menu_track_))
                             : (popover_ == PopoverKind::TrackModMenu) ? ("МОДУЛІ ДОРІЖКИ · " + track_name(mod_menu_track_))
@@ -4750,6 +5154,23 @@ void DawUi::draw_popover(Canvas &c) {
             ? ("Тиша · бл." + std::to_string(cbs))
             : (f1("%.1f дБ · бл.", hw_db) + std::to_string(cbs));
         c.text({ px + pw - 152.0f, my + 2.0f, 150.0f, 18.0f }, db_str, Font::Mono, hw_lin > 1e-4f ? P.green : P.text_muted, Align::Right);
+    } else if (popover_ == PopoverKind::MasterOutMenu) {
+        const float px = popover_rect_.x + 8.0f;
+        const float pw = popover_rect_.w - 16.0f;
+        const float hdr_y = popover_rect_.y + 106.0f;
+        c.line(px, hdr_y, px + pw, hdr_y, P.border_subtle, 1.0f);
+        const size_t p0 = master_out_scroll_ * 2u + 1u;
+        const size_t p1 = std::min<size_t>((master_out_scroll_ + 8u) * 2u, 256u);
+        c.text({ px + 2.0f, hdr_y + 4.0f, pw - 4.0f, 15.0f },
+               "КАНАЛИ CROSSLINK (" + std::to_string(p0) + "–" + std::to_string(p1) + " із 256)",
+               Font::Small, P.cyan);
+        const float list_y = popover_rect_.y + 150.0f;
+        const float list_h = 8.0f * 26.0f - 2.0f;
+        const float sbx = px + pw - 6.0f;
+        c.fill_rounded({ sbx, list_y, 5.0f, list_h }, 2.5f, P.bg_inset);
+        const float th = std::max(18.0f, list_h * (8.0f / 128.0f));
+        const float ty = list_y + (list_h - th) * (static_cast<float>(master_out_scroll_) / 120.0f);
+        c.fill_rounded({ sbx, ty, 5.0f, th }, 2.5f, P.cyan);
     }
     for (const auto &k : controls_) {
         if (k.overlay && popover_rect_.contains(k.rect.x + 2.0f, k.rect.y + 2.0f)) draw_control(c, k);
@@ -5053,6 +5474,8 @@ bool DawUi::pointer_down(float x, float y, int click_count, bool shift) {
         if (pz.rect.contains(lx, ly)) {
             const float norm = std::clamp((lx - pz.rect.x) / std::max(1.0f, pz.rect.w), 0.0f, 1.0f);
             ch_pan_[pz.track] = (click_count >= 2) ? 0.0f : (norm * 2.0f - 1.0f);
+            e_.track(pz.track).p.pan.store(ch_pan_[pz.track], std::memory_order_relaxed);
+            e_.touch();
             ++view_epoch_;
             if (click_count < 2) {
                 drag_kind_ = DragKind::Pan;
@@ -5380,6 +5803,8 @@ void DawUi::pointer_move(float x, float y, bool dragging, bool shift) {
     } else if (drag_kind_ == DragKind::Pan) {
         const float norm = std::clamp((lx - drag_pan_.rect.x) / std::max(1.0f, drag_pan_.rect.w), 0.0f, 1.0f);
         ch_pan_[drag_pan_.track] = norm * 2.0f - 1.0f;
+        e_.track(drag_pan_.track).p.pan.store(ch_pan_[drag_pan_.track], std::memory_order_relaxed);
+        e_.touch();
         ++view_epoch_;
     } else if (drag_kind_ == DragKind::MasterSplit) {
         master_w_ = std::clamp(w_ - lx - 14.0f, 248.0f, 420.0f);
@@ -5538,6 +5963,14 @@ void DawUi::scroll(float x, float y, float dx, float dy, bool shift) {
             ++view_epoch_;
             return;
         }
+    }
+    if (popover_ == PopoverKind::MasterOutMenu && popover_rect_.contains(lx, ly)) {
+        constexpr size_t kMaxSc = (kMaxIo / 2u) - 8u;
+        if (dy > 0.0f && master_out_scroll_ > 0u) --master_out_scroll_;
+        else if (dy < 0.0f && master_out_scroll_ < kMaxSc) ++master_out_scroll_;
+        ++view_epoch_;
+        build();
+        return;
     }
     if (popover_ == PopoverKind::AudioMenu && popover_rect_.contains(lx, ly)) {
         constexpr size_t kVis = 8u;
@@ -5853,6 +6286,11 @@ std::string DawUi::fingerprint(bool with_epochs) const {
     put_u32(close_refusals_);
     put_u32(static_cast<uint32_t>(selected_audio_dev_idx_));
     put_u32(audio_panel_clicks_);
+    put_u32(master_cl_pair_ch_);
+    put_u32(static_cast<uint32_t>(master_out_scroll_));
+    put_u32(cl_auto_tracks_clicks_);
+    put_u32(pl.bus[kBusPgm].dest.kind);
+    put_u32(pl.bus[kBusPgm].dest.ch);
     put_str(session_.device);
     put_b(session_.use_split_io);
     put_u32(static_cast<uint32_t>(session_.input_ep.kind));
@@ -6873,6 +7311,8 @@ void DawUi::save_track_ui_state(const std::string &show_dir, bool is_session_sna
       << (e_.master_mute.load(std::memory_order_relaxed) ? 1 : 0) << "|"
       << (e_.cue_dim.load(std::memory_order_relaxed) ? 1 : 0) << "|"
       << (e_.cue_mono.load(std::memory_order_relaxed) ? 1 : 0) << "\n";
+    f << "MOUT|" << static_cast<uint32_t>(pl.bus[kBusPgm].dest.kind) << "|"
+      << pl.bus[kBusPgm].dest.ch << "|" << master_cl_pair_ch_ << "\n";
     f << "WIN|" << (win_geom_.valid ? 1 : 0) << "|" << win_geom_.x << "|" << win_geom_.y << "|"
       << win_geom_.w << "|" << win_geom_.h << "|" << (win_geom_.maximized ? 1 : 0) << "\n";
     if (is_session_snap) {
@@ -6992,6 +7432,14 @@ void DawUi::load_track_ui_state(const std::string &show_dir, bool is_session_sna
                 e_.master_mute.store(std::atoi(tok[2].c_str()) != 0, std::memory_order_relaxed);
                 e_.cue_dim.store(std::atoi(tok[3].c_str()) != 0, std::memory_order_relaxed);
                 e_.cue_mono.store(std::atoi(tok[4].c_str()) != 0, std::memory_order_relaxed);
+            }
+        } else if (line.rfind("MOUT|", 0) == 0) {
+            const auto tok = split_pipe(line);
+            if (tok.size() >= 4u) {
+                const uint8_t dk = static_cast<uint8_t>(std::clamp(std::atoi(tok[1].c_str()), 0, 2));
+                const uint16_t dch = static_cast<uint16_t>(std::clamp(std::atoi(tok[2].c_str()), 0, static_cast<int>(kMaxIo - 2u)));
+                master_cl_pair_ch_ = static_cast<uint16_t>(std::clamp(std::atoi(tok[3].c_str()) & ~1, 0, static_cast<int>(kMaxIo - 2u)));
+                e_.set_bus_dest(kBusPgm, Dest{ dk, dch });
             }
         } else if (line.rfind("WIN|", 0) == 0) {
             const auto tok = split_pipe(line);

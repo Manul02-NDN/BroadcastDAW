@@ -256,6 +256,12 @@ public:
     void open_view(View v) { set_view(v); }
     SessionConfig &session() { return session_; }
 
+    /* Step 3: 1-Click CrossLink (256×256) Master Pair & Auto-Track Live Air Integration */
+    uint16_t master_crosslink_pair_ch() const noexcept { return master_cl_pair_ch_; }
+    void set_master_crosslink_pair_ch(uint16_t even_ch);
+    uint32_t detect_crosslink_air_channels(std::array<std::string, kMaxTracks> *out_names = nullptr) const;
+    uint32_t import_tracks_from_crosslink_air();
+
     /* Project & File Management API */
     std::string window_title_utf8() const;
     const std::string &project_name() const { return project_name_; }
@@ -681,6 +687,12 @@ private:
     uint32_t audio_panel_clicks_ = 0u;
     bool     persist_audio_pref_ = false;
     uint32_t io_menu_track_ = 0u;
+    uint16_t master_cl_pair_ch_ = 0u; /* 0..254 even: Канали 1–2 .. 255–256 */
+    size_t   master_out_scroll_ = 0u; /* 0..120 for 128 CrossLink stereo pairs */
+    float    master_out_anchor_x_ = -1.0f;
+    uint32_t cached_cl_air_ch_ = 0u;
+    uint32_t cl_probe_tick_div_ = 0u;
+    uint32_t cl_auto_tracks_clicks_ = 0u;
 
     /* v6.4.0 Integrated Mobile IEM (ChronoIEM CMON2 < 5 ms) UI state */
     uint8_t  iem_selected_bus_ = 0u;
