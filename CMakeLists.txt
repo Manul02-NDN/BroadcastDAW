@@ -94,9 +94,16 @@ else()
     target_link_libraries(daw_engine PUBLIC ${CMAKE_DL_LIBS})
 endif()
 set(_LV_SDK_INC "${CMAKE_CURRENT_SOURCE_DIR}/../sdk-win64/include")
-if(NOT EXISTS "${_LV_SDK_INC}/lanvid/fs_utf8.hpp")
-    set(_LV_SDK_INC "${CMAKE_CURRENT_SOURCE_DIR}/../lanvid/sdk/include")
-endif()
+foreach(_cand
+    "${LANVID_SDK_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../sdk-win64/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../lanvid/sdk/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../sdk/include")
+    if(NOT _cand STREQUAL "/include" AND EXISTS "${_cand}/lanvid/fs_utf8.hpp")
+        set(_LV_SDK_INC "${_cand}")
+        break()
+    endif()
+endforeach()
 target_include_directories(daw_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/src/iem ${_LV_SDK_INC})
 set_target_properties(daw_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_options(daw_engine PRIVATE ${DAW_WARN})
