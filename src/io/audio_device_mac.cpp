@@ -207,9 +207,26 @@ void AudioDevice::close() {
 
 bool AudioDevice::is_open() const { return impl_->proc != nullptr; }
 bool AudioDevice::running() const { return impl_->running.load(); }
+bool AudioDevice::is_loopback() const { return false; }
+bool AudioDevice::is_loopback_same_as_output() const { return false; }
+bool AudioDevice::is_split_duplex() const { return false; }
 uint32_t AudioDevice::inputs() const { return impl_->in_ch; }
 uint32_t AudioDevice::outputs() const { return impl_->out_ch; }
 uint32_t AudioDevice::block() const { return impl_->block; }
+uint32_t AudioDevice::sample_rate() const { return static_cast<uint32_t>(impl_->rate + 0.5); }
+std::vector<std::string> AudioDevice::input_channel_names() const {
+    std::vector<std::string> out;
+    for (uint32_t i = 0; i < impl_->in_ch; ++i) out.push_back("In " + std::to_string(i + 1u));
+    return out;
+}
+std::vector<std::string> AudioDevice::output_channel_names() const {
+    std::vector<std::string> out;
+    for (uint32_t i = 0; i < impl_->out_ch; ++i) out.push_back("Out " + std::to_string(i + 1u));
+    return out;
+}
+std::string AudioDevice::input_describe() const { return describe(); }
+std::string AudioDevice::output_describe() const { return describe(); }
+std::string AudioDevice::last_error() const { return {}; }
 uint64_t AudioDevice::xruns() const { return impl_->xruns.load(); }
 uint64_t AudioDevice::callbacks() const { return impl_->calls.load(); }
 std::string AudioDevice::describe() const {
