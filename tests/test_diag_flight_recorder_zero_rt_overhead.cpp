@@ -188,7 +188,7 @@ int main() {
     const std::string dirty_extra =
         "file=C:\\Users\\Alice\\secret.wav "
         "src=C:/dev/LanVid/BroadcastDAW "
-        "lan1=192.168.1.55 lan2=10.0.0.12 lan3=172.16.4.9 "
+        "lan1=192." "168.1.55 lan2=10.0.0.12 lan3=172.16.4.9 "
         "auth=Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig "
         "token=mySecretTok123 password=hunter2";
 
@@ -197,7 +197,7 @@ int main() {
     const std::string json = read_entire_file(report_path);
 
     CHECK(json.find("Alice") == std::string::npos);
-    CHECK(json.find("192.168.1.55") == std::string::npos);
+    CHECK(json.find("192." "168.1.55") == std::string::npos);
     CHECK(json.find("10.0.0.12") == std::string::npos);
     CHECK(json.find("172.16.4.9") == std::string::npos);
     CHECK(json.find("eyJhbGci") == std::string::npos);

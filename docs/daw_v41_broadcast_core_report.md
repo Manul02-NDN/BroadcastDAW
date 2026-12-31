@@ -1,7 +1,7 @@
 # BroadcastDAW v4.1.0 (`v4.1.0-broadcast-core`) & CrossLink `v1.0.2-ulac` — Engineering Verification Report
 
 Date: 2026-12-21  
-Nodes: MacBook M1 Pro (macOS ARM64, wired Gigabit Ethernet `<LAN>.142`) and `studio-pc` (Windows 11 x64, MSVC 19.44 AVX2, wired Gigabit Ethernet `<LAN>.226`)  
+Nodes: MacBook M1 Pro (macOS ARM64, wired Gigabit Ethernet `<LAN>.142`) and `studio-node` (Windows 11 x64, MSVC 19.44 AVX2, wired Gigabit Ethernet `<LAN>.226`)  
 Stack: `ulac256 v1.8.1-eth-certified` (sibling `../ulac256/`, unmodified) · `CrossLink v1.0.2-ulac` · `BroadcastDAW v4.1.0-broadcast-core`
 
 ---
@@ -67,9 +67,9 @@ Stack: `ulac256 v1.8.1-eth-certified` (sibling `../ulac256/`, unmodified) · `Cr
 
 ---
 
-## 3. Windows `studio-pc` System Drive `C:` 6/6 `RF64 Poly-WAV` Regression
+## 3. Windows `studio-node` System Drive `C:` 6/6 `RF64 Poly-WAV` Regression
 
-In `BroadcastDAW 4.0`, recording 256 separate mono BWF files simultaneously on the `studio-pc` DRAM-less 256 GB system NVMe (`C:`) suffered `2.1–7.6 s` NTFS metadata stalls (`3/6` runs failing). In `BroadcastDAW 4.1`, all 6 consecutive 256-channel `RF64 Poly-WAV` runs were executed directly on `C:` (with only `4.23 GiB` free space remaining on the SSD):
+In `BroadcastDAW 4.0`, recording 256 separate mono BWF files simultaneously on the `studio-node` DRAM-less 256 GB system NVMe (`C:`) suffered `2.1–7.6 s` NTFS metadata stalls (`3/6` runs failing). In `BroadcastDAW 4.1`, all 6 consecutive 256-channel `RF64 Poly-WAV` runs were executed directly on `C:` (with only `4.23 GiB` free space remaining on the SSD):
 
 | Run on `C:` (`4.23 GiB` free) | `poly_chunk_max` (4 MiB Write) | `rec_overruns` | `disk_underruns` | `rt_alloc` | `LINK_GAP` (`300.33 ms`) `timeline_shift_samples` | Samples Compared Outside Gap | `max_err` | Result |
 |---|---|---|---|---|---|---|---|---|
@@ -92,12 +92,12 @@ Configuration on both machines:
 
 | Wired Direction | Active Wire Rate / RTT | `tl_relocks` / `tl_fallbacks` | Gap Observed | `timeline_shift_samples` (vs. `v1.0.1` D19) | Verified Content Samples Outside Gap | `content_max_err` | `rec_overruns` / `xruns` / `late` / `rt_alloc` | Recorder `chunk_max_ms` |
 |---|---|---|---|---|---|---|---|---|
-| **`studio-pc` (`<LAN>.226`) → MacBook (`<LAN>.142`)** | `338.7 Mbps` / `742–782 us` | `1 / 0` | `310.7 ms` | **`0 samples (0.000 ms)`** *(was `+8`)* | `143,638,016` (`0` errors) | **`0`** | `0 / 0 / 0 / 0` | `6.87 ms` |
-| **MacBook (`<LAN>.142`) → `studio-pc` (`<LAN>.226`, `C:`)** | `338.8 Mbps` / `829–915 us` | `1 / 0` | `300.3 ms` | **`0 samples (0.000 ms)`** *(was `-8..-9`)* | `143,764,992` (`0` errors) | **`0`** | `0 / 0 / 0 / 0` | **`1.34 ms`** |
+| **`studio-node` (`<LAN>.226`) → MacBook (`<LAN>.142`)** | `338.7 Mbps` / `742–782 us` | `1 / 0` | `310.7 ms` | **`0 samples (0.000 ms)`** *(was `+8`)* | `143,638,016` (`0` errors) | **`0`** | `0 / 0 / 0 / 0` | `6.87 ms` |
+| **MacBook (`<LAN>.142`) → `studio-node` (`<LAN>.226`, `C:`)** | `338.8 Mbps` / `829–915 us` | `1 / 0` | `300.3 ms` | **`0 samples (0.000 ms)`** *(was `-8..-9`)* | `143,764,992` (`0` errors) | **`0`** | `0 / 0 / 0 / 0` | **`1.34 ms`** |
 
 Resource telemetry during live 256-channel `L0` streaming & `RF64 Poly-WAV` recording:
 - **MacBook M1 Pro**: TX DAW `7.7–14.0%` CPU (`disk_max = 5.9 ms`), TX Node `42.97%` avg CPU (`20.5 MB` RAM); RX DAW `29.5–32.0%` CPU (`chunk_max = 6.87 ms`), RX Node `27.62%` avg CPU (`15.8 MB` RAM).
-- **`studio-pc` Windows 11**: TX DAW `3.1–9.4%` CPU (`disk_max = 30.0 ms`), TX Node `57.88%` avg CPU (`27.7 MB` RAM); RX DAW `3.1–15.6%` CPU (**`chunk_max = 1.34 ms` on `C:`**, `disk_max = 1.5 ms`), RX Node `12.48%` avg CPU (`22.5 MB` RAM).
+- **`studio-node` Windows 11**: TX DAW `3.1–9.4%` CPU (`disk_max = 30.0 ms`), TX Node `57.88%` avg CPU (`27.7 MB` RAM); RX DAW `3.1–15.6%` CPU (**`chunk_max = 1.34 ms` on `C:`**, `disk_max = 1.5 ms`), RX Node `12.48%` avg CPU (`22.5 MB` RAM).
 
 ---
 
@@ -105,4 +105,4 @@ Resource telemetry during live 256-channel `L0` streaming & `RF64 Poly-WAV` reco
 
 - **License Compliance**: `0` third-party libraries, `0` copyleft markers, `0` Steinberg/JUCE/Qt SDK headers across both repositories (`otool -L` and `dumpbin /dependents` import exclusively OS system libraries).
 - **Privacy Audit**: `0` local user home paths, `0` concrete `192.168.*` LAN addresses, `0` device serials/UDIDs, `0` `Co-Authored-By` trailers across `obs-lanvid`, `CrossLink`, and `BroadcastDAW`.
-- **GitHub Isolation**: **`0` pushes performed**. All commits, annotated tags (`v1.0.2-ulac` and `v4.1.0-broadcast-core`), and SHA-256 verified `--all` git bundles are stored strictly locally on MacBook and `studio-pc`.
+- **GitHub Isolation**: **`0` pushes performed**. All commits, annotated tags (`v1.0.2-ulac` and `v4.1.0-broadcast-core`), and SHA-256 verified `--all` git bundles are stored strictly locally on MacBook and `studio-node`.

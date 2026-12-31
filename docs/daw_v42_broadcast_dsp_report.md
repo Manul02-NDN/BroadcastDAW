@@ -1,7 +1,7 @@
 # BroadcastDAW v4.2.0 (`v4.2.0-broadcast-dsp`) — Live Broadcast DSP & Two-Machine Verification Report
 
 Date: 2026-12-21  
-Nodes: MacBook M1 Pro (macOS ARM64, wired Gigabit Ethernet `<LAN>.142`) and `studio-pc` (Windows 11 x64, AMD Ryzen 7 7700, MSVC 19.44 AVX2, wired Gigabit Ethernet `<LAN>.226`)  
+Nodes: MacBook M1 Pro (macOS ARM64, wired Gigabit Ethernet `<LAN>.142`) and `studio-node` (Windows 11 x64, AMD Ryzen 7 7700, MSVC 19.44 AVX2, wired Gigabit Ethernet `<LAN>.226`)  
 Stack: `ulac256 v1.8.1-eth-certified` (unmodified) · `CrossLink v1.0.2-ulac` (`aafdccb`) · `BroadcastDAW v4.2.0-broadcast-dsp`
 
 ---
@@ -79,8 +79,8 @@ Workload: **All 256 channels active** into `PGM / Clean / 8 × Mix-Minus`, with 
 ### 4.1 Live Broadcast Topology (`1000baseT` Wired Ethernet `en11`, UDP `50210`)
 - **MacBook M1 Pro (`<LAN>.142`)**:
   - `DAW_Send` + `crosslink_node` (`TX`, `256 ch`, `48 kHz`, `24-bit`, `L0`, `RAID-6`, `--timeline-lock 1`, `338.8 Mbps` wire rate) plays deterministic `256 × 10.0 s` 24-bit `RF64 Poly-WAV` (`480,000` frames/ch = `122,880,000` source samples).
-  - `DAW_Return` + `crosslink_node` (`RX`, `256 ch`, `L0`, `--timeline-lock 1`) records the 256-channel return stream coming back over Gigabit Ethernet from `studio-pc`.
-- **`studio-pc` Ryzen 7 7700 (`<LAN>.226`) — Live `BroadcastDAW v4.2.0` Broadcast Console (`--dsp-live32 --cl-passthru --rec-pgm 1 --rec-clean 1`)**:
+  - `DAW_Return` + `crosslink_node` (`RX`, `256 ch`, `L0`, `--timeline-lock 1`) records the 256-channel return stream coming back over Gigabit Ethernet from `studio-node`.
+- **`studio-node` Ryzen 7 7700 (`<LAN>.226`) — Live `BroadcastDAW v4.2.0` Broadcast Console (`--dsp-live32 --cl-passthru --rec-pgm 1 --rec-clean 1`)**:
   - `crosslink_node.exe --mode duplex` sustains **`672.26 – 673.13 Mbps` bidirectional `L0` wire traffic** (`RTT = 518 µs`, `0` lost/healed/PLC packets across `595,635` UDP packets).
   - **Channels `1..32`** run live broadcast presets (`1..8 HostMic`, `9..24 GuestHeadset`, `25..28 CrowdAmbience`, `29..32 PlaybackMusic`) feeding `PGM L/R` (`Smooth Opto` Bus Glue), `Clean Feed L/R` (`Fast VCA` Bus Glue, dialogue excluded), `Mix-Minus 1..8`, `Gain-Sharing Automixer Group A` (`24` mics), and `Smart Ducking Bus 1` (`HostMic` ducking `CrowdAmbience` by `-15.0 dB`).
   - **Channels `33..256`** (`224` channels) traverse **`Unity Direct` (`0` float ops)** directly back onto the return `CrossLink` stream.
@@ -90,11 +90,11 @@ Workload: **All 256 channels active** into `PGM / Clean / 8 × Mix-Minus`, with 
 
 | Live Metric | Measured Result | Requirement / Verdict |
 |---|---|---|
-| Aggregate Bidirectional Wire Rate & RTT (`studio-pc` Duplex) | **`672.26 – 673.13 Mbps`**, `RTT = 518 µs` (`827–911 µs` Mac view) | `1000baseT` full-duplex (`0` packet drops, `healed=0`, `plc=0`) |
-| `studio-pc` Live Console Load (`256 ch` + `32 ch` Full DSP + `260 ch` REC) | `DSP = 20.3 – 24.3%`, `CPU = 13.9 – 29.4%`, `RAM = 484.2 MB`, `chunk_max = 18.64 ms` | **`rec_overruns = 0`, `dev_xruns = 0`, `late = 0`, `rt_alloc = 0`** |
-| `studio-pc` Live HUD Disk Monitor (`260 ch` @ `48 kHz` 24-bit) | `1,623.05 → 1,622.55 GiB` free, **`REM = 46,547 s` (`12:55:47`)** | Live 1 Hz remaining-time tracking verified |
-| `studio-pc` Live Broadcast Buses (`t = 3.0 .. 12.1 s`) | `PGM = -7.8..-8.3 dBFS`, `Clean (M&E) = -12.1..-12.6 dBFS`, `MM1 = -7.8..-8.3 dBFS`, `AMX A = -4.0..-4.1 dBFS`, **`DUCK 1 = -15.0 dB`** | Constant Automix group power (`±0.05 dB`), `-15.0 dB` live Ambience ducking & clean release |
-| `studio-pc` 260-ch `RF64 Poly-WAV` (`256` ISO Tracks `1..256`) | `122,879,744` samples compared (`10.000 s` overlap), **`errors = 0, max_err = 0`** | **`100% BITEXACT` ISO Black-Box Capture** |
+| Aggregate Bidirectional Wire Rate & RTT (`studio-node` Duplex) | **`672.26 – 673.13 Mbps`**, `RTT = 518 µs` (`827–911 µs` Mac view) | `1000baseT` full-duplex (`0` packet drops, `healed=0`, `plc=0`) |
+| `studio-node` Live Console Load (`256 ch` + `32 ch` Full DSP + `260 ch` REC) | `DSP = 20.3 – 24.3%`, `CPU = 13.9 – 29.4%`, `RAM = 484.2 MB`, `chunk_max = 18.64 ms` | **`rec_overruns = 0`, `dev_xruns = 0`, `late = 0`, `rt_alloc = 0`** |
+| `studio-node` Live HUD Disk Monitor (`260 ch` @ `48 kHz` 24-bit) | `1,623.05 → 1,622.55 GiB` free, **`REM = 46,547 s` (`12:55:47`)** | Live 1 Hz remaining-time tracking verified |
+| `studio-node` Live Broadcast Buses (`t = 3.0 .. 12.1 s`) | `PGM = -7.8..-8.3 dBFS`, `Clean (M&E) = -12.1..-12.6 dBFS`, `MM1 = -7.8..-8.3 dBFS`, `AMX A = -4.0..-4.1 dBFS`, **`DUCK 1 = -15.0 dB`** | Constant Automix group power (`±0.05 dB`), `-15.0 dB` live Ambience ducking & clean release |
+| `studio-node` 260-ch `RF64 Poly-WAV` (`256` ISO Tracks `1..256`) | `122,879,744` samples compared (`10.000 s` overlap), **`errors = 0, max_err = 0`** | **`100% BITEXACT` ISO Black-Box Capture** |
 | **Round-Trip Return Channels `33..256` (`224` `Unity Direct` Ch)** | `107,519,776` samples compared (`10.000 s` overlap), **`errors = 0, max_err = 0`** | **`100% BITEXACT` across 2 Ethernet hops + live `v4.2.0` engine** |
 | **Round-Trip Return Channels `1..32` (Live Broadcast DSP Ch)** | `15,359,965` DSP-shaped samples: `Ch 1 Host = -29.70 dBFS` (`+6.48 dB` priority over `Ch 9 Guest = -36.18 dBFS`), `Ch 25 Ambience = -30.98 dBFS` (ducked), `Ch 29 Music = -8.37 dBFS` (`pk -3.86 dBFS`), `Ch 33 Unity = -4.793 → -4.793 dBFS` (`0.000 dB`) | **Simultaneous live DSP shaping on `1..32` + bit-exact `Unity Direct` on `33..256`** |
 
@@ -102,6 +102,6 @@ Workload: **All 256 channels active** into `PGM / Clean / 8 × Mix-Minus`, with 
 
 ## 5. Sovereignty, License, Privacy & Local Bundle Verification
 
-- **Step 0 (`v4.1.0` Archive Parity)**: `broadcastdaw_v4.1.0-broadcast-core.bundle` synced to `studio-pc` and verified bit-identical (`SHA-256: 515ed63d465b319f7971d6b71ed02fce46fde10a4f25babff386f2a08c211dc8`).
+- **Step 0 (`v4.1.0` Archive Parity)**: `broadcastdaw_v4.1.0-broadcast-core.bundle` synced to `studio-node` and verified bit-identical (`SHA-256: 515ed63d465b319f7971d6b71ed02fce46fde10a4f25babff386f2a08c211dc8`).
 - **License & Dependency Sovereignty**: `47` C/C++/ObjC++ sources, `0` external libraries, `0` GPL/LGPL/AGPL markers, `0` VST/ASIO/JUCE/Qt SDK identifiers.
-- **Privacy & GitHub Isolation**: `privacy_audit.sh` **`OK` (`0` findings)** across tracked files and unpushed commit messages; **`0` `git push` operations performed** (all releases and SHA-256 verified `--all` git bundles remain strictly local on MacBook and `studio-pc`).
+- **Privacy & GitHub Isolation**: `privacy_audit.sh` **`OK` (`0` findings)** across tracked files and unpushed commit messages; **`0` `git push` operations performed** (all releases and SHA-256 verified `--all` git bundles remain strictly local on MacBook and `studio-node`).

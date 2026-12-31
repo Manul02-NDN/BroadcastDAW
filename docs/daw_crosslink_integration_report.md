@@ -1,6 +1,6 @@
 # Directive 19: DAW ↔ CrossLink direct integration, report
 
-Date: 2026-12-16. Machines: Mac (Apple M1 Pro, macOS, wired `<LAN>.142`) and studio-pc (Windows 11, MSVC x64, `<LAN>.226`).
+Date: 2026-12-16. Machines: Mac (Apple M1 Pro, macOS, wired `<LAN>.142`) and studio-node (Windows 11, MSVC x64, `<LAN>.226`).
 CrossLink: v1.0.1-ulac (`crosslink_node`, slot protocol from `include/crosslink/cl_virtual_shm.h`).
 
 ## 1. Build
