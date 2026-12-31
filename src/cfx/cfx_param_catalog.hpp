@@ -23,6 +23,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 namespace daw::cfx {
@@ -482,7 +484,28 @@ inline std::string cfx_resolve_plugins_dir() {
     cands.push_back(fs::path(L"C:\\dev\\LanVid\\BroadcastDAW\\build-win64\\PlugIns_CFX"));
     cands.push_back(fs::path(L"C:\\dev\\LanVid\\Apps\\BroadcastDAW\\PlugIns_CFX"));
 #else
+    std::error_code sym_ec;
+#if defined(__APPLE__)
+    char mbuf[4096]{};
+    uint32_t msz = sizeof(mbuf);
+    if (_NSGetExecutablePath(mbuf, &msz) == 0) {
+        const fs::path exe_dir = fs::path(mbuf).parent_path();
+        cands.push_back(exe_dir / "PlugIns_CFX");
+        cands.push_back(exe_dir.parent_path() / "PlugIns_CFX");
+        cands.push_back(exe_dir.parent_path() / "Resources" / "PlugIns_CFX");
+    }
+#elif defined(__linux__)
+    const fs::path self_exe = fs::read_symlink("/proc/self/exe", sym_ec);
+    if (!sym_ec && !self_exe.empty()) {
+        const fs::path exe_dir = self_exe.parent_path();
+        cands.push_back(exe_dir / "PlugIns_CFX");
+        cands.push_back(exe_dir.parent_path() / "PlugIns_CFX");
+        cands.push_back(exe_dir.parent_path() / "share" / "BroadcastDAW" / "PlugIns_CFX");
+    }
+#endif
+    (void)sym_ec;
     cands.emplace_back("./PlugIns_CFX");
+    cands.emplace_back("../PlugIns_CFX");
     cands.emplace_back("/Applications/BroadcastDAW.app/Contents/Resources/PlugIns_CFX");
     cands.emplace_back("/usr/local/share/BroadcastDAW/PlugIns_CFX");
 #endif
