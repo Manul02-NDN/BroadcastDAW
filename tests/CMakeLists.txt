@@ -1,4 +1,7 @@
 # BroadcastDAW tests (ctest)
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options(-Wno-mismatched-new-delete)
+endif()
 
 set(DAW_NODE "${CROSSLINK_NODE}")
 if(NOT DAW_NODE)
