@@ -1,5 +1,5 @@
 /*
- * BroadcastDAW v6.5.0 — Fairlight Live (.flm) Project Importer & ChronoFX (.cfx) Mapper Unit Test
+ * BroadcastDAW v6.5.1 — Fairlight Live (.flm) Project Importer & ChronoFX (.cfx) Mapper Unit Test
  * Copyright (c) 2026 BroadcastDAW Contributors. Licensed under the MIT License.
  */
 #include "project/fairlight_importer.hpp"

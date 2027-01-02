@@ -1,5 +1,5 @@
 /*
- * BroadcastDAW v6.5.0 — Native Blackmagic Fairlight Live (.flm) Project Importer & ChronoFX (.cfx) Mapper
+ * BroadcastDAW v6.5.1 — Native Blackmagic Fairlight Live (.flm) Project Importer & ChronoFX (.cfx) Mapper
  * Copyright (c) 2026 BroadcastDAW Contributors. Licensed under the MIT License.
  *
  * 100% Sovereign MIT C++20: zero third-party libraries (includes clean-room RFC 1951 DEFLATE/zlib decoder

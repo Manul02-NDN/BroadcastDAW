@@ -321,17 +321,32 @@ public:
 #else
     static std::vector<DeviceInfo> list_capture_devices() { return {}; }
     static std::vector<DeviceInfo> list_asio_drivers() { return {}; }
-    static std::vector<DeviceInfo> list_all_os_devices() { return list(); }
-    static std::vector<DeviceInfo> list_input_endpoints() {
-        auto v = list();
+    static std::vector<DeviceInfo> list_all_os_devices() {
+        std::vector<DeviceInfo> out;
         DeviceInfo cl{};
-        cl.name = "CrossLink Direct 256x256 SHM";
+        cl.name = "CrossLink (256×256)";
         cl.driver_type = "CrossLink";
         cl.endpoint_kind = EndpointKind::CrossLink;
         cl.endpoint_id = "CROSSLINK";
         cl.inputs = 256u;
         cl.outputs = 256u;
+        cl.sample_rate = 48000.0;
+        out.push_back(std::move(cl));
+        for (auto &d : list()) out.push_back(std::move(d));
+        return out;
+    }
+    static std::vector<DeviceInfo> list_input_endpoints() {
+        std::vector<DeviceInfo> v;
+        DeviceInfo cl{};
+        cl.name = "CrossLink (256×256)";
+        cl.driver_type = "CrossLink";
+        cl.endpoint_kind = EndpointKind::CrossLink;
+        cl.endpoint_id = "CROSSLINK";
+        cl.inputs = 256u;
+        cl.outputs = 256u;
+        cl.sample_rate = 48000.0;
         v.push_back(std::move(cl));
+        for (auto &d : list()) v.push_back(std::move(d));
         DeviceInfo off{};
         off.name = "Вимкнено";
         off.driver_type = "Disabled";

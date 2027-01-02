@@ -1,5 +1,5 @@
 /*
- * Certification Test: BroadcastDAW v6.5.0 Distributed LAN Device Fabric (CFAB2)
+ * Certification Test: BroadcastDAW v6.5.1 Distributed LAN Device Fabric (CFAB2)
  * Verifies:
  *   1. Local OS audio device + virtual SHM bus enumeration (BroadcastDAW/OBS/ChronoFX SHM + OS devices)
  *   2. 2 ChronoFabricNode peers with +85 ppm clock drift via preallocated PolyphaseAsrcRt (THD+N > 85 dB, rt_alloc == 0)

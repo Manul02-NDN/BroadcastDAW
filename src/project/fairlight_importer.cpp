@@ -1,5 +1,5 @@
 /*
- * BroadcastDAW v6.5.0 — Native Fairlight Live (.flm) Project Importer & ChronoFX (.cfx) Mapper Implementation
+ * BroadcastDAW v6.5.1 — Native Fairlight Live (.flm) Project Importer & ChronoFX (.cfx) Mapper Implementation
  * Copyright (c) 2026 BroadcastDAW Contributors. Licensed under the MIT License.
  */
 #include "project/fairlight_importer.hpp"
@@ -838,7 +838,7 @@ bool FairlightLiveImporter::apply_and_save_bdshow(const FairlightImportResult &p
 bool FairlightLiveImporter::write_markdown_report(const FairlightImportResult &res, const std::string &report_path) {
     std::ofstream f = lanvid::fs::open_ofstream_utf8(report_path, std::ios::binary | std::ios::trunc);
     if (!f) return false;
-    f << "# Fairlight Live -> BroadcastDAW v6.5.0 Migration Report: `" << res.show_name << "`\n\n";
+    f << "# Fairlight Live -> BroadcastDAW v6.5.1 Migration Report: `" << res.show_name << "`\n\n";
     f << "- **Source:** `" << res.source_flm_path << "` (Read-Only)\n";
     f << "- **Target `.bdshow`:** `" << res.output_bdshow_dir << "`\n";
     f << "- **Detected IO Driver:** `" << res.io_driver_name << "`\n";

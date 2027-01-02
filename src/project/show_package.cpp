@@ -212,7 +212,7 @@ ShowSaveResult ShowPackageManager::save_show(const std::string &show_dir, const 
     std::ostringstream js;
     js << "{\n";
     js << "  \"schema\":\"bdshow-v2\",\n";
-    js << "  \"daw_version\":\"6.5.0\",\n";
+    js << "  \"daw_version\":\"6.5.1\",\n";
     js << "  \"show_name\":\"" << json_escape(show_name) << "\",\n";
 
     /* Phase 1: Bus Graph + ChainFX (legacy ch0 summary kept for v1 compatibility) */
